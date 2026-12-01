@@ -92,9 +92,9 @@ async function handleInventoryVision(request, env) {
       netWeightG:value('net_weight_g'),
       drainedWeightG:value('drained_weight_g'),
       totalMl:value('volume_ml'),
-      confidence:Math.min(...Object.values(answers).filter(a=>a&&typeof a.confidence==='number').map(a=>a.confidence),1),
+      confidence:(()=>{const scores=Object.values(answers).filter(a=>a&&typeof a.confidence==='number').map(a=>a.confidence);return scores.length?scores.reduce((sum,n)=>sum+n,0)/scores.length:null;})(),
       notes:null,
-      rawText:output.state_text||'Clairic ha procesado la imagen. Los campos sin lectura aparecen vacíos.',
+      rawText:[output.state_text||'',`Peso neto: ${value('net_weight_g')??'no detectado'} g`,`Peso escurrido: ${value('drained_weight_g')??'no detectado'} g`,`Volumen: ${value('volume_ml')??'no detectado'} ml`].filter(Boolean).join('\\n'),
       fieldConfidence:Object.fromEntries(Object.entries(answers).map(([key,a])=>[key,{confidence:a?.confidence??null,pNull:a?.p_null??null}]))
     };
     return json({result,model:'@cf/cloudflare/clairic',reviewRequired:true,structured:true,truncated:Boolean(output.truncated),usage:output.usage||null});
