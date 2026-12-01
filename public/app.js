@@ -103,15 +103,33 @@
   }
 
   function updateHeader() {
-    document.body.classList.toggle('customer-mode', customerMode);
-    $('#venueName').textContent = shop === 'el-rincon' ? 'EL RINCÓN · DEMO' : shop.toUpperCase();
-    $('#editionSwitch').hidden = customerMode;
-    $('#topActions').hidden = customerMode;
-    const tabs = edition === 'team'
-      ? [{id:'salon',label:'Salón'},{id:'kitchen',label:'Cocina y caja'},{id:'menu',label:'Carta'}]
-      : [{id:'menu',label:'Carta'},{id:'owner',label:'Control básico'},{id:'inventory',label:'Inventario + IA'}];
-    $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab => `<button type="button" class="nav-btn ${view === tab.id ? 'is-active' : ''}" data-view="${tab.id}">${tab.label}</button>`).join('');
-    $$('.edition-btn').forEach(btn => btn.classList.toggle('is-active', btn.dataset.edition === edition));
+  document.body.classList.toggle('customer-mode', customerMode);
+  $('#venueName').textContent = shop === 'el-rincon' ? 'EL RINCÓN · DEMO' : shop.toUpperCase();
+  $('#editionSwitch').hidden = customerMode;
+  $('#topActions').hidden = customerMode;
+
+  const commonTabs = [
+    { id: 'salon', label: 'Salón y mesas' },
+    { id: 'kitchen', label: 'Cocina y caja' },
+    { id: 'menu', label: 'Carta' }
+  ];
+
+  const ownerTabs = [
+    { id: 'owner', label: 'Control básico' },
+    { id: 'inventory', label: 'Inventario + IA' }
+  ];
+
+  const tabs = edition === 'owner'
+    ? [...commonTabs, ...ownerTabs]
+    : commonTabs;
+
+  $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab =>
+    `<button type="button" class="nav-btn ${view === tab.id ? 'is-active' : ''}" data-view="${tab.id}">${tab.label}</button>`
+  ).join('');
+
+  $$('.edition-btn').forEach(btn =>
+    btn.classList.toggle('is-active', btn.dataset.edition === edition)
+  );
   }
 
   function setView(next) {
@@ -612,7 +630,7 @@
       if (event.target.classList.contains('modal-backdrop')) closeModal();
       return;
     }
-    if (target.dataset.edition) { edition = target.dataset.edition; view = edition === 'team' ? 'salon' : 'menu'; updateHeader(); render(); return; }
+    if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; render(); return; }
     if (target.dataset.modifier) {
