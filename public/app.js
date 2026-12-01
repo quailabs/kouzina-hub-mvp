@@ -65,7 +65,7 @@
   let offline = !navigator.onLine;
 
   function defaultState() {
-    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), updatedAt: Date.now() };
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], updatedAt: Date.now() };
   }
 
   function loadLocalState() {
@@ -116,7 +116,8 @@
 
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
-    { id: 'inventory', label: 'Inventario + IA' }
+    { id: 'inventory', label: 'Inventario + IA' },
+    { id: 'management', label: 'Gestión del negocio' }
   ];
 
   const tabs = edition === 'owner'
@@ -155,6 +156,7 @@
     else if (view === 'menu') renderMenuAdmin();
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
+    else if (view === 'management' && edition === 'owner') renderManagement();
     else renderSalon();
   }
 
@@ -211,13 +213,83 @@
     `;
   }
 
+  function recipeCost(recipe, inventory=state.inventory) {
+    return (recipe.ingredients||[]).reduce((sum,line)=>{
+      const item=inventory.find(i=>i.id===line.inventoryId);
+      if(!item) return sum;
+      const baseUnit=String(item.costUnit||item.unit||'g').toLowerCase();
+      const recipeUnit=String(line.unit||baseUnit).toLowerCase();
+      let factor=1;
+      if(['kg','kilogramo','kilogramos'].includes(baseUnit)&&['g','gramo','gramos'].includes(recipeUnit)) factor=0.001;
+      else if(['l','lt','litro','litros'].includes(baseUnit)&&['ml','mililitro','mililitros'].includes(recipeUnit)) factor=0.001;
+      else if(baseUnit!==recipeUnit) return sum;
+      const unitCost=Number(item.unitCost??item.costPerUnit??0);
+      const qty=Number(line.quantity||0);
+      return sum+qty*factor*unitCost;
+    },0);
+  }
+  function recipeAllergens(recipe) {
+    return [...new Set((recipe.ingredients||[]).flatMap(line=>{
+      const item=state.inventory.find(i=>i.id===line.inventoryId);
+      return item?.allergens?.map(a=>a.label||a.id)||[];
+    }))];
+  }
+  function openRecipeEditor(menuItemId) {
+    const menuItem=findMenuItem(menuItemId); if(!menuItem) return;
+    const recipe=state.recipes?.find(r=>r.menuItemId===menuItemId)||{id:`recipe-${menuItemId}`,menuItemId,name:menuItem.name,servings:1,preparationTime:0,instructions:'',ingredients:[],allergenVerified:false};
+    const rows=()=>recipe.ingredients.map((line,index)=>`<div class="form-row recipe-line"><select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}" ${line.inventoryId===i.id?'selected':''}>${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" value="${Number(line.quantity)||''}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g" ${line.unit==='g'?'selected':''}>g</option><option value="ml" ${line.unit==='ml'?'selected':''}>ml</option><option value="unidad" ${line.unit==='unidad'?'selected':''}>unidad</option><option value="kg" ${line.unit==='kg'?'selected':''}>kg</option><option value="l" ${line.unit==='l'?'selected':''}>L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button></div>`).join('');
+    showModal(`<div class="modal-head"><div><h2>Receta · ${esc(menuItem.name)}</h2><p>Define ingredientes y gramaje para una receta estándar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label>Raciones por receta</label><input id="recipeServings" type="number" min="1" value="${recipe.servings||1}"></div><div class="form-field"><label>Preparación (min)</label><input id="recipePrep" type="number" min="0" value="${recipe.preparationTime||0}"></div></div><div class="form-field"><label>Ingredientes y gramajes</label><div id="recipeLines">${rows()||'<div class="inline-note">Añade ingredientes desde el inventario.</div>'}</div><button class="btn btn-small" type="button" data-action="recipe-add-line">＋ Añadir ingrediente</button></div><div class="form-field"><label>Elaboración</label><textarea id="recipeInstructions" rows="3" placeholder="Pasos de preparación…">${esc(recipe.instructions||'')}</textarea></div><div class="inline-note" id="recipeAllergenPreview">Alérgenos vinculados: ${recipeAllergens(recipe).join(', ')||'pendiente de ingredientes'}</div><label class="check-row"><input id="recipeVerified" type="checkbox" ${recipe.allergenVerified?'checked':''}> He verificado receta, sustituciones y posible contaminación cruzada.</label><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="recipe-save" data-menu-id="${esc(menuItemId)}" data-recipe-id="${esc(recipe.id)}">Guardar receta</button></div></div>`);
+  }
+  function readRecipeLines() {
+    return [...document.querySelectorAll('[data-recipe-ingredient]')].map(select=>{
+      const index=Number(select.dataset.recipeIngredient);
+      return {inventoryId:select.value,quantity:Number(document.querySelector(`[data-recipe-quantity="${index}"]`)?.value||0),unit:document.querySelector(`[data-recipe-unit="${index}"]`)?.value||'g'};
+    }).filter(line=>line.inventoryId&&line.quantity>0);
+  }
+  function recipeActions(button) {
+    if(button.dataset.action==='recipe-add-line'){
+      const wrap=$('#recipeLines'); const index=wrap.querySelectorAll('.recipe-line').length;
+      const div=document.createElement('div'); div.className='form-row recipe-line';
+      div.innerHTML=`<select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g">g</option><option value="ml">ml</option><option value="unidad">unidad</option><option value="kg">kg</option><option value="l">L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button>`;
+      wrap.append(div); return true;
+    }
+    if(button.dataset.action==='recipe-remove-line'){button.closest('.recipe-line')?.remove();return true;}
+    if(button.dataset.action==='recipe-save'){
+      const menuItemId=button.dataset.menuId; const menuItem=findMenuItem(menuItemId);if(!menuItem)return true;
+      const lines=readRecipeLines();if(!lines.length){toast('Añade al menos un ingrediente y su cantidad.',true);return true;}
+      const recipe={id:button.dataset.recipeId,menuItemId,name:menuItem.name,servings:Math.max(1,Number($('#recipeServings').value||1)),preparationTime:Math.max(0,Number($('#recipePrep').value||0)),instructions:$('#recipeInstructions').value.trim(),ingredients:lines,allergenVerified:$('#recipeVerified').checked===true,updatedAt:Date.now()};
+      const recipes=[...(state.recipes||[]).filter(r=>r.menuItemId!==menuItemId),recipe];
+      commit({type:'recipes.update',recipes}).then(()=>{closeModal();toast('Receta guardada');});
+      return true;
+    }
+    return false;
+  }
+
+  function menuAllergenInfo(menuItemId) {
+    const recipe=(state.recipes||[]).find(r=>r.menuItemId===menuItemId);
+    if(!recipe) return {status:'missing',labels:[]};
+    const linked=(recipe.ingredients||[]).map(line=>state.inventory.find(i=>i.id===line.inventoryId)).filter(Boolean);
+    if(!linked.length||!recipe.allergenVerified||linked.some(i=>i.allergenVerified!==true)) return {status:'pending',labels:[]};
+    const labels=[...new Set(linked.flatMap(i=>allergenLabels(i.allergens||[])))];
+    return {status:'verified',labels};
+  }
+
+  function renderAllergenBadges(info) {
+    if(info.status!=='verified') return '<span class="allergen-status is-pending">Alérgenos por verificar</span>';
+    if(!info.labels.length) return '<span class="allergen-status is-clear">Sin alérgenos declarados</span>';
+    return '<div class="allergen-badges" aria-label="Alérgenos del plato">'+info.labels.map(label=>'<span class="allergen-badge">'+esc(label)+'</span>').join('')+'</div>';
+  }
+
   function renderMenuItem(item, customer = false) {
     const unavailable = item.available === false;
     const selected = selectedMods[item.id] || [];
+    const allergenInfo=menuAllergenInfo(item.id);
+    const allergenMarkup='<div class="menu-allergen-block"><span class="mod-label">ALÉRGENOS</span>'+renderAllergenBadges(allergenInfo)+'</div>';
     const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
     return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}">
       <div class="menu-item-top"><div><h3>${esc(item.name)}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>
       ${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>` : ''}
+      ${allergenMarkup}
       <div class="menu-item-foot"><span class="mod-label">${unavailable ? 'No disponible hoy' : customer ? 'Preparado al momento' : 'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>` : ''}</div>
     </article>`;
   }
@@ -228,7 +300,7 @@
       <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div>`).join('')}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -238,8 +310,70 @@
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Edición Owner</div><h1 class="page-title">Control sencillo del negocio</h1><p class="page-subtitle">Carta digital, inventario, caducidades y control de botellas, sin comandero ni cobro integrado.</p></div><div class="head-actions"><button class="btn btn-primary" data-view="inventory">Abrir inventario e Insights IA</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
-      <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
+      <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
       <section class="panel"><h2>Inventario inteligente</h2><p class="panel-intro">Escanea facturas, etiquetas o productos; confirma siempre los datos detectados antes de guardarlos.</p><div class="summary-card"><div><span>Artículos registrados</span><strong>${state.inventory.length}</strong></div></div><div class="modal-actions"><button class="btn btn-primary" data-view="inventory">Gestionar inventario</button></div><div class="inline-note">La IA recomienda y estima; nunca modifica cantidades ni decide compras por su cuenta.</div></section></div>`;
+  }
+
+  function renderManagement() {
+    const items=state.inventory||[];
+    const totalRefs=items.length;
+    const totalQty=items.reduce((sum,item)=>sum+Math.max(0,Number(item.quantity)||0),0);
+    const expiring=items.filter(item=>effectiveExpiry(item)&&daysUntil(effectiveExpiry(item))<=7).length;
+    const bottles=items.filter(item=>item.kind==='bottle').length;
+    const recipes=state.recipes||[];
+    const lowStock=items.filter(item=>item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock)).length;
+    const demoSuppliers=[
+      {name:'Distribuciones Costa',category:'Pescado y marisco',status:'Proveedor demo',lead:'24–48 h'},
+      {name:'Huerta Central',category:'Frutas y verduras',status:'Proveedor demo',lead:'Diario'},
+      {name:'Lácteos del Norte',category:'Lácteos y quesos',status:'Proveedor demo',lead:'48 h'}
+    ];
+    $('#main').innerHTML=`
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Operaciones</div><h1 class="page-title">Gestión del negocio</h1><p class="page-subtitle">Controla insumos, existencias y operaciones de tu cocina desde un único espacio.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Abrir inventario + IA</button><button class="btn btn-primary" data-action="inventory-add">＋ Registrar insumo</button></div></div>
+      <div class="summary-strip">
+        <div class="summary-card"><div><span>Insumos registrados</span><strong>${totalRefs}</strong></div><div class="summary-icon">▤</div></div>
+        <div class="summary-card"><div><span>Unidades en inventario</span><strong>${totalQty.toLocaleString('es-ES',{maximumFractionDigits:1})}</strong></div><div class="summary-icon">▥</div></div>
+        <div class="summary-card"><div><span>Caducidad en 7 días</span><strong>${expiring}</strong></div><div class="summary-icon">◷</div></div>
+        <div class="summary-card"><div><span>Recetas configuradas</span><strong>${recipes.length}</strong></div><div class="summary-icon">♨</div></div>
+      </div>
+      <section class="panel management-section">
+        <div class="management-head"><div><h2>Gestión de insumos</h2><p class="panel-intro">Existencias registradas actualmente. Para editar cantidades, lotes o caducidades, abre el inventario.</p></div><button class="btn btn-small" data-view="inventory">Ver inventario completo →</button></div>
+        ${items.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Insumo</th><th>Existencias</th><th>Unidad</th><th>Caducidad</th><th>Estado</th></tr></thead><tbody>${items.map(item=>{const expiry=effectiveExpiry(item);const days=expiry?daysUntil(expiry):9999;const isLow=item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock);const stateLabel=isLow?'Stock bajo':days<=3?'Caduca pronto':days<=7?'Revisar fecha':'Registrado';const stateClass=isLow||days<=3?'is-alert':days<=7?'is-review':'is-ok';return `<tr><td><strong>${esc(item.name)}</strong>${item.lot?`<small>Lote ${esc(item.lot)}</small>`:''}</td><td>${Number(item.quantity||0).toLocaleString('es-ES',{maximumFractionDigits:2})}</td><td>${esc(item.unit||'unidades')}</td><td>${expiry?esc(expiry):'—'}</td><td><span class="management-status ${stateClass}">${stateLabel}</span></td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state">Todavía no hay insumos registrados. Añade productos desde Inventario + IA.</div>'}
+        <div class="management-footnote">El estado de stock bajo solo se calcula cuando el insumo tiene definido un mínimo de existencias.</div>
+      </section>
+      <div class="management-grid">
+        <section class="panel">
+          <div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">Ejemplo de cómo se organizará tu red de suministro.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content">${demoSuppliers.map(supplier=>`<div class="supplier-demo"><div><strong>${supplier.name}</strong><small>${supplier.category}</small></div><div class="supplier-meta"><span>${supplier.lead}</span><small>${supplier.status}</small></div></div>`).join('')}</div>
+          <div class="dev-notice">Datos ficticios de demostración. La gestión de proveedores y sus pedidos todavía no está disponible.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Compras y reposición</h2><p class="panel-intro">Propuesta de necesidades basada en consumos y mínimos.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-kpi"><span>Pedido sugerido · demo</span><strong>€ 428,50</strong></div><div class="demo-line"><span>Marisco congelado</span><strong>12 kg</strong></div><div class="demo-line"><span>Aceite de oliva</span><strong>5 L</strong></div><div class="demo-line"><span>Queso curado</span><strong>4 kg</strong></div></div>
+          <div class="dev-notice">Importes y cantidades ficticios. No se generan órdenes de compra reales.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Costes y escandallos</h2><p class="panel-intro">Margen, coste por ración, rendimiento y mermas.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-kpi"><span>Food cost medio · demo</span><strong>31,8 %</strong></div><div class="demo-line"><span>Coste medio por plato</span><strong>€ 3,42</strong></div><div class="demo-line"><span>Margen bruto estimado</span><strong>68,2 %</strong></div></div>
+          <div class="dev-notice">Indicadores ilustrativos. El cálculo real estará disponible al completar el escandallo.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Consumo y mermas</h2><p class="panel-intro">Descuento automático de ingredientes por cada venta.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Consumo semanal · demo</span><strong>86,4 kg</strong></div><div class="demo-line"><span>Merma registrada · demo</span><strong>2,7 kg</strong></div><div class="demo-line"><span>Desperdicio estimado</span><strong>3,1 %</strong></div></div>
+          <div class="dev-notice">El stock todavía no se descuenta automáticamente al vender platos.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Marcas y canales</h2><p class="panel-intro">Varias marcas virtuales operando desde una misma cocina.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Marca principal · demo</span><strong>El Rincón</strong></div><div class="demo-line"><span>Marca virtual 02 · demo</span><strong>Sea &amp; Rice</strong></div><div class="demo-line"><span>Canales previstos</span><strong>QR · Delivery · Takeaway</strong></div></div>
+          <div class="dev-notice">Panel ilustrativo. La gestión multi-marca y las integraciones de delivery están pendientes.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Personal y turnos</h2><p class="panel-intro">Equipo, responsabilidades y planificación operativa.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Equipo de cocina · demo</span><strong>3 personas</strong></div><div class="demo-line"><span>Equipo de sala · demo</span><strong>2 personas</strong></div><div class="demo-line"><span>Próximo turno · demo</span><strong>18:00–23:00</strong></div></div>
+          <div class="dev-notice">Datos ficticios. No hay todavía gestión de usuarios, turnos ni control horario desde este panel.</div>
+        </section>
+      </div>
+      <div class="inline-note"><span><strong>Nota:</strong> las tarjetas atenuadas muestran funcionalidades previstas y datos de ejemplo. No representan métricas reales ni permiten ejecutar operaciones.</span></div>
+    `;
   }
 
   function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
@@ -251,7 +385,7 @@
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
-      <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Para estimar el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div id="scanResult" class="scan-result" hidden></div></section>
+      <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="inline-note"><span><strong>Guía rápida:</strong> 1) fotografía la etiqueta o factura; 2) revisa nombre, lote, cantidad y caducidad; 3) confirma antes de guardar. La lectura automática es una propuesta, no un registro definitivo.</span></div><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>Cámara del móvil o archivo · JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Cámara del móvil o archivo · estima el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div class="form-field"><label for="barcodeInput">Código de barras (EAN/UPC) ⓘ</label><div class="form-row"><input id="barcodeInput" inputmode="numeric" autocomplete="off" placeholder="Introduce o pega el código"><button class="btn" type="button" data-action="barcode-add">Añadir código</button></div><small class="mod-label">Se guarda como referencia; no consulta aún un catálogo externo.</small></div><div id="scanResult" class="scan-result" hidden></div></section>
       <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${esc(i.unit||'unidades')} · ${Number(i.quantity||0)} ${esc(i.unit||'')}</small>${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
       <section class="panel"><div class="menu-section-head"><h2>Insights IA</h2><span class="mod-label">Recomendaciones, no decisiones automáticas</span></div><p class="panel-intro">Cruza caducidades, frescura relativa, existencias y ventas para sugerir qué promocionar o comprar menos.</p><button class="btn btn-primary" data-action="generate-insights">✦ Generar recomendaciones</button><div id="insightsResult" class="insights-result"></div></section>`;
   }
@@ -403,6 +537,7 @@
         break;
       }
       case 'inventory.update': state.inventory = action.inventory; break;
+      case 'recipes.update': state.recipes = action.recipes; break;
       default: break;
     }
     saveLocalState();
@@ -437,7 +572,7 @@
   }
 
   function normalizeRemoteState(remote) {
-    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY) };
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [] };
   }
 
   async function loadRemoteState() {
@@ -589,8 +724,10 @@
     }
     else if (action === 'inventory-add') openInventoryEditor();
     else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
-    else if (action === 'save-inventory-item') { const item={id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
+    else if (action === 'recipe-edit') openRecipeEditor(button.dataset.menuId);
+    else if (action === 'save-inventory-item') { const item={id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
     else if (action === 'inventory-scan') { $('#inventoryImage')?.click(); }
+    else if (action === 'barcode-add') { const code=$('#barcodeInput')?.value.trim(); if(!code){toast('Introduce un código de barras.',true);return;} openInventoryEditor(null,{id:'barcode-'+Date.now(),name:'',kind:'food',unit:'unidades',quantity:1,expiry:'',lot:'',barcode:code}); }
     else if (action === 'generate-insights') await generateInsights();
     else if (action === 'split-pay') {
       const order = state.orders.find(o=>o.id===button.dataset.id); if (!order) return;
@@ -601,9 +738,42 @@
     }
   }
 
+  const EU_ALLERGENS = [
+    ['gluten','Cereales con gluten',['trigo','cebada','centeno','avena','espelta','kamut','gluten']],
+    ['crustaceans','Crustáceos',['crustáceo','gamba','langostino','cangrejo','bogavante','camarón']],
+    ['eggs','Huevos',['huevo','clara de huevo','yema']],
+    ['fish','Pescado',['pescado','anchoa','atún','bacalao','salmón','merluza']],
+    ['peanuts','Cacahuetes',['cacahuete','maní']],
+    ['soy','Soja',['soja','soya','lecitina de soja']],
+    ['milk','Leche y derivados (incluida lactosa)',['leche','lactosa','suero lácteo','caseína','mantequilla','nata','queso','yogur']],
+    ['nuts','Frutos de cáscara',['almendra','avellana','nuez','anacardo','pistacho','nuez de macadamia','pacana','coquito']],
+    ['celery','Apio',['apio']],
+    ['mustard','Mostaza',['mostaza']],
+    ['sesame','Sésamo',['sésamo','ajonjolí']],
+    ['sulphites','Dióxido de azufre y sulfitos',['sulfito','dióxido de azufre','e220','e221','e222','e223','e224','e225','e226','e227','e228']],
+    ['lupin','Altramuces',['altramuz','altramuces']],
+    ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira']]
+  ];
+  function detectAllergens(ingredients='') {
+    const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
+  }
+  function allergenLabels(items=[]) { return items.map(a=>typeof a==='string'?a:(a.label||a.id)).filter(Boolean); }
+
   function openInventoryEditor(id=null, draft=null) {
     const item = draft || state.inventory.find(i=>i.id===id) || {id:`inv-${Date.now()}`,name:'',kind:'food',unit:'unidades',quantity:0,expiry:'',opened:'',postOpenDays:0,avgPerDay:0};
-    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${Number(item.quantity||0)}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit||'unidades')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${Number(item.totalMl||700)}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${Number(item.servingMl||50)}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${Number(item.remainingMl||item.totalMl||700)}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${item.quantity??''}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${item.totalMl??''}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${item.servingMl??''}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${item.remainingMl??item.totalMl??''}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" type="number" min="0" step="0.0001" value="${item.costPerUnit??''}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(esc).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+  }
+
+  async function readBarcodeFromImage(file) {
+    if (!('BarcodeDetector' in window) || !window.createImageBitmap) return '';
+    try {
+      const detector = new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const bitmap = await createImageBitmap(file);
+      const codes = await detector.detect(bitmap);
+      bitmap.close?.();
+      return codes[0]?.rawValue || '';
+    } catch (_) { return ''; }
   }
 
   async function scanInventoryImage(file, task) {
@@ -614,8 +784,10 @@
       const response=await fetch(`/api/ai/inventory?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:base64,mimeType:file.type||'image/jpeg',task})});
       const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
       const d=data.result||{};
-      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0)});
-      toast('Lectura completada. Revisa los campos antes de guardar.');
+      if(d.confidence==='needs_review' && result){result.innerHTML=`<div class="inline-note">La IA no pudo separar todos los campos. Revisa la lectura antes de guardar: ${esc(d.notes||'No se obtuvo texto legible.')}</div>`;}
+      const barcode=d.barcode||await readBarcodeFromImage(file);
+      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'',kind:task==='bottle'?'bottle':'food',unit:d.unit||'',quantity:d.quantity??'',expiry:d.expiry||'',totalMl:d.totalMl??'',servingMl:'',remainingMl:d.remainingMl??d.estimatedRemainingMl??'',postOpenDays:d.postOpenDays??'',lot:d.lot||'',ingredients:d.ingredients||'',allergens:detectAllergens(d.ingredients||''),rawText:d.rawText||d.notes||'',barcode});
+      toast('Lectura recibida. Revisa los campos y el texto original antes de guardar.');
     } catch(e){if(result)result.innerHTML=`<div class="inline-note">${esc(e.message)}. Comprueba la configuración de Workers AI y vuelve a intentarlo.</div>`;toast(e.message,true);}
   }
 
@@ -630,6 +802,7 @@
       if (event.target.classList.contains('modal-backdrop')) closeModal();
       return;
     }
+    if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; render(); return; }

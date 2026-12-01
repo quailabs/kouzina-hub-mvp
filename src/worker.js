@@ -28,7 +28,7 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], updatedAt:Date.now() };
 }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
@@ -60,16 +60,45 @@ async function handleInventoryVision(request, env) {
   let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
-  let bytes; try { const raw=atob(body.image); bytes=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i); } catch(_){ return json({error:'Imagen base64 inválida'},400); }
-  const task=body.task==='bottle'?'BOTELLA: identifica marca/producto si es legible, volumen total en ml y estima visualmente el porcentaje y ml restantes. La estimación es aproximada y debe confirmarse.':'FACTURA/ETIQUETA: extrae nombre de producto, cantidad, unidad, fecha de caducidad en ISO YYYY-MM-DD si aparece, lote y volumen/peso si aparece. No inventes valores.';
-  const prompt=`Analiza esta imagen para inventario de hostelería. ${task} Devuelve SOLO JSON válido con las claves: name, quantity, unit, expiry, lot, totalMl, estimatedRemainingMl, remainingMl, remainingPercent, confidence, notes. Usa null si un dato no es visible. No supongas la fecha ni el volumen.`;
+  const dataUrl=`data:${mime};base64,${body.image}`;
+  const isBottle=body.task==='bottle';
+  const instructions=isBottle
+    ? 'Analiza la botella y su etiqueta. Lee marca, nombre del producto, tipo, volumen declarado, graduación si aparece, lote y fecha impresa si es legible. Describe el nivel visible del líquido SOLO como estimación visual separada; no lo confundas con el volumen declarado.'
+    : 'Analiza la etiqueta o envase de alimento. Lee marca, nombre exacto, descripción, cantidad por envase, peso neto, peso escurrido, volumen, ingredientes destacados, lote, fecha de caducidad o consumo preferente y código EAN/UPC si son visibles. Distingue claramente peso neto de peso escurrido y fecha de fabricación de fecha de caducidad.';
+  const system='Eres un asistente experto en lectura visual de etiquetas comerciales y productos alimentarios para inventario de restaurantes. Inspecciona cuidadosamente la imagen, amplía mentalmente las zonas con texto pequeño y transcribe solo lo que puedas leer. No inventes ni completes datos. Si algo no se ve, devuelve null. Devuelve exclusivamente JSON válido, sin Markdown ni comentarios, con las claves: name, brand, description, quantity, unit, netWeightG, drainedWeightG, totalMl, alcoholPercent, expiry, lot, barcode, ingredients, remainingPercent, confidence, notes. quantity, netWeightG, drainedWeightG, totalMl, alcoholPercent y remainingPercent deben ser números o null. expiry debe ser YYYY-MM-DD solo si la fecha y su tipo son inequívocos; de lo contrario null. confidence debe ser high, medium o low. notes debe explicar brevemente qué no se pudo leer.';
   try {
-    const output=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{prompt,image:`data:${mime};base64,${body.image}`,max_tokens:700,temperature:0.1});
-    const raw=String(output.response||output.description||'');
-    const match=raw.match(/\{[\s\S]*\}/); if(!match) return json({error:'El modelo no devolvió una lectura estructurada. Prueba otra foto.'},502);
-    let result; try{result=JSON.parse(match[0]);}catch(_){return json({error:'No se pudo interpretar el resultado del modelo.'},502);}
-    return json({result,model:'@cf/meta/llama-3.2-11b-vision-instruct',reviewRequired:true});
-  } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
+    const output=await env.AI.run('@cf/qwen/qwen3.8-27b',{
+      messages:[
+        {role:'system',content:system},
+        {role:'user',content:[
+          {type:'text',text:instructions+' Devuelve todos los campos solicitados. Conserva los textos y códigos exactamente como aparecen impresos.'},
+          {type:'image_url',image_url:{url:dataUrl}}
+        ]}
+      ],
+      response_format:{type:'json_object'},
+      max_completion_tokens:1400,
+      temperature:0.1,
+      reasoning_effort:'medium'
+    });
+    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
+    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+    const match=cleaned.match(/\{[\s\S]*\}/);
+    let parsed=null;
+    if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){
+      return json({error:'El modelo visual no devolvió JSON interpretable.',rawText:raw,model:'@cf/qwen/qwen3.8-27b'},502);
+    }
+    const result={
+      name:parsed.name??null,brand:parsed.brand??null,description:parsed.description??null,
+      quantity:parsed.quantity??null,unit:parsed.unit??null,expiry:parsed.expiry??null,
+      lot:parsed.lot??null,barcode:parsed.barcode??null,netWeightG:parsed.netWeightG??null,
+      drainedWeightG:parsed.drainedWeightG??null,totalMl:parsed.totalMl??null,
+      alcoholPercent:parsed.alcoholPercent??null,remainingPercent:parsed.remainingPercent??null,
+      confidence:parsed.confidence??'low',notes:parsed.notes??null,rawText:raw,
+      ingredients:parsed.ingredients??null
+    };
+    return json({result,model:'@cf/qwen/qwen3.8-27b',reviewRequired:true,structured:true,usage:output.usage||null});
+  } catch(e){ return json({error:`Error de análisis visual con Qwen 3.8: ${e.message}`},502); }
 }
 
 export class RestaurantRoom {
@@ -197,9 +226,13 @@ export class RestaurantRoom {
         selected.available = selected.available === false;
         break;
       }
+      case 'recipes.update':
+        if (!Array.isArray(action.recipes)) return 'Invalid recipes';
+        this.state.recipes = action.recipes.slice(0,500).map(recipe => ({id:String(recipe.id||'').slice(0,80),menuItemId:String(recipe.menuItemId||'').slice(0,80),name:String(recipe.name||'').slice(0,120),servings:Math.max(1,Number(recipe.servings)||1),preparationTime:Math.max(0,Number(recipe.preparationTime)||0),instructions:String(recipe.instructions||'').slice(0,5000),allergenVerified:recipe.allergenVerified===true,updatedAt:Number(recipe.updatedAt)||now,ingredients:Array.isArray(recipe.ingredients)?recipe.ingredients.slice(0,100).map(line=>({inventoryId:String(line.inventoryId||'').slice(0,80),quantity:Math.max(0,Number(line.quantity)||0),unit:String(line.unit||'g').slice(0,20)})):[]}));
+        break;
       case 'inventory.update':
         if (!Array.isArray(action.inventory)) return 'Invalid inventory';
-        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60)}));
+        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20)}));
         break;
       default: return 'Unsupported action';
     }
