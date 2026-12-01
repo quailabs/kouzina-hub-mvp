@@ -64,11 +64,11 @@ async function handleInventoryVision(request, env) {
   const task=body.task==='bottle'?'BOTELLA: identifica marca/producto si es legible, volumen total en ml y estima visualmente el porcentaje y ml restantes. La estimación es aproximada y debe confirmarse.':'FACTURA/ETIQUETA: extrae nombre de producto, cantidad, unidad, fecha de caducidad en ISO YYYY-MM-DD si aparece, lote y volumen/peso si aparece. No inventes valores.';
   const prompt=`Analiza esta imagen para inventario de hostelería. ${task} Devuelve SOLO JSON válido con las claves: name, quantity, unit, expiry, lot, totalMl, estimatedRemainingMl, remainingMl, remainingPercent, confidence, notes. Usa null si un dato no es visible. No supongas la fecha ni el volumen.`;
   try {
-    const output=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{prompt,image:`data:${mime};base64,${body.image}`,max_tokens:700,temperature:0.1});
-    const raw=String(output.response||output.description||'');
+    const output=await env.AI.run('@cf/moondream/moondream3.1-9B-A2B',{task:'query',image:`data:${mime};base64,${body.image}`,question:prompt,reasoning:false,max_tokens:700,temperature:0.1});
+    const raw=String(output.answer||output.response||output.caption||'');
     const match=raw.match(/\{[\s\S]*\}/); if(!match) return json({error:'El modelo no devolvió una lectura estructurada. Prueba otra foto.'},502);
     let result; try{result=JSON.parse(match[0]);}catch(_){return json({error:'No se pudo interpretar el resultado del modelo.'},502);}
-    return json({result,model:'@cf/meta/llama-3.2-11b-vision-instruct',reviewRequired:true});
+    return json({result,model:'@cf/moondream/moondream3.1-9B-A2B',reviewRequired:true});
   } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
 }
 
