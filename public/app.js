@@ -626,6 +626,7 @@
       const response=await fetch(`/api/ai/inventory?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:base64,mimeType:file.type||'image/jpeg',task})});
       const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
       const d=data.result||{};
+      if(d.confidence==='needs_review' && result){result.innerHTML=`<div class="inline-note">La IA no pudo separar todos los campos. Revisa la lectura antes de guardar: ${esc(d.notes||'No se obtuvo texto legible.')}</div>`;}
       const barcode=await readBarcodeFromImage(file);
       openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0),lot:d.lot||'',barcode});
       toast('Lectura completada. Revisa los campos antes de guardar.');
