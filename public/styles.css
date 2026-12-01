@@ -197,3 +197,11 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .scan-result,.insights-result{margin-top:12px}.insight-card{white-space:pre-wrap;padding:15px;border-radius:12px;background:#f3f7f3;border:1px solid #dce8de;font-size:12px;line-height:1.65;color:var(--ink)}
 .inline-note{margin-top:12px;padding:11px 13px;border-radius:10px;background:#f8f5eb;color:#74633d;font-size:11px;line-height:1.5}
 @media(max-width:760px){.upload-card{min-height:94px}.inventory-row{align-items:flex-start}.inventory-info{max-width:calc(100% - 75px)}}
+
+.menu-allergen-block{display:flex;flex-direction:column;gap:6px}
+.allergen-badges{display:flex;flex-wrap:wrap;gap:5px}
+.allergen-badge{display:inline-flex;align-items:center;border:1px solid #e8c9a6;background:#fff3e5;color:#75431d;border-radius:999px;padding:4px 8px;font-size:10px;font-weight:800;line-height:1.2}
+.allergen-status{display:inline-flex;align-items:center;width:max-content;border-radius:999px;padding:4px 8px;font-size:10px;font-weight:800}
+.allergen-status.is-pending{background:#fff5df;color:#79551b}
+.allergen-status.is-clear{background:#eaf4ed;color:#286044}
+.admin-menu-main .allergen-badges,.admin-menu-main .allergen-status{margin-top:6px}
