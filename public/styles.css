@@ -205,3 +205,34 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .allergen-status.is-pending{background:#fff5df;color:#79551b}
 .allergen-status.is-clear{background:#eaf4ed;color:#286044}
 .admin-menu-main .allergen-badges,.admin-menu-main .allergen-status{margin-top:6px}
+
+/* Owner business management dashboard */
+.management-section{margin-bottom:16px}
+.management-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.management-head h2{margin-bottom:4px}
+.management-head .panel-intro{margin-bottom:0}
+.management-table-wrap{width:100%;overflow-x:auto}
+.management-table{width:100%;border-collapse:collapse;min-width:620px}
+.management-table th{text-align:left;padding:10px 9px;color:var(--muted);font-size:9px;text-transform:uppercase;letter-spacing:.08em;border-bottom:1px solid var(--line)}
+.management-table td{padding:11px 9px;border-bottom:1px solid #edf0ec;font-size:11px}
+.management-table td strong{display:block;font-size:11px}
+.management-table td small{display:block;color:var(--muted);font-size:9px;margin-top:3px}
+.management-status,.dev-pill{display:inline-flex;align-items:center;width:max-content;border-radius:999px;padding:4px 8px;font-size:9px;font-weight:800;white-space:nowrap}
+.management-status.is-ok{background:#eaf4ed;color:#286044}
+.management-status.is-review{background:#fff5df;color:#79551b}
+.management-status.is-alert{background:#fae9e6;color:#9b4236}
+.management-footnote{padding-top:10px;color:var(--muted);font-size:9px}
+.management-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.dev-pill{background:#f0f1ee;color:#777e77;border:1px solid #e4e7e2}
+.management-muted-content{opacity:.43;filter:grayscale(.35);pointer-events:none;user-select:none}
+.supplier-demo,.demo-line{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #edf0ec;font-size:10px}
+.supplier-demo strong{display:block;font-size:11px}
+.supplier-demo small,.supplier-meta small{display:block;color:var(--muted);font-size:9px;margin-top:3px}
+.supplier-meta{text-align:right}
+.supplier-meta span{font-size:10px;font-weight:700}
+.demo-kpi{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--paper-2);font-size:10px;margin-bottom:5px}
+.demo-kpi strong{font-size:17px}
+.demo-line:last-child{border-bottom:0}
+.demo-line strong{font-size:10px}
+.dev-notice{margin-top:12px;padding:9px 10px;border-radius:9px;background:#f3f3ef;color:#858980;font-size:9px;line-height:1.45;border:1px dashed #d9ddd5}
+@media(max-width:760px){.management-grid{grid-template-columns:1fr}.management-head{flex-wrap:wrap}.management-table{min-width:570px}}
