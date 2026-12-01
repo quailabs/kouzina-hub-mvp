@@ -1,0 +1,20 @@
+{
+  "$schema": "https://developers.cloudflare.com/schemas/wrangler.json",
+  "name": "kouzina-hub-mvp",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "ai": { "binding": "AI" },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "RESTAURANT_ROOM", "class_name": "RestaurantRoom" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RestaurantRoom"] }
+  ]
+}
