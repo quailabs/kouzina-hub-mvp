@@ -37,6 +37,17 @@ function json(data, status=200) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (env.STAGING_PROTECTED === 'true') {
+      const password = env.STAGING_PASSWORD;
+      if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
+      const expected = 'Basic ' + btoa('kouzina-staging:' + password);
+      if (request.headers.get('authorization') !== expected) {
+        return new Response('Acceso restringido · Kouzina Hub Staging', {
+          status:401,
+          headers:{'www-authenticate':'Basic realm="Kouzina Hub Staging", charset="UTF-8"','cache-control':'no-store','content-type':'text/plain; charset=utf-8'}
+        });
+      }
+    }
     if (url.pathname.startsWith('/api/')) {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
