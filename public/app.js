@@ -65,7 +65,7 @@
   let offline = !navigator.onLine;
 
   function defaultState() {
-    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), updatedAt: Date.now() };
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], updatedAt: Date.now() };
   }
 
   function loadLocalState() {
@@ -469,6 +469,7 @@
         break;
       }
       case 'inventory.update': state.inventory = action.inventory; break;
+      case 'recipes.update': state.recipes = action.recipes; break;
       default: break;
     }
     saveLocalState();
@@ -503,7 +504,7 @@
   }
 
   function normalizeRemoteState(remote) {
-    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY) };
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [] };
   }
 
   async function loadRemoteState() {
@@ -733,6 +734,7 @@
       if (event.target.classList.contains('modal-backdrop')) closeModal();
       return;
     }
+    if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; render(); return; }
