@@ -627,7 +627,7 @@
       const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
       const d=data.result||{};
       if(d.confidence==='needs_review' && result){result.innerHTML=`<div class="inline-note">La IA no pudo separar todos los campos. Revisa la lectura antes de guardar: ${esc(d.notes||'No se obtuvo texto legible.')}</div>`;}
-      const barcode=await readBarcodeFromImage(file);
+      const barcode=d.barcode||await readBarcodeFromImage(file);
       openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'',kind:task==='bottle'?'bottle':'food',unit:d.unit||'',quantity:d.quantity??'',expiry:d.expiry||'',totalMl:d.totalMl??'',servingMl:'',remainingMl:d.remainingMl??d.estimatedRemainingMl??'',postOpenDays:d.postOpenDays??'',lot:d.lot||'',rawText:d.rawText||d.notes||'',barcode});
       toast('Lectura recibida. Revisa los campos y el texto original antes de guardar.');
     } catch(e){if(result)result.innerHTML=`<div class="inline-note">${esc(e.message)}. Comprueba la configuración de Workers AI y vuelve a intentarlo.</div>`;toast(e.message,true);}
