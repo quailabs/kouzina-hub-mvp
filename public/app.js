@@ -267,7 +267,7 @@
     const recipe=(state.recipes||[]).find(r=>r.menuItemId===menuItemId);
     if(!recipe) return {status:'missing',labels:[]};
     const linked=(recipe.ingredients||[]).map(line=>state.inventory.find(i=>i.id===line.inventoryId)).filter(Boolean);
-    if(!linked.length||!recipe.allergenVerified||linked.some(i=>!i.allergenVerified)) return {status:'pending',labels:[]};
+    if(!linked.length||!recipe.allergenVerified||linked.some(i=>i.allergenVerified!==true)) return {status:'pending',labels:[]};
     const labels=[...new Set(linked.flatMap(i=>allergenLabels(i.allergens||[])))];
     return {status:'verified',labels};
   }
