@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#173f33">
+  <meta name="description" content="Kouzina Hub: carta QR, mesas, comandas y caja para restaurantes pequeños.">
+  <meta name="application-name" content="Kouzina Hub">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <title>Kouzina Hub | El Rincón</title>
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <header class="topbar" id="topbar">
+      <div class="brand-lockup">
+        <div class="brand-mark" aria-hidden="true">k<span>h</span></div>
+        <div class="brand-copy"><strong>KOUZINA HUB</strong><span id="venueName">EL RINCÓN · DEMO</span></div>
+      </div>
+      <div id="topNav" class="top-nav" aria-label="Navegación principal"></div>
+      <div class="top-actions" id="topActions">
+        <div class="edition-switch" id="editionSwitch" role="group" aria-label="Edición">
+          <button type="button" data-edition="team" class="edition-btn is-active">Team</button>
+          <button type="button" data-edition="owner" class="edition-btn">Owner</button>
+        </div>
+        <span class="connection-pill" id="connectionPill"><i></i><span>Local</span></span>
+      </div>
+    </header>
+    <main id="main" class="main-content">
+      <section class="loading-state"><div class="loader"></div><p>Preparando el restaurante…</p></section>
+    </main>
+    <footer class="app-footer" id="appFooter">
+      <span>Kouzina Hub</span><span>Pedido claro. Cocina sincronizada.</span>
+    </footer>
+  </div>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <div id="modalRoot"></div>
+  <script src="/app.js" defer></script>
+  <script>
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+    }
+  </script>
+</body>
+</html>
