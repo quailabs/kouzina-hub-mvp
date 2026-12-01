@@ -60,45 +60,45 @@ async function handleInventoryVision(request, env) {
   let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
-  let bytes; try { const raw=atob(body.image); bytes=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i); } catch(_){ return json({error:'Imagen base64 inválida'},400); }
   const dataUrl=`data:${mime};base64,${body.image}`;
-  const state=body.task==='bottle'
-    ? 'Lee la etiqueta de esta botella de hostelería. Extrae únicamente información visible. No estimes el líquido restante ni deduzcas valores que no estén impresos. El volumen del envase puede estar impreso como ml, cl o L.'
-    : 'Lee esta etiqueta, envase o factura de producto alimentario para inventario de hostelería. Extrae únicamente información visible. Distingue peso neto, peso escurrido, cantidad por envase y número de unidades. No inventes ni calcules datos ausentes.';
-  const fields={
-    product_name:{type:'text',instructions:'Nombre comercial exacto del producto, tal como aparece impreso. Null si no es legible.'},
-    brand:{type:'text',instructions:'Marca impresa en la etiqueta. Null si no aparece claramente.'},
-    quantity:{type:'number',instructions:'Número de unidades o cantidad de producto indicada explícitamente, no el peso ni el volumen.'},
-    unit:{type:'text',instructions:'Unidad asociada a la cantidad, por ejemplo unidades, kg, g, L, ml. Solo si aparece o es inequívoca.'},
-    net_weight_g:{type:'number',unit:'g',instructions:'Peso neto del producto en gramos. No uses peso escurrido ni peso bruto.'},
-    drained_weight_g:{type:'number',unit:'g',instructions:'Peso escurrido en gramos, si está indicado.'},
-    volume_ml:{type:'number',unit:'ml',instructions:'Volumen total declarado del envase convertido a mililitros. Convierte cl o litros solo si están impresos.'},
-    expiry:{type:'date',instructions:'Fecha de caducidad o consumo preferente impresa. No uses fecha de fabricación. Devuelve null si no se ve.'},
-    lot:{type:'text',instructions:'Código de lote o partida impreso. Copia exactamente.'},
-    barcode:{type:'text',instructions:'Código EAN/UPC visible impreso en el envase, solo si los dígitos pueden leerse con claridad.'}
-  };
+  const isBottle=body.task==='bottle';
+  const instructions=isBottle
+    ? 'Analiza la botella y su etiqueta. Lee marca, nombre del producto, tipo, volumen declarado, graduación si aparece, lote y fecha impresa si es legible. Describe el nivel visible del líquido SOLO como estimación visual separada; no lo confundas con el volumen declarado.'
+    : 'Analiza la etiqueta o envase de alimento. Lee marca, nombre exacto, descripción, cantidad por envase, peso neto, peso escurrido, volumen, ingredientes destacados, lote, fecha de caducidad o consumo preferente y código EAN/UPC si son visibles. Distingue claramente peso neto de peso escurrido y fecha de fabricación de fecha de caducidad.';
+  const system='Eres un asistente experto en lectura visual de etiquetas comerciales y productos alimentarios para inventario de restaurantes. Inspecciona cuidadosamente la imagen, amplía mentalmente las zonas con texto pequeño y transcribe solo lo que puedas leer. No inventes ni completes datos. Si algo no se ve, devuelve null. Devuelve exclusivamente JSON válido, sin Markdown ni comentarios, con las claves: name, brand, description, quantity, unit, netWeightG, drainedWeightG, totalMl, alcoholPercent, expiry, lot, barcode, ingredients, remainingPercent, confidence, notes. quantity, netWeightG, drainedWeightG, totalMl, alcoholPercent y remainingPercent deben ser números o null. expiry debe ser YYYY-MM-DD solo si la fecha y su tipo son inequívocos; de lo contrario null. confidence debe ser high, medium o low. notes debe explicar brevemente qué no se pudo leer.';
   try {
-    const output=await env.AI.run('@cf/cloudflare/clairic',{model:'clairic',images:[dataUrl],state,fields});
-    const answers=output.answers||{};
-    const value=(key)=>answers[key]?.value??null;
+    const output=await env.AI.run('@cf/qwen/qwen3.8-27b',{
+      messages:[
+        {role:'system',content:system},
+        {role:'user',content:[
+          {type:'text',text:instructions+' Devuelve todos los campos solicitados. Conserva los textos y códigos exactamente como aparecen impresos.'},
+          {type:'image_url',image_url:{url:dataUrl}}
+        ]}
+      ],
+      response_format:{type:'json_object'},
+      max_completion_tokens:1400,
+      temperature:0.1,
+      reasoning_effort:'medium'
+    });
+    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
+    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+    const match=cleaned.match(/\{[\s\S]*\}/);
+    let parsed=null;
+    if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){
+      return json({error:'El modelo visual no devolvió JSON interpretable.',rawText:raw,model:'@cf/qwen/qwen3.8-27b'},502);
+    }
     const result={
-      name:value('product_name'),
-      brand:value('brand'),
-      quantity:value('quantity'),
-      unit:value('unit'),
-      expiry:value('expiry'),
-      lot:value('lot'),
-      barcode:value('barcode'),
-      netWeightG:value('net_weight_g'),
-      drainedWeightG:value('drained_weight_g'),
-      totalMl:value('volume_ml'),
-      confidence:(()=>{const scores=Object.values(answers).filter(a=>a&&typeof a.confidence==='number').map(a=>a.confidence);return scores.length?scores.reduce((sum,n)=>sum+n,0)/scores.length:null;})(),
-      notes:null,
-      rawText:[output.state_text||'',`Peso neto: ${value('net_weight_g')??'no detectado'} g`,`Peso escurrido: ${value('drained_weight_g')??'no detectado'} g`,`Volumen: ${value('volume_ml')??'no detectado'} ml`].filter(Boolean).join('\\n'),
-      fieldConfidence:Object.fromEntries(Object.entries(answers).map(([key,a])=>[key,{confidence:a?.confidence??null,pNull:a?.p_null??null}]))
+      name:parsed.name??null,brand:parsed.brand??null,description:parsed.description??null,
+      quantity:parsed.quantity??null,unit:parsed.unit??null,expiry:parsed.expiry??null,
+      lot:parsed.lot??null,barcode:parsed.barcode??null,netWeightG:parsed.netWeightG??null,
+      drainedWeightG:parsed.drainedWeightG??null,totalMl:parsed.totalMl??null,
+      alcoholPercent:parsed.alcoholPercent??null,remainingPercent:parsed.remainingPercent??null,
+      confidence:parsed.confidence??'low',notes:parsed.notes??null,rawText:raw,
+      ingredients:parsed.ingredients??null
     };
-    return json({result,model:'@cf/cloudflare/clairic',reviewRequired:true,structured:true,truncated:Boolean(output.truncated),usage:output.usage||null});
-  } catch(e){ return json({error:`Error de extracción visual con Clairic: ${e.message}`},502); }
+    return json({result,model:'@cf/qwen/qwen3.8-27b',reviewRequired:true,structured:true,usage:output.usage||null});
+  } catch(e){ return json({error:`Error de análisis visual con Qwen 3.8: ${e.message}`},502); }
 }
 
 export class RestaurantRoom {
