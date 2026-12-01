@@ -845,7 +845,57 @@
   window.addEventListener('offline', () => { setConnection(false); toast('Trabajando sin conexión', true); });
   window.addEventListener('focus', () => { if (navigator.onLine) loadRemoteState(); });
 
-  updateHeader();
-  render();
-  loadRemoteState();
+  // Demo-only visual login for the protected staging Worker. This is NOT real authentication.
+  const demoLoginRequired = location.hostname.startsWith('kouzina-hub-mvp-staging.')
+    && sessionStorage.getItem('kouzina-demo-admin') !== '1';
+
+  function renderDemoLogin() {
+    $('#topbar').hidden = true;
+    $('#appFooter').hidden = true;
+    $('#main').innerHTML = `
+      <section style="min-height:72vh;display:grid;place-items:center;padding:28px 16px">
+        <form id="demoAdminLogin" style="width:min(100%,420px);background:var(--panel,#fff);border:1px solid var(--line,#e5e7eb);border-radius:22px;padding:32px;box-shadow:0 18px 60px rgba(0,0,0,.10)">
+          <div style="font-size:12px;font-weight:800;letter-spacing:.16em;color:var(--muted);margin-bottom:12px">KOUZINA HUB · STAGING DEMO</div>
+          <h1 style="margin:0 0 8px;font-size:28px">Bienvenida</h1>
+          <p style="color:var(--muted);margin:0 0 24px">Accede al panel de administración para la demostración.</p>
+          <label for="demoUsername" style="display:block;font-weight:650;margin:0 0 7px">Usuario</label>
+          <input id="demoUsername" name="username" autocomplete="username" required value="admin" style="width:100%;box-sizing:border-box;margin-bottom:16px">
+          <label for="demoPassword" style="display:block;font-weight:650;margin:0 0 7px">Contraseña</label>
+          <input id="demoPassword" name="password" type="password" autocomplete="current-password" required placeholder="Introduce la contraseña" style="width:100%;box-sizing:border-box;margin-bottom:18px">
+          <p id="demoLoginError" role="alert" style="color:#b42318;min-height:20px;margin:0 0 12px"></p>
+          <button class="btn btn-primary" type="submit" style="width:100%">Entrar al panel</button>
+          <p style="font-size:12px;color:var(--muted);margin:18px 0 0">Acceso temporal de demostración. No utilizar con datos reales.</p>
+        </form>
+      </section>`;
+  }
+
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'demoAdminLogin') return;
+    event.preventDefault();
+    const username = $('#demoUsername').value.trim();
+    const password = $('#demoPassword').value;
+    if (username !== 'admin' || password !== 'admin123') {
+      $('#demoLoginError').textContent = 'Usuario o contraseña incorrectos.';
+      return;
+    }
+    sessionStorage.setItem('kouzina-demo-admin', '1');
+    $('#topbar').hidden = false;
+    $('#appFooter').hidden = false;
+    edition = 'owner';
+    view = 'owner';
+    updateHeader();
+    render();
+    loadRemoteState();
+  });
+
+  if (demoLoginRequired) renderDemoLogin();
+  else {
+    if (location.hostname.startsWith('kouzina-hub-mvp-staging.')) {
+      edition = 'owner';
+      view = 'owner';
+    }
+    updateHeader();
+    render();
+    loadRemoteState();
+  }
 })();
