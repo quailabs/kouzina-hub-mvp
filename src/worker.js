@@ -61,26 +61,44 @@ async function handleInventoryVision(request, env) {
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
   let bytes; try { const raw=atob(body.image); bytes=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i); } catch(_){ return json({error:'Imagen base64 inválida'},400); }
-  const task=body.task==='bottle'
-    ? 'Es una botella. Lee la etiqueta e identifica producto/marca, volumen total en ml si aparece y estima visualmente el líquido restante. No inventes datos.'
-    : 'Es una etiqueta o factura. Lee nombre del producto, cantidad, unidad, fecha de caducidad (YYYY-MM-DD), lote y peso/volumen si aparecen. No inventes datos.';
-  const prompt=`Analiza la imagen para inventario de hostelería. ${task}
-Responde EXCLUSIVAMENTE con un objeto JSON válido, sin Markdown ni explicaciones.
-Usa exactamente estas claves: {"name":string|null,"quantity":number|null,"unit":string|null,"expiry":string|null,"lot":string|null,"totalMl":number|null,"estimatedRemainingMl":number|null,"remainingMl":number|null,"remainingPercent":number|null,"confidence":string|null,"notes":string|null}.
-Si un dato no es legible, usa null. Las fechas deben ser YYYY-MM-DD y los volúmenes números en ml.`;
+  const dataUrl=`data:${mime};base64,${body.image}`;
+  const state=body.task==='bottle'
+    ? 'Lee la etiqueta de esta botella de hostelería. Extrae únicamente información visible. No estimes el líquido restante ni deduzcas valores que no estén impresos. El volumen del envase puede estar impreso como ml, cl o L.'
+    : 'Lee esta etiqueta, envase o factura de producto alimentario para inventario de hostelería. Extrae únicamente información visible. Distingue peso neto, peso escurrido, cantidad por envase y número de unidades. No inventes ni calcules datos ausentes.';
+  const fields={
+    product_name:{type:'text',instructions:'Nombre comercial exacto del producto, tal como aparece impreso. Null si no es legible.'},
+    brand:{type:'text',instructions:'Marca impresa en la etiqueta. Null si no aparece claramente.'},
+    quantity:{type:'number',instructions:'Número de unidades o cantidad de producto indicada explícitamente, no el peso ni el volumen.'},
+    unit:{type:'text',instructions:'Unidad asociada a la cantidad, por ejemplo unidades, kg, g, L, ml. Solo si aparece o es inequívoca.'},
+    net_weight_g:{type:'number',unit:'g',instructions:'Peso neto del producto en gramos. No uses peso escurrido ni peso bruto.'},
+    drained_weight_g:{type:'number',unit:'g',instructions:'Peso escurrido en gramos, si está indicado.'},
+    volume_ml:{type:'number',unit:'ml',instructions:'Volumen total declarado del envase convertido a mililitros. Convierte cl o litros solo si están impresos.'},
+    expiry:{type:'date',instructions:'Fecha de caducidad o consumo preferente impresa. No uses fecha de fabricación. Devuelve null si no se ve.'},
+    lot:{type:'text',instructions:'Código de lote o partida impreso. Copia exactamente.'},
+    barcode:{type:'text',instructions:'Código EAN/UPC visible impreso en el envase, solo si los dígitos pueden leerse con claridad.'}
+  };
   try {
-    const output=await env.AI.run('@cf/moondream/moondream3.1-9B-A2B',{task:'query',image:`data:${mime};base64,${body.image}`,question:prompt,reasoning:false,max_tokens:1200,temperature:0});
-    const raw=String(output.answer||output.response||output.caption||'').trim();
-    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
-    const match=cleaned.match(/\{[\s\S]*\}/);
-    let result=null;
-    if(match){try{result=JSON.parse(match[0]);}catch(_){}}
-    if(!result || typeof result!=='object' || Array.isArray(result)){
-      result={name:null,quantity:null,unit:null,expiry:null,lot:null,totalMl:null,estimatedRemainingMl:null,remainingMl:null,remainingPercent:null,confidence:'needs_review',notes:raw||'El modelo no devolvió texto legible.'};
-    }
-    result.rawText=raw;
-    return json({result,model:'@cf/moondream/moondream3.1-9B-A2B',reviewRequired:true,structured:Boolean(match)});
-  } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
+    const output=await env.AI.run('@cf/cloudflare/clairic',{model:'clairic',images:[dataUrl],state,fields});
+    const answers=output.answers||{};
+    const value=(key)=>answers[key]?.value??null;
+    const result={
+      name:value('product_name'),
+      brand:value('brand'),
+      quantity:value('quantity'),
+      unit:value('unit'),
+      expiry:value('expiry'),
+      lot:value('lot'),
+      barcode:value('barcode'),
+      netWeightG:value('net_weight_g'),
+      drainedWeightG:value('drained_weight_g'),
+      totalMl:value('volume_ml'),
+      confidence:Math.min(...Object.values(answers).filter(a=>a&&typeof a.confidence==='number').map(a=>a.confidence),1),
+      notes:null,
+      rawText:output.state_text||'Clairic ha procesado la imagen. Los campos sin lectura aparecen vacíos.',
+      fieldConfidence:Object.fromEntries(Object.entries(answers).map(([key,a])=>[key,{confidence:a?.confidence??null,pNull:a?.p_null??null}]))
+    };
+    return json({result,model:'@cf/cloudflare/clairic',reviewRequired:true,structured:true,truncated:Boolean(output.truncated),usage:output.usage||null});
+  } catch(e){ return json({error:`Error de extracción visual con Clairic: ${e.message}`},502); }
 }
 
 export class RestaurantRoom {
