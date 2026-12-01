@@ -71,8 +71,8 @@ Si un dato no es legible, usa null. Las fechas deben ser YYYY-MM-DD y los volúm
   try {
     const output=await env.AI.run('@cf/moondream/moondream3.1-9B-A2B',{task:'query',image:`data:${mime};base64,${body.image}`,question:prompt,reasoning:false,max_tokens:1200,temperature:0});
     const raw=String(output.answer||output.response||output.caption||'').trim();
-    const cleaned=raw.replace(/^```(?:json)?\\s*/i,'').replace(/\\s*```$/,'').trim();
-    const match=cleaned.match(/\\{[\\s\\S]*\\}/);
+    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+    const match=cleaned.match(/\{[\s\S]*\}/);
     let result=null;
     if(match){try{result=JSON.parse(match[0]);}catch(_){}}
     if(!result || typeof result!=='object' || Array.isArray(result)){
