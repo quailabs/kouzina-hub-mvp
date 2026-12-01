@@ -116,7 +116,8 @@
 
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
-    { id: 'inventory', label: 'Inventario + IA' }
+    { id: 'inventory', label: 'Inventario + IA' },
+    { id: 'management', label: 'Gestión del negocio' }
   ];
 
   const tabs = edition === 'owner'
@@ -155,6 +156,7 @@
     else if (view === 'menu') renderMenuAdmin();
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
+    else if (view === 'management' && edition === 'owner') renderManagement();
     else renderSalon();
   }
 
@@ -310,6 +312,68 @@
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
       <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
       <section class="panel"><h2>Inventario inteligente</h2><p class="panel-intro">Escanea facturas, etiquetas o productos; confirma siempre los datos detectados antes de guardarlos.</p><div class="summary-card"><div><span>Artículos registrados</span><strong>${state.inventory.length}</strong></div></div><div class="modal-actions"><button class="btn btn-primary" data-view="inventory">Gestionar inventario</button></div><div class="inline-note">La IA recomienda y estima; nunca modifica cantidades ni decide compras por su cuenta.</div></section></div>`;
+  }
+
+  function renderManagement() {
+    const items=state.inventory||[];
+    const totalRefs=items.length;
+    const totalQty=items.reduce((sum,item)=>sum+Math.max(0,Number(item.quantity)||0),0);
+    const expiring=items.filter(item=>effectiveExpiry(item)&&daysUntil(effectiveExpiry(item))<=7).length;
+    const bottles=items.filter(item=>item.kind==='bottle').length;
+    const recipes=state.recipes||[];
+    const lowStock=items.filter(item=>item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock)).length;
+    const demoSuppliers=[
+      {name:'Distribuciones Costa',category:'Pescado y marisco',status:'Proveedor demo',lead:'24–48 h'},
+      {name:'Huerta Central',category:'Frutas y verduras',status:'Proveedor demo',lead:'Diario'},
+      {name:'Lácteos del Norte',category:'Lácteos y quesos',status:'Proveedor demo',lead:'48 h'}
+    ];
+    $('#main').innerHTML=`
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Operaciones</div><h1 class="page-title">Gestión del negocio</h1><p class="page-subtitle">Controla insumos, existencias y operaciones de tu cocina desde un único espacio.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Abrir inventario + IA</button><button class="btn btn-primary" data-action="inventory-add">＋ Registrar insumo</button></div></div>
+      <div class="summary-strip">
+        <div class="summary-card"><div><span>Insumos registrados</span><strong>${totalRefs}</strong></div><div class="summary-icon">▤</div></div>
+        <div class="summary-card"><div><span>Unidades en inventario</span><strong>${totalQty.toLocaleString('es-ES',{maximumFractionDigits:1})}</strong></div><div class="summary-icon">▥</div></div>
+        <div class="summary-card"><div><span>Caducidad en 7 días</span><strong>${expiring}</strong></div><div class="summary-icon">◷</div></div>
+        <div class="summary-card"><div><span>Recetas configuradas</span><strong>${recipes.length}</strong></div><div class="summary-icon">♨</div></div>
+      </div>
+      <section class="panel management-section">
+        <div class="management-head"><div><h2>Gestión de insumos</h2><p class="panel-intro">Existencias registradas actualmente. Para editar cantidades, lotes o caducidades, abre el inventario.</p></div><button class="btn btn-small" data-view="inventory">Ver inventario completo →</button></div>
+        ${items.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Insumo</th><th>Existencias</th><th>Unidad</th><th>Caducidad</th><th>Estado</th></tr></thead><tbody>${items.map(item=>{const expiry=effectiveExpiry(item);const days=expiry?daysUntil(expiry):9999;const isLow=item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock);const stateLabel=isLow?'Stock bajo':days<=3?'Caduca pronto':days<=7?'Revisar fecha':'Registrado';const stateClass=isLow||days<=3?'is-alert':days<=7?'is-review':'is-ok';return `<tr><td><strong>${esc(item.name)}</strong>${item.lot?`<small>Lote ${esc(item.lot)}</small>`:''}</td><td>${Number(item.quantity||0).toLocaleString('es-ES',{maximumFractionDigits:2})}</td><td>${esc(item.unit||'unidades')}</td><td>${expiry?esc(expiry):'—'}</td><td><span class="management-status ${stateClass}">${stateLabel}</span></td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state">Todavía no hay insumos registrados. Añade productos desde Inventario + IA.</div>'}
+        <div class="management-footnote">El estado de stock bajo solo se calcula cuando el insumo tiene definido un mínimo de existencias.</div>
+      </section>
+      <div class="management-grid">
+        <section class="panel">
+          <div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">Ejemplo de cómo se organizará tu red de suministro.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content">${demoSuppliers.map(supplier=>`<div class="supplier-demo"><div><strong>${supplier.name}</strong><small>${supplier.category}</small></div><div class="supplier-meta"><span>${supplier.lead}</span><small>${supplier.status}</small></div></div>`).join('')}</div>
+          <div class="dev-notice">Datos ficticios de demostración. La gestión de proveedores y sus pedidos todavía no está disponible.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Compras y reposición</h2><p class="panel-intro">Propuesta de necesidades basada en consumos y mínimos.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-kpi"><span>Pedido sugerido · demo</span><strong>€ 428,50</strong></div><div class="demo-line"><span>Marisco congelado</span><strong>12 kg</strong></div><div class="demo-line"><span>Aceite de oliva</span><strong>5 L</strong></div><div class="demo-line"><span>Queso curado</span><strong>4 kg</strong></div></div>
+          <div class="dev-notice">Importes y cantidades ficticios. No se generan órdenes de compra reales.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Costes y escandallos</h2><p class="panel-intro">Margen, coste por ración, rendimiento y mermas.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-kpi"><span>Food cost medio · demo</span><strong>31,8 %</strong></div><div class="demo-line"><span>Coste medio por plato</span><strong>€ 3,42</strong></div><div class="demo-line"><span>Margen bruto estimado</span><strong>68,2 %</strong></div></div>
+          <div class="dev-notice">Indicadores ilustrativos. El cálculo real estará disponible al completar el escandallo.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Consumo y mermas</h2><p class="panel-intro">Descuento automático de ingredientes por cada venta.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Consumo semanal · demo</span><strong>86,4 kg</strong></div><div class="demo-line"><span>Merma registrada · demo</span><strong>2,7 kg</strong></div><div class="demo-line"><span>Desperdicio estimado</span><strong>3,1 %</strong></div></div>
+          <div class="dev-notice">El stock todavía no se descuenta automáticamente al vender platos.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Marcas y canales</h2><p class="panel-intro">Varias marcas virtuales operando desde una misma cocina.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Marca principal · demo</span><strong>El Rincón</strong></div><div class="demo-line"><span>Marca virtual 02 · demo</span><strong>Sea &amp; Rice</strong></div><div class="demo-line"><span>Canales previstos</span><strong>QR · Delivery · Takeaway</strong></div></div>
+          <div class="dev-notice">Panel ilustrativo. La gestión multi-marca y las integraciones de delivery están pendientes.</div>
+        </section>
+        <section class="panel">
+          <div class="management-head"><div><h2>Personal y turnos</h2><p class="panel-intro">Equipo, responsabilidades y planificación operativa.</p></div><span class="dev-pill">En desarrollo</span></div>
+          <div class="management-muted-content"><div class="demo-line"><span>Equipo de cocina · demo</span><strong>3 personas</strong></div><div class="demo-line"><span>Equipo de sala · demo</span><strong>2 personas</strong></div><div class="demo-line"><span>Próximo turno · demo</span><strong>18:00–23:00</strong></div></div>
+          <div class="dev-notice">Datos ficticios. No hay todavía gestión de usuarios, turnos ni control horario desde este panel.</div>
+        </section>
+      </div>
+      <div class="inline-note"><span><strong>Nota:</strong> las tarjetas atenuadas muestran funcionalidades previstas y datos de ejemplo. No representan métricas reales ni permiten ejecutar operaciones.</span></div>
+    `;
   }
 
   function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
