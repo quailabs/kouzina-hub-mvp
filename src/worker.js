@@ -76,8 +76,9 @@ Si un dato no es legible, usa null. Las fechas deben ser YYYY-MM-DD y los volúm
     let result=null;
     if(match){try{result=JSON.parse(match[0]);}catch(_){}}
     if(!result || typeof result!=='object' || Array.isArray(result)){
-      result={name:null,quantity:null,unit:null,expiry:null,lot:null,totalMl:null,estimatedRemainingMl:null,remainingMl:null,remainingPercent:null,confidence:'needs_review',notes:raw||'El modelo no devolvió texto legible.',rawText:raw};
+      result={name:null,quantity:null,unit:null,expiry:null,lot:null,totalMl:null,estimatedRemainingMl:null,remainingMl:null,remainingPercent:null,confidence:'needs_review',notes:raw||'El modelo no devolvió texto legible.'};
     }
+    result.rawText=raw;
     return json({result,model:'@cf/moondream/moondream3.1-9B-A2B',reviewRequired:true,structured:Boolean(match)});
   } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
 }
