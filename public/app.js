@@ -607,6 +607,17 @@
     showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${Number(item.quantity||0)}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit||'unidades')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${Number(item.totalMl||700)}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${Number(item.servingMl||50)}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${Number(item.remainingMl||item.totalMl||700)}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
   }
 
+  async function readBarcodeFromImage(file) {
+    if (!('BarcodeDetector' in window) || !window.createImageBitmap) return '';
+    try {
+      const detector = new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const bitmap = await createImageBitmap(file);
+      const codes = await detector.detect(bitmap);
+      bitmap.close?.();
+      return codes[0]?.rawValue || '';
+    } catch (_) { return ''; }
+  }
+
   async function scanInventoryImage(file, task) {
     if(file.size>5*1024*1024){toast('La imagen supera 5 MB.',true);return;}
     const result=$('#scanResult'); if(result){result.hidden=false;result.innerHTML='<div class="inline-note">Analizando imagen con OCR + VLM…</div>';}
@@ -615,7 +626,8 @@
       const response=await fetch(`/api/ai/inventory?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:base64,mimeType:file.type||'image/jpeg',task})});
       const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
       const d=data.result||{};
-      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0),lot:d.lot||'',barcode:''});
+      const barcode=await readBarcodeFromImage(file);
+      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0),lot:d.lot||'',barcode});
       toast('Lectura completada. Revisa los campos antes de guardar.');
     } catch(e){if(result)result.innerHTML=`<div class="inline-note">${esc(e.message)}. Comprueba la configuración de Workers AI y vuelve a intentarlo.</div>`;toast(e.message,true);}
   }
