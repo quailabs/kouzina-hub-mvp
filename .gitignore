@@ -3,3 +3,22 @@
 .env
 node_modules/
 .DS_Store
+
+# Environment variables and secrets
+.env*
+!.env.example
+.dev.vars*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*
+secrets*
+
+# Build and local tooling
+node_modules/
+.wrangler/
+dist/
+.DS_Store

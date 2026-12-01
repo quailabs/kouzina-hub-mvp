@@ -1,0 +1,660 @@
+(() => {
+  'use strict';
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const params = new URLSearchParams(location.search);
+  const shop = (params.get('shop') || 'el-rincon').trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || 'el-rincon';
+  const tableParam = params.get('mesa') || params.get('table');
+  const customerMode = params.get('pedido') === '1' || Boolean(tableParam) || params.get('llevar') === '1';
+  const currency = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+  const money = value => currency.format(Number(value || 0));
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
+  const timeAgo = timestamp => {
+    const mins = Math.max(0, Math.floor((Date.now() - Number(timestamp || Date.now())) / 60000));
+    if (mins < 1) return 'Ahora';
+    if (mins < 60) return `Hace ${mins} min`;
+    return `Hace ${Math.floor(mins / 60)} h`;
+  };
+
+  const DEFAULT_MENU = [
+    { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
+      { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
+      { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
+    ]},
+    { id:'comidas', name:'Comidas', icon:'🍽️', items:[
+      { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+      { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
+    ]},
+    { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
+      { id:'refresco', name:'Refresco', description:'Consulta las variedades disponibles.', price:2.00, modifiers:[{id:'hielo',name:'Con hielo',price:0},{id:'sinhielo2',name:'Sin hielo',price:0}] },
+      { id:'cerveza', name:'Cerveza', description:'', price:2.30, modifiers:[] }
+    ]},
+    { id:'cafes', name:'Cafés', icon:'☕', items:[
+      { id:'cafe', name:'Café', description:'Café recién hecho.', price:1.50, modifiers:[{id:'doble',name:'Doble',price:.60},{id:'leche-avena',name:'Leche de avena',price:.40}] }
+    ]},
+    { id:'postres', name:'Postres', icon:'🍰', items:[
+      { id:'tarta', name:'Tarta de la casa', description:'Pregunta por el sabor del día.', price:3.50, modifiers:[] }
+    ]}
+  ];
+
+  const DEFAULT_TABLES = [
+    ...['B1','B2','B3','B4','B5','B6'].map((id, i) => ({ id, area:'Sala', sort:i })),
+    ...Array.from({length:10}, (_, i) => ({ id:`M${i+1}`, area:'Terraza', sort:i }))
+  ];
+
+  const DEFAULT_INVENTORY = [
+    { id:'queso', name:'Queso curado', unit:'raciones', quantity:150, expiry:'2026-12-28', opened:'2026-12-26', postOpenDays:5, avgPerDay:40 },
+    { id:'jamon', name:'Jamón york', unit:'raciones', quantity:60, expiry:'2026-12-15', opened:'2026-12-10', postOpenDays:4, avgPerDay:18 }
+  ];
+
+  const storageKey = `kouzina:${shop}:state`;
+  const queueKey = `kouzina:${shop}:queue`;
+  let state = loadLocalState();
+  let view = customerMode ? 'order' : 'salon';
+  let edition = 'team';
+  let activeCategory = state.menu[0]?.id || 'desayunos';
+  let cart = [];
+  let selectedMods = {};
+  let activeTable = tableParam || null;
+  let socket = null;
+  let kitchenFilter = 'all';
+  let menuExpanded = false;
+  let modalTable = null;
+  let syncBusy = false;
+  let offline = !navigator.onLine;
+
+  function defaultState() {
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), updatedAt: Date.now() };
+  }
+
+  function loadLocalState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (saved && Array.isArray(saved.menu) && Array.isArray(saved.tables)) return { ...defaultState(), ...saved };
+    } catch (_) {}
+    return defaultState();
+  }
+
+  function saveLocalState() {
+    state.updatedAt = Date.now();
+    try { localStorage.setItem(storageKey, JSON.stringify(state)); } catch (_) {}
+  }
+
+  function getQueue() {
+    try { return JSON.parse(localStorage.getItem(queueKey) || '[]'); } catch (_) { return []; }
+  }
+  function setQueue(items) { try { localStorage.setItem(queueKey, JSON.stringify(items)); } catch (_) {} }
+
+  function toast(message, warn = false) {
+    const el = document.createElement('div');
+    el.className = `toast${warn ? ' is-warn' : ''}`;
+    el.textContent = message;
+    $('#toastRegion').append(el);
+    window.setTimeout(() => el.remove(), 3200);
+  }
+
+  function setConnection(online) {
+    offline = !online;
+    const pill = $('#connectionPill');
+    if (!pill) return;
+    pill.classList.toggle('is-offline', !online);
+    pill.querySelector('span').textContent = online ? 'Conectado' : 'Sin conexión';
+  }
+
+  function updateHeader() {
+    document.body.classList.toggle('customer-mode', customerMode);
+    $('#venueName').textContent = shop === 'el-rincon' ? 'EL RINCÓN · DEMO' : shop.toUpperCase();
+    $('#editionSwitch').hidden = customerMode;
+    $('#topActions').hidden = customerMode;
+    const tabs = edition === 'team'
+      ? [{id:'salon',label:'Salón'},{id:'kitchen',label:'Cocina y caja'},{id:'menu',label:'Carta'}]
+      : [{id:'menu',label:'Carta'},{id:'owner',label:'Control básico'},{id:'inventory',label:'Inventario + IA'}];
+    $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab => `<button type="button" class="nav-btn ${view === tab.id ? 'is-active' : ''}" data-view="${tab.id}">${tab.label}</button>`).join('');
+    $$('.edition-btn').forEach(btn => btn.classList.toggle('is-active', btn.dataset.edition === edition));
+  }
+
+  function setView(next) {
+    view = next;
+    updateHeader();
+    render();
+  }
+
+  function getOrdersForTable(tableId) { return state.orders.filter(order => order.tableId === tableId && order.status !== 'paid'); }
+  function tableStatus(tableId) {
+    const orders = getOrdersForTable(tableId);
+    if (!orders.length) return 'free';
+    if (orders.some(order => order.status === 'ready')) return 'ready';
+    if (orders.some(order => order.status === 'preparing')) return 'busy';
+    return 'new';
+  }
+  function tableTotal(tableId) { return getOrdersForTable(tableId).reduce((sum, order) => sum + Number(order.remainingTotal ?? order.total ?? 0), 0); }
+
+  function render() {
+    if (customerMode) renderCustomerOrder();
+    else if (view === 'salon') renderSalon();
+    else if (view === 'kitchen') renderKitchen();
+    else if (view === 'menu') renderMenuAdmin();
+    else if (view === 'owner') renderOwner();
+    else if (view === 'inventory') renderInventory();
+    else renderSalon();
+  }
+
+  function renderSalon() {
+    const occupied = state.tables.filter(table => tableStatus(table.id) !== 'free').length;
+    const pending = state.orders.filter(order => order.status === 'new').length;
+    const ready = state.orders.filter(order => order.status === 'ready').length;
+    const todayPaid = state.paid.reduce((sum, item) => sum + Number(item.total || 0), 0);
+    const areas = [...new Set(state.tables.map(table => table.area || 'Sala'))];
+    $('#main').innerHTML = `
+      <div class="page-head">
+        <div><div class="page-kicker">Panel del equipo</div><h1 class="page-title">Salón y mesas</h1><p class="page-subtitle">Cada mesa es una ventana. Abre una para ver su comanda, consultar el QR o registrar una petición.</p></div>
+        <div class="head-actions"><button class="btn" data-action="show-qr-general">▦ Ver QR de carta</button><button class="btn btn-primary" data-action="add-table">＋ Nueva mesa</button></div>
+      </div>
+      <div class="summary-strip">
+        <div class="summary-card"><div><span>Mesas ocupadas</span><strong>${occupied}<small style="font-size:12px;color:var(--muted);font-weight:600"> / ${state.tables.length}</small></strong></div><div class="summary-icon">▦</div></div>
+        <div class="summary-card"><div><span>Pedidos nuevos</span><strong>${pending}</strong></div><div class="summary-icon">⌑</div></div>
+        <div class="summary-card"><div><span>Listos para cobrar</span><strong>${ready}</strong></div><div class="summary-icon">✓</div></div>
+        <div class="summary-card"><div><span>Cobrado en esta sesión</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
+      </div>
+      ${areas.map(area => {
+        const tables = state.tables.filter(table => (table.area || 'Sala') === area).sort((a,b) => (a.sort ?? 0) - (b.sort ?? 0));
+        return `<section class="area-block"><div class="area-head"><div class="area-title"><i class="area-dot"></i>${esc(area)} <small>${tables.length} mesas</small></div><button class="btn btn-small" data-action="add-table" data-area="${esc(area)}">＋ Añadir aquí</button></div>
+          <div class="table-grid">${tables.map(table => {
+            const status = tableStatus(table.id);
+            const css = status === 'free' ? '' : status === 'ready' ? 'is-ready' : 'is-busy';
+            const label = status === 'free' ? 'Libre' : status === 'ready' ? 'Listo' : status === 'busy' ? 'En preparación' : 'Pedido nuevo';
+            return `<button class="table-window ${css}" type="button" data-table="${esc(table.id)}">
+              <div class="window-bar"><span class="window-dots"><i></i><i></i><i></i></span><span>${esc(table.id)}</span><span class="window-area">${esc(area.toUpperCase())}</span></div>
+              <div class="window-card-body"><div class="window-main"><span class="table-number">${esc(table.id)}</span><span class="table-symbol">${status === 'free' ? '▦' : status === 'ready' ? '✓' : '◷'}</span></div><div class="window-bottom"><span class="table-state">${label}</span><span class="table-total">${money(tableTotal(table.id))}</span></div></div>
+            </button>`;
+          }).join('')}</div></section>`;
+      }).join('')}
+      ${offline ? '<div class="inline-note">⚠️ <span><strong>Modo sin conexión.</strong> Puedes seguir consultando la carta y guardar pedidos en este dispositivo. Se sincronizarán al recuperar internet.</span></div>' : '<div class="inline-note">✦ <span><strong>Consejo:</strong> usa el QR de cada mesa para que el pedido llegue aquí y a cocina sin esperar al camarero.</span></div>'}
+    `;
+  }
+
+  function renderCustomerOrder() {
+    const currentTable = activeTable ? state.tables.find(table => table.id === activeTable) : null;
+    const title = currentTable ? `Mesa ${currentTable.id}` : 'Pedido para recoger';
+    const categories = state.menu;
+    const category = categories.find(cat => cat.id === activeCategory) || categories[0];
+    if (!category) { $('#main').innerHTML = '<div class="empty-state">Todavía no hay productos en la carta.</div>'; return; }
+    const visibleItems = category.items || [];
+    $('#main').innerHTML = `
+      <section class="customer-header"><div><div class="page-kicker">Carta digital · ${esc(shop)}</div><h1 class="page-title">¿Qué te apetece?</h1><p class="page-subtitle">Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.</p></div><div class="customer-table-label">${esc(title)}</div></section>
+      <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${categories.length} categorías</span></div>
+      <div class="category-grid">${categories.map(cat => `<button type="button" class="category-tile ${cat.id === category.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.filter(item => item.available !== false).length} opciones</span></span></button>`).join('')}</div>
+      <section><div class="menu-section-head"><h2>${esc(category.name)}</h2><span class="mod-label">${visibleItems.length} productos</span></div>
+        <div class="menu-grid">${visibleItems.map(item => renderMenuItem(item, true)).join('') || '<div class="empty-state">No hay productos en esta categoría.</div>'}</div>
+      </section>
+      <div class="inline-note">🔔 <span>¿Necesitas ayuda? Usa <strong>Llamar al equipo</strong>. Tu pedido no se enviará hasta que pulses confirmar.</span><button class="btn btn-small" data-action="call-waiter">Llamar al equipo</button></div>
+      ${cart.length ? `<div class="cart-dock"><div class="cart-dock-inner"><div class="cart-summary"><strong>${cart.reduce((sum,item)=>sum+item.qty,0)} artículos · ${money(cartTotal())}</strong><span>Revisa tu pedido antes de enviarlo</span></div><button class="btn btn-primary cart-open" data-action="open-cart">Ver pedido <span>→</span></button></div></div>` : ''}
+    `;
+  }
+
+  function renderMenuItem(item, customer = false) {
+    const unavailable = item.available === false;
+    const selected = selectedMods[item.id] || [];
+    const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
+    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}">
+      <div class="menu-item-top"><div><h3>${esc(item.name)}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>
+      ${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>` : ''}
+      <div class="menu-item-foot"><span class="mod-label">${unavailable ? 'No disponible hoy' : customer ? 'Preparado al momento' : 'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>` : ''}</div>
+    </article>`;
+  }
+
+  function renderMenuAdmin() {
+    const items = state.menu.flatMap(cat => cat.items.map(item => ({ ...item, categoryName:cat.name })));
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
+      <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
+      <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div>`).join('')}
+      </div>
+    `;
+  }
+
+  function renderOwner() {
+    const alerts = state.inventory.filter(item => item.expiry && daysUntil(item.expiry) <= 3).length;
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Edición Owner</div><h1 class="page-title">Control sencillo del negocio</h1><p class="page-subtitle">Carta digital, inventario, caducidades y control de botellas, sin comandero ni cobro integrado.</p></div><div class="head-actions"><button class="btn btn-primary" data-view="inventory">Abrir inventario e Insights IA</button></div></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
+      <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
+      <section class="panel"><h2>Inventario inteligente</h2><p class="panel-intro">Escanea facturas, etiquetas o productos; confirma siempre los datos detectados antes de guardarlos.</p><div class="summary-card"><div><span>Artículos registrados</span><strong>${state.inventory.length}</strong></div></div><div class="modal-actions"><button class="btn btn-primary" data-view="inventory">Gestionar inventario</button></div><div class="inline-note">La IA recomienda y estima; nunca modifica cantidades ni decide compras por su cuenta.</div></section></div>`;
+  }
+
+  function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
+  function daysUntil(date) { if (!date) return 9999; return Math.ceil((new Date(date+'T23:59:59').getTime()-Date.now())/86400000); }
+
+  function renderInventory() {
+    const items = state.inventory || [];
+    const bottles = items.filter(i=>i.kind==='bottle');
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
+      <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Para estimar el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div id="scanResult" class="scan-result" hidden></div></section>
+      <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${esc(i.unit||'unidades')} · ${Number(i.quantity||0)} ${esc(i.unit||'')}</small>${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
+      <section class="panel"><div class="menu-section-head"><h2>Insights IA</h2><span class="mod-label">Recomendaciones, no decisiones automáticas</span></div><p class="panel-intro">Cruza caducidades, frescura relativa, existencias y ventas para sugerir qué promocionar o comprar menos.</p><button class="btn btn-primary" data-action="generate-insights">✦ Generar recomendaciones</button><div id="insightsResult" class="insights-result"></div></section>`;
+  }
+
+  function renderKitchen() {
+    const calls = state.calls || [];
+    const orders = state.orders || [];
+    const groups = [
+      { id:'new', title:'Nuevos', statuses:['new'] },
+      { id:'preparing', title:'En preparación', statuses:['preparing'] },
+      { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
+    ];
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span><button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
+      ${calls.length ? `<div class="call-list">${calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} pide ayuda <span>×</span></button>`).join('')}</div>` : ''}
+      <div class="kitchen-columns">${groups.map(group => {
+        const items = orders.filter(order => group.statuses.includes(order.status));
+        return `<section class="kitchen-column"><div class="column-head"><strong>${group.title}</strong><span class="count-badge">${items.length}</span></div>${items.length ? items.map(order => renderTicket(order)).join('') : '<div class="empty-state">Sin comandas</div>'}</section>`;
+      }).join('')}</div>
+      <section class="area-block"><div class="area-head"><div class="area-title">Cobrados en esta sesión <small>${state.paid.length} tickets</small></div><strong>${money(state.paid.reduce((sum,p)=>sum+Number(p.total||0),0))}</strong></div>
+        ${state.paid.length ? `<div class="panel">${state.paid.slice(0,12).map(p => `<div class="detail-row"><span>${esc(p.tableId || 'Recogida')} · ${esc(p.method)} <small style="color:var(--muted)">${timeAgo(p.paidAt)}</small></span><strong>${money(p.total)}</strong></div>`).join('')}</div>` : '<div class="empty-state">Todavía no hay cobros registrados.</div>'}
+      </section>
+    `;
+  }
+
+  function renderTicket(order) {
+    const canCancel = order.status === 'new' && Date.now() < Number(order.cancelUntil || 0);
+    const label = order.tableId || 'Para recoger';
+    return `<article class="ticket"><div class="ticket-head"><div><div class="ticket-id">${esc(label)}</div><div class="ticket-time">${esc(order.id.slice(-6).toUpperCase())} · ${timeAgo(order.createdAt)}</div></div><span class="ticket-type">${order.source === 'qr' ? 'QR' : 'Equipo'}</span></div>
+      <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''} ${order.status === 'new' ? 'disabled' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${item.modifiers?.length ? `<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>` : ''}</span></label>`).join('')}</div>
+      <div class="ticket-foot"><span class="ticket-total">${money(order.remainingTotal ?? order.total)}</span>${order.status === 'new' ? `<button class="btn btn-primary btn-small" data-order-status="${esc(order.id)}">Aceptar pedido</button>` : order.status === 'preparing' ? '<span class="ticket-type">Marca los platos al terminar</span>' : `<button class="btn btn-primary btn-small" data-pay-order="${esc(order.id)}">Cobrar</button>`}</div>
+      ${order.pickupCode ? `<div class="ticket-note">Recogida · código ${esc(order.pickupCode)}${order.pickupArrived ? ' · cliente en el local' : ''}</div>` : ''}
+      ${canCancel ? '<div class="ticket-note">El cliente puede corregir o cancelar durante los primeros 45 segundos.</div>' : ''}
+    </article>`;
+  }
+
+  function cartTotal() { return cart.reduce((sum, item) => sum + item.total * item.qty, 0); }
+  function findMenuItem(itemId) { for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found; } return null; }
+
+  function addItem(itemId) {
+    const item = findMenuItem(itemId);
+    if (!item || item.available === false) return;
+    const chosen = (selectedMods[itemId] || []).map(modId => item.modifiers.find(mod => mod.id === modId)).filter(Boolean);
+    const baseTotal = Number(item.price) + chosen.reduce((sum, mod) => sum + Number(mod.price || 0), 0);
+    const modLabels = chosen.map(mod => mod.name);
+    const key = `${item.id}:${[...modLabels].sort().join('|')}`;
+    const existing = cart.find(line => line.key === key);
+    if (existing) existing.qty += 1;
+    else cart.push({ key, itemId:item.id, name:item.name, unit:Number(item.price), modifiers:modLabels, modifierTotal:chosen.reduce((sum,mod)=>sum+Number(mod.price||0),0), total:baseTotal, qty:1 });
+    renderCustomerOrder();
+    toast(`${item.name} añadido al pedido`);
+  }
+
+  function showModal(content, wide = false) {
+    $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
+  }
+  function closeModal() { $('#modalRoot').innerHTML = ''; }
+
+  function openCart() {
+    showModal(`<div class="modal-head"><div><h2>Tu pedido</h2><p>${esc(activeTable ? `Mesa ${activeTable}` : 'Para recoger')} · Revisa antes de confirmar</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      ${cart.map((item,index) => `<div class="cart-line"><div><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers.length ? `<small>${esc(item.modifiers.join(', '))}</small>` : ''}<small><button class="stock-toggle" data-cart-remove="${index}">Quitar</button></small></div><strong>${money(item.total*item.qty)}</strong></div>`).join('') || '<div class="empty-state">Tu pedido está vacío.</div>'}
+      <div class="cart-total"><span>Total</span><span>${money(cartTotal())}</span></div><div class="modal-actions"><button class="btn" data-action="close-modal">Seguir mirando</button><button class="btn btn-primary" data-action="confirm-order" ${cart.length ? '' : 'disabled'}>Confirmar pedido</button></div>`, false);
+  }
+
+  function qrUrl(tableId = null) {
+    const url = new URL(location.pathname, location.origin);
+    url.searchParams.set('shop', shop);
+    url.searchParams.set('pedido', '1');
+    if (tableId) url.searchParams.set('mesa', tableId);
+    else url.searchParams.set('llevar', '1');
+    return url.toString();
+  }
+
+  function openQr(tableId = null) {
+    const link = qrUrl(tableId);
+    const label = tableId ? `Mesa ${tableId}` : 'Carta y pedido para recoger';
+    const qr = `https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=8&data=${encodeURIComponent(link)}`;
+    showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qr}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">Este QR abre la carta con la mesa ya seleccionada. Puedes copiar el enlace o imprimir esta ficha.</p><div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
+  }
+
+  function openTable(tableId) {
+    const table = state.tables.find(item => item.id === tableId);
+    if (!table) return;
+    const orders = getOrdersForTable(tableId);
+    const total = tableTotal(tableId);
+    modalTable = tableId;
+    showModal(`<div class="modal-head"><div><h2>${esc(table.id)}</h2><p>${esc(table.area || 'Sala')} · ${orders.length ? `${orders.length} comandas activas` : 'Mesa libre'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      ${orders.length ? orders.map(order => `<div class="detail-row"><span>${esc(order.id.slice(-6).toUpperCase())} · ${esc(order.status === 'new' ? 'Nuevo' : order.status === 'ready' ? 'Listo' : 'En preparación')}</span><strong>${money(order.total)}</strong></div>`).join('') : '<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>'}
+      <div class="cart-total"><span>Total abierto</span><span>${money(total)}</span></div>
+      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="open-customer" data-table="${esc(tableId)}">Abrir carta</button>${orders.some(order => order.status === 'ready') ? `<button class="btn btn-primary" data-action="go-kitchen">Ir a caja</button>` : ''}</div>`, true);
+  }
+
+  function openAddTable(area = 'Sala') {
+    showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
+  }
+
+  function consumeLocalInventory(order) {
+    for (const line of (order.items||[])) for (const item of state.inventory.filter(i=>i.menuItemId && i.menuItemId===line.itemId)) {
+      if(item.kind==='bottle') item.remainingMl=Math.max(0,Number(item.remainingMl||0)-Number(item.consumptionMlPerSale||item.servingMl||50)*Number(line.qty||1));
+      else item.quantity=Math.max(0,Number(item.quantity||0)-Number(line.qty||1));
+    }
+  }
+
+  function applyAction(action) {
+    switch (action.type) {
+      case 'order.create': {
+        const exists = state.orders.some(order => order.id === action.order.id);
+        if (!exists) state.orders.unshift(action.order);
+        break;
+      }
+      case 'order.cancel':
+        state.orders = state.orders.filter(order => order.id !== action.id || order.status !== 'new' || Date.now() >= Number(order.cancelUntil || 0));
+        break;
+      case 'order.status': {
+        const order = state.orders.find(item => item.id === action.id);
+        if (order && order.status === 'new') order.status = 'preparing';
+        break;
+      }
+      case 'order.item': {
+        const order = state.orders.find(item => item.id === action.id);
+        if (order && order.status === 'preparing' && order.items[action.index]) {
+          order.items[action.index].done = Boolean(action.done);
+          if (order.items.every(item => item.done)) order.status = 'ready';
+        }
+        break;
+      }
+      case 'order.pay.partial': { const order=state.orders.find(o=>o.id===action.id); if(order){ const amount=Math.min(Number(order.remainingTotal ?? order.total),Number(action.amount)||0); order.remainingTotal=Math.max(0,Math.round(((order.remainingTotal ?? order.total)-amount)*100)/100); order.splitPaidCount=Number(order.splitPaidCount||0)+1; state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:action.method,paidAt:Date.now(),partial:true}); if(order.remainingTotal<=0.009) { consumeLocalInventory(order); state.orders=state.orders.filter(o=>o.id!==order.id); } } break; }
+      case 'order.pay': {
+        const index = state.orders.findIndex(item => item.id === action.id);
+        if (index >= 0) {
+          const order = state.orders.splice(index,1)[0];
+          state.paid.unshift({ id:order.id, tableId:order.tableId, total:Number(order.remainingTotal ?? order.total), method:action.method, paidAt:Date.now() });
+          consumeLocalInventory(order);
+        }
+        break;
+      }
+      case 'call.create': state.calls.unshift(action.call); break;
+      case 'call.dismiss': state.calls = state.calls.filter(call => call.id !== action.id); break;
+      case 'table.create': if (!state.tables.some(table => table.id === action.table.id)) state.tables.push(action.table); break;
+      case 'table.delete': state.tables = state.tables.filter(table => table.id !== action.id); break;
+      case 'pickup.arrived': {
+        const order = state.orders.find(item => item.id === action.id);
+        if (order) order.pickupArrived = true;
+        break;
+      }
+      case 'menu.toggle': {
+        const item = findMenuItem(action.id);
+        if (item) item.available = item.available === false ? true : false;
+        break;
+      }
+      case 'inventory.update': state.inventory = action.inventory; break;
+      default: break;
+    }
+    saveLocalState();
+  }
+
+  async function commit(action) {
+    if (offline) {
+      applyAction(action);
+      const queue = getQueue(); queue.push(action); setQueue(queue);
+      render();
+      return { offline:true };
+    }
+    try {
+      const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, {
+        method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action)
+      });
+      if (!response.ok) throw new Error(`API ${response.status}`);
+      const payload = await response.json();
+      if (payload.state) state = normalizeRemoteState(payload.state);
+      else applyAction(action);
+      saveLocalState();
+      render();
+      return { offline:false };
+    } catch (error) {
+      applyAction(action);
+      const queue = getQueue(); queue.push(action); setQueue(queue);
+      saveLocalState();
+      render();
+      setConnection(false);
+      return { offline:true, error };
+    }
+  }
+
+  function normalizeRemoteState(remote) {
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY) };
+  }
+
+  async function loadRemoteState() {
+    if (!navigator.onLine) { setConnection(false); render(); return; }
+    try {
+      const response = await fetch(`/api/state?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' } });
+      if (!response.ok) throw new Error('API no disponible');
+      const remote = await response.json();
+      state = normalizeRemoteState(remote.state || remote);
+      saveLocalState();
+      setConnection(true);
+      render();
+      await syncQueue();
+      connectRealtime();
+    } catch (_) {
+      setConnection(false);
+      render();
+    }
+  }
+
+  async function syncQueue() {
+    if (syncBusy || !navigator.onLine) return;
+    const queue = getQueue();
+    if (!queue.length) return;
+    syncBusy = true;
+    const remaining = [];
+    for (const action of queue) {
+      try {
+        const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(action) });
+        if (response.status >= 500 || response.status === 429) throw new Error('No se pudo sincronizar');
+        if (!response.ok) { toast('Una acción pendiente ya no se puede aplicar.', true); continue; }
+        const data = await response.json();
+        if (data.state) state = normalizeRemoteState(data.state);
+      } catch (_) { remaining.push(action); }
+    }
+    setQueue(remaining);
+    saveLocalState();
+    syncBusy = false;
+    render();
+    if (!remaining.length && queue.length) toast('Pedidos pendientes sincronizados');
+  }
+
+  function connectRealtime() {
+    if (!navigator.onLine || socket || !('WebSocket' in window)) return;
+    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    socket = new WebSocket(`${protocol}//${location.host}/api/realtime?shop=${encodeURIComponent(shop)}`);
+    socket.addEventListener('message', event => {
+      try {
+        const message = JSON.parse(event.data);
+        if (message.type === 'state' && message.state) {
+          state = normalizeRemoteState(message.state);
+          saveLocalState();
+          render();
+        }
+      } catch (_) {}
+    });
+    socket.addEventListener('close', () => { socket = null; });
+    socket.addEventListener('error', () => { socket?.close(); socket = null; });
+  }
+
+  async function confirmOrder() {
+    if (!cart.length) return;
+    const order = {
+      id:crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+      tableId:activeTable || 'Para recoger', source:'qr', status:'new',
+      pickupCode:activeTable ? null : String(Math.floor(1000 + Math.random() * 9000)), pickupArrived:false,
+      createdAt:Date.now(), cancelUntil:Date.now()+45000,
+      items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, lineTotal:item.total*item.qty, done:false })),
+      total:cartTotal()
+    };
+    closeModal();
+    cart = [];
+    selectedMods = {};
+    const result = await commit({ type:'order.create', order });
+    toast(result.offline ? 'Pedido guardado. Se enviará al recuperar conexión.' : 'Pedido enviado a cocina');
+    $('#main').innerHTML = `<div class="customer-header"><div><div class="page-kicker">Pedido confirmado</div><h1 class="page-title">¡Gracias!</h1><p class="page-subtitle">${result.offline ? 'Tu pedido está guardado en este dispositivo y se enviará al recuperar la conexión.' : 'Tu pedido ya está en cocina. Puedes avisar al equipo si necesitas algo.'}</p></div><div class="customer-table-label">${esc(order.tableId)}</div></div><div class="panel" style="margin-top:16px">${order.pickupCode ? `<div class="detail-row"><span>Tu código de recogida</span><strong style="font-size:24px;letter-spacing:.12em">${esc(order.pickupCode)}</strong></div><p class="panel-intro">Cuando llegues al local, introduce este código en el tótem de recogida.</p>` : ''}<div class="detail-row"><span>Referencia</span><strong>${esc(order.id.slice(-6).toUpperCase())}</strong></div><div class="detail-row"><span>Tiempo para corregir</span><strong id="cancelCountdown">45 s</strong></div><div class="cart-total"><span>Total</span><span>${money(order.total)}</span></div><div class="modal-actions"><button class="btn" data-action="cancel-order" data-id="${esc(order.id)}">Cancelar pedido</button><button class="btn btn-primary" data-action="new-order">Seguir consultando</button></div></div>`;
+    startCancelCountdown(order.id);
+  }
+
+  function startCancelCountdown(orderId) {
+    const deadline = Date.now() + 45000;
+    const timer = window.setInterval(() => {
+      const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      const target = $('#cancelCountdown');
+      if (target) target.textContent = `${seconds} s`;
+      if (!seconds || !target) window.clearInterval(timer);
+    }, 1000);
+  }
+
+  let modalOrderId = null;
+  async function payOrder(orderId) {
+    modalOrderId = orderId;
+    const order = state.orders.find(item => item.id === orderId);
+    if (!order) return;
+    showModal(`<div class="modal-head"><div><h2>Cerrar cuenta</h2><p>${esc(order.tableId)} · ${esc(order.id.slice(-6).toUpperCase())}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="cart-total"><span>Pendiente</span><span>${money(order.remainingTotal ?? order.total)}</span></div><p class="panel-intro" style="margin-top:9px">Puedes cobrar el total o dividirlo en partes iguales. Los pagos parciales quedan registrados por separado; la cuenta solo se cierra al completar el importe.</p><div class="form-row"><div class="form-field"><label>Dividir entre</label><select id="splitCount"><option value="2">2 personas</option><option value="3">3 personas</option><option value="4">4 personas</option><option value="5">5 personas</option><option value="6">6 personas</option></select></div><div class="form-field"><label>Importe por persona</label><input id="splitAmount" readonly value="${money((order.remainingTotal ?? order.total)/Math.max(1,2-Number(order.splitPaidCount||0)))}"></div></div><div class="modal-actions"><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar todo · efectivo</button><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar todo · tarjeta</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar parte · efectivo</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar parte · tarjeta</button></div>`);
+  }
+
+  async function createTable(formData) {
+    const id = String(formData.id || '').trim().toUpperCase().replace(/\s+/g,'');
+    const area = String(formData.area || 'Sala');
+    if (!id || state.tables.some(table => table.id.toLowerCase() === id.toLowerCase())) { toast('Indica un código de mesa nuevo.', true); return; }
+    const count = state.tables.filter(table => table.area === area).length;
+    await commit({ type:'table.create', table:{ id, area, sort:count } });
+    closeModal();
+    toast(`Mesa ${id} añadida`);
+  }
+
+  async function handleAction(button) {
+    const action = button.dataset.action;
+    if (action === 'close-modal') closeModal();
+    else if (action === 'add-table') openAddTable(button.dataset.area || 'Sala');
+    else if (action === 'save-new-table') await createTable({ id:$('#newTableId')?.value, area:$('#newTableArea')?.value });
+    else if (action === 'pickup-kiosk') showModal(`<div class="modal-head"><div><h2>Tótem de recogida</h2><p>El cliente introduce el código corto de su pedido al llegar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label for="pickupCodeInput">Código de recogida</label><input id="pickupCodeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Ej. 4821" required></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="confirm-pickup">Confirmar llegada</button></div>`);
+    else if (action === 'show-qr') openQr(button.dataset.table || null);
+    else if (action === 'show-qr-general') openQr(null);
+    else if (action === 'delete-table') {
+      const id = button.dataset.table;
+      if (getOrdersForTable(id).length) { toast('No puedes eliminar una mesa con comandas activas.', true); return; }
+      if (window.confirm(`¿Eliminar la mesa ${id}?`)) { await commit({ type:'table.delete', id }); closeModal(); toast(`Mesa ${id} eliminada`); }
+    }
+    else if (action === 'pickup-arrived') { await commit({ type:'pickup.arrived', id:button.dataset.id }); closeModal(); toast('Llegada de recogida registrada'); }
+    else if (action === 'confirm-pickup') {
+      const code = String($('#pickupCodeInput')?.value || '').trim();
+      const order = state.orders.find(item => item.pickupCode === code && item.status === 'ready');
+      if (!order) { toast('No encontramos un pedido listo con ese código.', true); return; }
+      await commit({ type:'pickup.arrived', id:order.id }); closeModal(); toast(`Llegada registrada para el pedido ${code}`);
+    }
+    else if (action === 'copy-qr') { try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); } catch (_) { toast(button.dataset.url, true); } }
+    else if (action === 'print-qr') window.print();
+    else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; location.href = target.toString(); }
+    else if (action === 'go-kitchen') { closeModal(); setView('kitchen'); }
+    else if (action === 'open-cart') openCart();
+    else if (action === 'confirm-order') await confirmOrder();
+    else if (action === 'call-waiter') {
+      const call = { id:crypto.randomUUID ? crypto.randomUUID() : `c-${Date.now()}`, tableId:activeTable || 'Recogida', createdAt:Date.now() };
+      await commit({ type:'call.create', call });
+      toast('Aviso enviado al equipo');
+    }
+    else if (action === 'cancel-order') {
+      const order = state.orders.find(item => item.id === button.dataset.id);
+      if (order && order.status === 'new' && Date.now() < Number(order.cancelUntil || 0)) { await commit({ type:'order.cancel', id:order.id }); toast('Pedido cancelado'); renderCustomerOrder(); }
+      else toast('Ya no es posible cancelar desde aquí. Llama al equipo.', true);
+    }
+    else if (action === 'new-order') { cart = []; selectedMods = {}; activeCategory = state.menu[0]?.id || activeCategory; renderCustomerOrder(); }
+    else if (action === 'refresh') { await loadRemoteState(); toast('Vista actualizada'); }
+    else if (action === 'save-inventory') {
+      const inventory = state.inventory.map(item => { const field = $(`[data-inventory-date="${item.id}"]`); return { ...item, expiry:field ? field.value : item.expiry }; });
+      await commit({ type:'inventory.update', inventory }); toast('Fechas guardadas');
+    }
+    else if (action === 'inventory-add') openInventoryEditor();
+    else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
+    else if (action === 'save-inventory-item') { const item={id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
+    else if (action === 'inventory-scan') { $('#inventoryImage')?.click(); }
+    else if (action === 'generate-insights') await generateInsights();
+    else if (action === 'split-pay') {
+      const order = state.orders.find(o=>o.id===button.dataset.id); if (!order) return;
+      const count = Number($('#splitCount')?.value || 2); const pending = Number(order.remainingTotal ?? order.total);
+      const already=Number(order.splitPaidCount||0); const amount = Math.round((pending/Math.max(1,count-already))*100)/100;
+      await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count});
+      closeModal(); toast(`Pago parcial de ${money(amount)} registrado`);
+    }
+  }
+
+  function openInventoryEditor(id=null, draft=null) {
+    const item = draft || state.inventory.find(i=>i.id===id) || {id:`inv-${Date.now()}`,name:'',kind:'food',unit:'unidades',quantity:0,expiry:'',opened:'',postOpenDays:0,avgPerDay:0};
+    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${Number(item.quantity||0)}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit||'unidades')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${Number(item.totalMl||700)}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${Number(item.servingMl||50)}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${Number(item.remainingMl||item.totalMl||700)}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+  }
+
+  async function scanInventoryImage(file, task) {
+    if(file.size>5*1024*1024){toast('La imagen supera 5 MB.',true);return;}
+    const result=$('#scanResult'); if(result){result.hidden=false;result.innerHTML='<div class="inline-note">Analizando imagen con OCR + VLM…</div>';}
+    try {
+      const base64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(file);});
+      const response=await fetch(`/api/ai/inventory?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:base64,mimeType:file.type||'image/jpeg',task})});
+      const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
+      const d=data.result||{};
+      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0)});
+      toast('Lectura completada. Revisa los campos antes de guardar.');
+    } catch(e){if(result)result.innerHTML=`<div class="inline-note">${esc(e.message)}. Comprueba la configuración de Workers AI y vuelve a intentarlo.</div>`;toast(e.message,true);}
+  }
+
+  async function generateInsights(){
+    const box=$('#insightsResult'); if(box)box.innerHTML='<div class="inline-note">Analizando caducidades, existencias y ventas…</div>';
+    try{const response=await fetch(`/api/ai/insights?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({inventory:state.inventory,paid:state.paid,orders:state.orders,menu:state.menu})});const data=await response.json();if(!response.ok)throw new Error(data.error||'IA no disponible');const text=data.insights||data.result?.text||'No se han generado recomendaciones.';if(box)box.innerHTML=`<div class="insight-card">${esc(text).replace(/\n/g,'<br>')}</div>`;}catch(e){if(box)box.innerHTML=`<div class="inline-note">${esc(e.message)}. Configura Workers AI para habilitar Insights.</div>`;}
+  }
+
+  document.addEventListener('click', async event => {
+    const target = event.target.closest('button');
+    if (!target) {
+      if (event.target.classList.contains('modal-backdrop')) closeModal();
+      return;
+    }
+    if (target.dataset.edition) { edition = target.dataset.edition; view = edition === 'team' ? 'salon' : 'menu'; updateHeader(); render(); return; }
+    if (target.dataset.view) { setView(target.dataset.view); return; }
+    if (target.dataset.category) { activeCategory = target.dataset.category; render(); return; }
+    if (target.dataset.modifier) {
+      const list = selectedMods[target.dataset.item] || [];
+      selectedMods[target.dataset.item] = list.includes(target.dataset.modifier) ? list.filter(id => id !== target.dataset.modifier) : [...list, target.dataset.modifier];
+      renderCustomerOrder(); return;
+    }
+    if (target.dataset.addItem) { addItem(target.dataset.addItem); return; }
+    if (target.dataset.table && !target.dataset.action) { openTable(target.dataset.table); return; }
+    if (target.dataset.menuToggle) { await commit({ type:'menu.toggle', id:target.dataset.menuToggle }); toast('Disponibilidad actualizada'); return; }
+    if (target.dataset.orderStatus) { await commit({ type:'order.status', id:target.dataset.orderStatus }); toast('Comanda aceptada'); return; }
+    if (target.dataset.payOrder) { payOrder(target.dataset.payOrder); return; }
+    if (target.dataset.orderItem !== undefined) {
+      await commit({ type:'order.item', id:target.dataset.orderItem, index:Number(target.dataset.index), done:target.checked });
+      if (state.orders.find(order => order.id === target.dataset.orderItem)?.status === 'ready') toast('Pedido listo para cobrar');
+      return;
+    }
+    if (target.dataset.dismissCall) { await commit({ type:'call.dismiss', id:target.dataset.dismissCall }); return; }
+    if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); closeModal(); renderCustomerOrder(); if (cart.length) openCart(); return; }
+    if (target.dataset.method && target.dataset.action !== 'split-pay') {
+      await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
+      closeModal(); toast('Cobro registrado'); return;
+    }
+    if (target.dataset.action) { await handleAction(target); return; }
+  });
+
+  document.addEventListener('change', async event => {
+    const input = event.target;
+    if (input.id === 'splitCount') { const order = state.orders.find(o=>o.id===modalOrderId); if(order) $('#splitAmount').value=money((Number(order.remainingTotal ?? order.total))/Math.max(1,Number(input.value)-Number(order.splitPaidCount||0))); }
+    if (input.id === 'inventoryImage' || input.id === 'bottleImage') { if(input.files?.[0]) await scanInventoryImage(input.files[0], input.id==='bottleImage'?'bottle':'invoice'); }
+    if (input.matches('[data-edit-inventory]')) openInventoryEditor(input.dataset.editInventory);
+    if (input.matches('[data-order-item]')) {
+      await commit({ type:'order.item', id:input.dataset.orderItem, index:Number(input.dataset.index), done:input.checked });
+      if (state.orders.find(order => order.id === input.dataset.orderItem)?.status === 'ready') toast('Pedido listo para cobrar');
+    }
+  });
+
+  window.addEventListener('online', async () => { setConnection(true); await loadRemoteState(); await syncQueue(); toast('Conexión recuperada'); });
+  window.addEventListener('offline', () => { setConnection(false); toast('Trabajando sin conexión', true); });
+  window.addEventListener('focus', () => { if (navigator.onLine) loadRemoteState(); });
+
+  updateHeader();
+  render();
+  loadRemoteState();
+})();

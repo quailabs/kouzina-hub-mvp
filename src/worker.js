@@ -1,0 +1,230 @@
+const DEFAULT_MENU = [
+  { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
+    { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
+    { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
+  ]},
+  { id:'comidas', name:'Comidas', icon:'🍽️', items:[
+    { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+    { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
+  ]},
+  { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
+    { id:'refresco', name:'Refresco', description:'Consulta las variedades disponibles.', price:2.00, modifiers:[{id:'hielo',name:'Con hielo',price:0},{id:'sinhielo2',name:'Sin hielo',price:0}] },
+    { id:'cerveza', name:'Cerveza', description:'', price:2.30, modifiers:[] }
+  ]},
+  { id:'cafes', name:'Cafés', icon:'☕', items:[
+    { id:'cafe', name:'Café', description:'Café recién hecho.', price:1.50, modifiers:[{id:'doble',name:'Doble',price:.60},{id:'leche-avena',name:'Leche de avena',price:.40}] }
+  ]},
+  { id:'postres', name:'Postres', icon:'🍰', items:[
+    { id:'tarta', name:'Tarta de la casa', description:'Pregunta por el sabor del día.', price:3.50, modifiers:[] }
+  ]}
+];
+const DEFAULT_TABLES = [
+  ...['B1','B2','B3','B4','B5','B6'].map((id,i)=>({id,area:'Sala',sort:i})),
+  ...Array.from({length:10},(_,i)=>({id:`M${i+1}`,area:'Terraza',sort:i}))
+];
+const DEFAULT_INVENTORY = [
+  {id:'queso',name:'Queso curado',unit:'raciones',quantity:150,expiry:'2026-12-28',opened:'2026-12-26',postOpenDays:5,avgPerDay:40},
+  {id:'jamon',name:'Jamón york',unit:'raciones',quantity:60,expiry:'2026-12-15',opened:'2026-12-10',postOpenDays:4,avgPerDay:18}
+];
+
+function initialState() {
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), updatedAt:Date.now() };
+}
+function json(data, status=200) {
+  return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) {
+      const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
+      const id = env.RESTAURANT_ROOM.idFromName(shop);
+      const room = env.RESTAURANT_ROOM.get(id);
+      if (url.pathname === '/api/ai/inventory' && request.method === 'POST') return handleInventoryVision(request, env);
+      if (url.pathname === '/api/ai/insights' && request.method === 'POST') {
+        if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
+        const body = await request.json().catch(()=>({}));
+        const prompt = `Eres un asesor de operaciones de hostelería. Analiza estos datos y devuelve recomendaciones breves en español, separadas en: 1) caducidades/merma, 2) compra próxima, 3) productos a promocionar, 4) alertas de inventario/botellas. No inventes datos ni afirmes que una caducidad legal cambia por abrir un envase. Distingue estimaciones de hechos. Nunca ejecutes acciones. Datos: ${JSON.stringify({inventory:body.inventory||[],paid:(body.paid||[]).slice(0,100),orders:(body.orders||[]).slice(0,100),menu:body.menu||[]}).slice(0,18000)}`;
+        try { const out=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{messages:[{role:'user',content:prompt}]}); return json({insights:out.response||out.result||JSON.stringify(out)}); }
+        catch(e){return json({error:`No se pudo generar Insights: ${e.message}`},502);}
+      }
+      return room.fetch(request);
+    }
+    return env.ASSETS.fetch(request);
+  }
+};
+
+async function handleInventoryVision(request, env) {
+  if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
+  let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
+  if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
+  const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
+  let bytes; try { const raw=atob(body.image); bytes=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i); } catch(_){ return json({error:'Imagen base64 inválida'},400); }
+  const task=body.task==='bottle'?'BOTELLA: identifica marca/producto si es legible, volumen total en ml y estima visualmente el porcentaje y ml restantes. La estimación es aproximada y debe confirmarse.':'FACTURA/ETIQUETA: extrae nombre de producto, cantidad, unidad, fecha de caducidad en ISO YYYY-MM-DD si aparece, lote y volumen/peso si aparece. No inventes valores.';
+  const prompt=`Analiza esta imagen para inventario de hostelería. ${task} Devuelve SOLO JSON válido con las claves: name, quantity, unit, expiry, lot, totalMl, estimatedRemainingMl, remainingMl, remainingPercent, confidence, notes. Usa null si un dato no es visible. No supongas la fecha ni el volumen.`;
+  try {
+    const output=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{prompt,image:`data:${mime};base64,${body.image}`,max_tokens:700,temperature:0.1});
+    const raw=String(output.response||output.description||'');
+    const match=raw.match(/\{[\s\S]*\}/); if(!match) return json({error:'El modelo no devolvió una lectura estructurada. Prueba otra foto.'},502);
+    let result; try{result=JSON.parse(match[0]);}catch(_){return json({error:'No se pudo interpretar el resultado del modelo.'},502);}
+    return json({result,model:'@cf/meta/llama-3.2-11b-vision-instruct',reviewRequired:true});
+  } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
+}
+
+export class RestaurantRoom {
+  constructor(ctx) {
+    this.ctx = ctx;
+    this.ready = ctx.blockConcurrencyWhile(async () => {
+      let state = await ctx.storage.get('state');
+      if (!state) {
+        state = initialState();
+        await ctx.storage.put('state', state);
+      }
+      this.state = state;
+    });
+  }
+
+  async fetch(request) {
+    await this.ready;
+    const url = new URL(request.url);
+    if (url.pathname === '/api/realtime' && request.headers.get('Upgrade') === 'websocket') {
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      server.send(JSON.stringify({ type:'state', state:this.state }));
+      return new Response(null, { status:101, webSocket:client });
+    }
+    if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
+    if (url.pathname === '/api/action' && request.method === 'POST') {
+      let action;
+      try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
+      const error = this.apply(action);
+      if (error) return json({error},400);
+      await this.ctx.storage.put('state', this.state);
+      this.broadcast();
+      return json({ state:this.state });
+    }
+    return json({error:'Not found'},404);
+  }
+
+  apply(action) {
+    if (!action || typeof action.type !== 'string') return 'Invalid action';
+    const now = Date.now();
+    switch (action.type) {
+      case 'order.create': {
+        const order = action.order;
+        if (!order || !Array.isArray(order.items) || !order.items.length || !Number.isFinite(Number(order.total))) return 'Invalid order';
+        if (this.state.orders.some(item => item.id === order.id) || this.state.paid.some(item => item.id === order.id)) return null;
+        order.status = 'new';
+        order.createdAt = Number(order.createdAt || now);
+        order.cancelUntil = Number(order.cancelUntil || now + 45000);
+        order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,80)):[],lineTotal:Number(item.lineTotal)||0,done:false}));
+        order.total = Math.max(0,Math.min(100000,Number(order.total)));
+        order.tableId = String(order.tableId || 'Para recoger').slice(0,24);
+        order.pickupCode = order.tableId === 'Para recoger' ? String(order.pickupCode || '').replace(/[^0-9]/g,'').slice(0,4) : null;
+        order.pickupArrived = false;
+        order.source = 'qr';
+        this.state.orders.unshift(order);
+        break;
+      }
+      case 'order.cancel': {
+        const order = this.state.orders.find(item => item.id === action.id);
+        if (order && order.status === 'new' && now < Number(order.cancelUntil || 0)) this.state.orders = this.state.orders.filter(item => item.id !== order.id);
+        else return 'Order can no longer be cancelled';
+        break;
+      }
+      case 'order.status': {
+        const order = this.state.orders.find(item => item.id === action.id);
+        if (!order || order.status !== 'new') return 'Order not found or already started';
+        order.status = 'preparing';
+        break;
+      }
+      case 'order.item': {
+        const order = this.state.orders.find(item => item.id === action.id);
+        if (!order || order.status !== 'preparing' || !order.items[action.index]) return 'Order item not found';
+        order.items[action.index].done = Boolean(action.done);
+        if (order.items.every(item => item.done)) order.status = 'ready';
+        else order.status = 'preparing';
+        break;
+      }
+      case 'order.pay.partial': {
+        const order=this.state.orders.find(item=>item.id===action.id); if(!order) return 'Order not found';
+        const pending=Number(order.remainingTotal ?? order.total); const paidCount=Number(order.splitPaidCount||0); const count=Math.max(2,Math.min(12,Number(action.splitCount)||2));
+        const amount=Math.min(pending,Math.max(0,Number(action.amount)||0)); if(!amount) return 'Invalid payment amount';
+        order.remainingTotal=Math.max(0,Math.round((pending-amount)*100)/100); order.splitPaidCount=paidCount+1;
+        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:String(action.method||'No especificado').slice(0,40),paidAt:now,partial:true,part:order.splitPaidCount,parts:count});
+        if(order.remainingTotal<=0.009){this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);}
+        break;
+      }
+      case 'order.pay': {
+        const index = this.state.orders.findIndex(item => item.id === action.id);
+        if (index < 0) return 'Order not found';
+        const order = this.state.orders.splice(index,1)[0];
+        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now});
+        this.consumeInventory(order);
+        break;
+      }
+      case 'call.create': {
+        if (!action.call) return 'Invalid call';
+        this.state.calls.unshift({id:String(action.call.id || crypto.randomUUID()),tableId:String(action.call.tableId || 'Recogida').slice(0,24),createdAt:now});
+        break;
+      }
+      case 'call.dismiss': this.state.calls = this.state.calls.filter(call => call.id !== action.id); break;
+      case 'table.create': {
+        const table = action.table;
+        if (!table || !/^[A-Z0-9-]{1,8}$/.test(String(table.id || '').toUpperCase())) return 'Invalid table';
+        if (this.state.tables.some(item => item.id === table.id)) return 'Table already exists';
+        this.state.tables.push({id:String(table.id).toUpperCase(),area:String(table.area || 'Sala').slice(0,30),sort:Number(table.sort)||0});
+        break;
+      }
+      case 'table.delete': {
+        const hasOpenOrder = this.state.orders.some(order => order.tableId === action.id && order.status !== 'paid');
+        if (hasOpenOrder) return 'Cannot delete a table with active orders';
+        this.state.tables = this.state.tables.filter(table => table.id !== action.id);
+        break;
+      }
+      case 'pickup.arrived': {
+        const order = this.state.orders.find(item => item.id === action.id && item.tableId === 'Para recoger');
+        if (!order) return 'Pickup order not found';
+        order.pickupArrived = true;
+        break;
+      }
+      case 'menu.toggle': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
+        if (!selected) return 'Menu item not found';
+        selected.available = selected.available === false;
+        break;
+      }
+      case 'inventory.update':
+        if (!Array.isArray(action.inventory)) return 'Invalid inventory';
+        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60)}));
+        break;
+      default: return 'Unsupported action';
+    }
+    this.state.updatedAt = now;
+    return null;
+  }
+
+  consumeInventory(order) {
+    for (const line of (order.items||[])) {
+      const linked=this.state.inventory.filter(item=>item.menuItemId && item.menuItemId===line.itemId);
+      for (const item of linked) {
+        if (item.kind==='bottle') item.remainingMl=Math.max(0,Number(item.remainingMl||0)-Number(item.consumptionMlPerSale||item.servingMl||50)*Number(line.qty||1));
+        else item.quantity=Math.max(0,Number(item.quantity||0)-Number(line.qty||1));
+      }
+    }
+  }
+
+  broadcast() {
+    const message = JSON.stringify({type:'state',state:this.state});
+    for (const socket of this.ctx.getWebSockets()) {
+      try { socket.send(message); } catch (_) {}
+    }
+  }
+
+  webSocketMessage() {}
+  webSocketClose() {}
+  webSocketError() {}
+}
