@@ -619,8 +619,8 @@
     ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira']]
   ];
   function detectAllergens(ingredients='') {
-    const text=String(ingredients||'').toLocaleLowerCase('es');
-    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>new RegExp('(^|[^a-záéíóúüñ])'+term.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\  function openInventoryEditor(id=null, draft=null) {')+'([^a-záéíóúüñ]|$)','i').test(text))).map(([id,label])=>({id,label,source:'ingredients_text'}));
+    const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
+    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
   }
   function allergenLabels(items=[]) { return items.map(a=>typeof a==='string'?a:(a.label||a.id)).filter(Boolean); }
 
