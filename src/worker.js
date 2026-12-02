@@ -182,7 +182,7 @@ export class RestaurantRoom {
       }
       case 'order.item': {
         const order = this.state.orders.find(item => item.id === action.id);
-        if (!order || order.status !== 'preparing' || !order.items[action.index]) return 'Order item not found';
+        if (!order || !['new','preparing'].includes(order.status) || !order.items[action.index]) return 'Order item not found';
         order.items[action.index].done = Boolean(action.done);
         if (order.items.every(item => item.done)) order.status = 'ready';
         else order.status = 'preparing';
