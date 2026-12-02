@@ -28,7 +28,7 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], updatedAt:Date.now() };
 }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
@@ -255,9 +255,18 @@ export class RestaurantRoom {
         if (!Array.isArray(action.recipes)) return 'Invalid recipes';
         this.state.recipes = action.recipes.slice(0,500).map(recipe => ({id:String(recipe.id||'').slice(0,80),menuItemId:String(recipe.menuItemId||'').slice(0,80),name:String(recipe.name||'').slice(0,120),servings:Math.max(1,Number(recipe.servings)||1),preparationTime:Math.max(0,Number(recipe.preparationTime)||0),instructions:String(recipe.instructions||'').slice(0,5000),allergenVerified:recipe.allergenVerified===true,updatedAt:Number(recipe.updatedAt)||now,ingredients:Array.isArray(recipe.ingredients)?recipe.ingredients.slice(0,100).map(line=>({inventoryId:String(line.inventoryId||'').slice(0,80),quantity:Math.max(0,Number(line.quantity)||0),unit:String(line.unit||'g').slice(0,20)})):[]}));
         break;
+      case 'expense.create': {
+        const expense=action.expense;
+        if(!expense || !String(expense.concept||'').trim() || !Number.isFinite(Number(expense.amount)) || Number(expense.amount)<=0) return 'Invalid expense';
+        const method=['cash','card','transfer','other'].includes(expense.method)?expense.method:'other';
+        const receipt=['invoice','receipt','note','none'].includes(expense.receipt)?expense.receipt:'none';
+        this.state.expenses=this.state.expenses||[];
+        this.state.expenses.unshift({id:String(expense.id||crypto.randomUUID()).slice(0,80),concept:String(expense.concept).slice(0,160),amount:Math.round(Number(expense.amount)*100)/100,date:String(expense.date||new Date(now).toISOString().slice(0,10)).slice(0,10),category:String(expense.category||'Otros').slice(0,60),supplier:String(expense.supplier||'').slice(0,120),method,receipt,receiptLabel:String(expense.receiptLabel||'Sin justificante').slice(0,60),note:String(expense.note||'').slice(0,500),createdAt:now});
+        break;
+      }
       case 'inventory.update':
         if (!Array.isArray(action.inventory)) return 'Invalid inventory';
-        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20)}));
+        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20),avgWeeklyUse:Math.max(0,Number(item.avgWeeklyUse)||0),deliveryDays:Math.max(0,Math.min(90,Number(item.deliveryDays??7))),alertDays:Math.max(0,Math.min(60,Number(item.alertDays??2))),supplier:String(item.supplier||'').slice(0,120),minStock:Number(item.minStock)||0}));
         break;
       default: return 'Unsupported action';
     }
