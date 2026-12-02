@@ -611,6 +611,11 @@
       render();
       return { offline:false };
     } catch (error) {
+      // An HTTP rejection is not an offline event: never fake a successful local payment.
+      if (/^API \\d+/.test(String(error?.message||''))) {
+        setConnection(true);
+        return { offline:false, error };
+      }
       applyAction(action);
       const queue = getQueue(); queue.push(action); setQueue(queue);
       saveLocalState();
@@ -776,6 +781,15 @@
       const method = courtesy ? 'Invitación / cortesía' : button.dataset.method;
       const invoiceRequested = Boolean($('#tableInvoice')?.checked);
       const result=await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested});
+      if (result.error) {
+        toast(`No se pudo cerrar la cuenta: ${result.error.message||'error del servidor'}. La mesa sigue abierta.`, true);
+        return;
+      }
+      const remaining=getOrdersForTable(tableId);
+      if (remaining.length) {
+        toast('El servidor no confirmó la liberación de la mesa. No se ha dado por cerrado el cobro.', true);
+        return;
+      }
       closeModal(); staffTableMode=false; activeTable=null; cart=[]; selectedMods={}; render();
       toast(result.offline?'Cobro guardado en este dispositivo; pendiente de sincronizar.':(courtesy ? `Mesa ${tableId}: cortesía registrada` : `Cuenta de mesa ${tableId} cobrada · ${money(total)}`));
     }
