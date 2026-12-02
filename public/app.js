@@ -438,7 +438,7 @@
     const calls = state.calls || [];
     const orders = state.orders || [];
     const groups = [
-      { id:'preparing', title:'En cocina', statuses:['preparing'] },
+      { id:'preparing', title:'En cocina', statuses:['new','preparing'] },
       { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
     ];
     $('#main').innerHTML = `
@@ -458,7 +458,7 @@
     const canCancel = order.status === 'new' && Date.now() < Number(order.cancelUntil || 0);
     const label = order.tableId || 'Para recoger';
     return `<article class="ticket"><div class="ticket-head"><div><div class="ticket-id">${esc(label)}</div><div class="ticket-time">${esc(order.id.slice(-6).toUpperCase())} · ${timeAgo(order.createdAt)}</div></div><span class="ticket-type">${order.source === 'qr' ? 'QR' : 'Equipo'}</span></div>
-      <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''} ${order.status === 'new' ? 'disabled' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${item.modifiers?.length ? `<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>` : ''}</span></label>`).join('')}</div>
+      <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${item.modifiers?.length ? `<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>` : ''}</span></label>`).join('')}</div>
       <div class="ticket-foot"><span class="ticket-total">${money(order.remainingTotal ?? order.total)}</span>${order.status === 'preparing' ? '<span class="ticket-type">Marca los platos al terminar</span>' : `<button class="btn btn-primary btn-small" data-pay-order="${esc(order.id)}">Cobrar</button>`}</div>
       ${order.pickupCode ? `<div class="ticket-note">Recogida · código ${esc(order.pickupCode)}${order.pickupArrived ? ' · cliente en el local' : ''}</div>` : ''}
       ${canCancel ? '<div class="ticket-note">El cliente puede corregir o cancelar durante los primeros 45 segundos.</div>' : ''}
