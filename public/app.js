@@ -466,6 +466,18 @@
     showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qr}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">Este QR abre la carta con la mesa ya seleccionada. Puedes copiar el enlace o imprimir esta ficha.</p><div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
   }
 
+  function openTableAccount(tableId) {
+    const orders = getOrdersForTable(tableId);
+    if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
+    const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+    showModal(`<div class="modal-head"><div><h2>Cuenta · Mesa ${esc(tableId)}</h2><p>${orders.length} comandas incluidas</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      ${orders.map(o=>`<div class="detail-row"><span>Pedido ${esc(o.id.slice(-6).toUpperCase())}</span><strong>${money(o.remainingTotal ?? o.total)}</strong></div>`).join('')}
+      <div class="cart-total"><span>Total antes de descuento</span><strong>${money(gross)}</strong></div>
+      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Solicitar / registrar factura</label></div></div>
+      <p class="panel-intro">La factura queda marcada para gestión; esta demo no emite una factura fiscal.</p>
+      <div class="modal-actions"><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar al cliente · cortesía 100%</button></div>`, true);
+  }
+
   function openTable(tableId) {
     const table = state.tables.find(item => item.id === tableId);
     if (!table) return;
@@ -475,7 +487,7 @@
     showModal(`<div class="modal-head"><div><h2>${esc(table.id)}</h2><p>${esc(table.area || 'Sala')} · ${orders.length ? `${orders.length} comandas activas` : 'Mesa libre'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       ${orders.length ? orders.map(order => `<div class="detail-row"><span>${esc(order.id.slice(-6).toUpperCase())} · ${esc(order.status === 'new' ? 'Nuevo' : order.status === 'ready' ? 'Listo' : 'En preparación')}</span><strong>${money(order.total)}</strong></div>`).join('') : '<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>'}
       <div class="cart-total"><span>Total abierto</span><span>${money(total)}</span></div>
-      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="open-customer" data-table="${esc(tableId)}">Abrir carta</button>${orders.some(order => order.status === 'ready') ? `<button class="btn btn-primary" data-action="go-kitchen">Ir a caja</button>` : ''}</div>`, true);
+      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="open-customer" data-table="${esc(tableId)}">Abrir carta</button>${orders.length ? `<button class="btn btn-primary" data-action="table-account" data-table="${esc(tableId)}">Cuenta de mesa · ${money(total)}</button>` : ''}${orders.some(order => order.status === 'ready') ? `<button class="btn btn-primary" data-action="go-kitchen">Ir a caja</button>` : ''}</div>`, true);
   }
 
   function openAddTable(area = 'Sala') {
@@ -702,7 +714,22 @@
     }
     else if (action === 'copy-qr') { try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); } catch (_) { toast(button.dataset.url, true); } }
     else if (action === 'print-qr') window.print();
-    else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; location.href = target.toString(); }
+    else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
+    else if (action === 'table-account') openTableAccount(button.dataset.table);
+    else if (action === 'table-account-close') {
+      const tableId = button.dataset.table;
+      const orders = getOrdersForTable(tableId);
+      if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
+      const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+      const discount = Math.max(0,Math.min(100,Number($('#tableDiscount')?.value||0)));
+      const total = Math.round(gross*(1-discount/100)*100)/100;
+      const courtesy = button.dataset.kind === 'courtesy';
+      const method = courtesy ? 'Invitación / cortesía' : button.dataset.method;
+      const invoiceRequested = Boolean($('#tableInvoice')?.checked);
+      await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested});
+      closeModal();
+      toast(courtesy ? `Mesa ${tableId}: cortesía registrada` : `Cuenta de mesa ${tableId} cerrada · ${money(total)}`);
+    }
     else if (action === 'go-kitchen') { closeModal(); setView('kitchen'); }
     else if (action === 'open-cart') openCart();
     else if (action === 'confirm-order') await confirmOrder();
