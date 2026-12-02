@@ -159,7 +159,7 @@ export class RestaurantRoom {
         order.status = ['preparing','ready'].includes(order.status) ? order.status : 'new';
         order.createdAt = Number(order.createdAt || now);
         order.cancelUntil = Number(order.cancelUntil || now + 45000);
-        order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,80)):[],lineTotal:Number(item.lineTotal)||0,done:false}));
+        order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,160)):[],courses:Array.isArray(item.courses)?item.courses.slice(0,12).map(c=>({courseId:String(c.courseId||'').slice(0,80),courseName:String(c.courseName||'').slice(0,80),optionId:String(c.optionId||'').slice(0,80),optionName:String(c.optionName||'').slice(0,120),supplement:Math.max(0,Number(c.supplement)||0)})):[],lineTotal:Number(item.lineTotal)||0,done:false}));
         order.total = Math.max(0,Math.min(100000,Number(order.total)));
         order.tableId = String(order.tableId || 'Para recoger').slice(0,24);
         order.pickupCode = order.tableId === 'Para recoger' ? String(order.pickupCode || '').replace(/[^0-9]/g,'').slice(0,4) : null;
@@ -242,6 +242,15 @@ export class RestaurantRoom {
         const order = this.state.orders.find(item => item.id === action.id && item.tableId === 'Para recoger');
         if (!order) return 'Pickup order not found';
         order.pickupArrived = true;
+        break;
+      }
+      case 'menu.package.update': {
+        let selected=null;for(const cat of this.state.menu) selected ||= cat.items.find(item=>item.id===action.itemId);
+        if(!selected) return 'Menu item not found';
+        if(!Array.isArray(action.courses)||action.courses.length<1||action.courses.length>12) return 'Invalid package courses';
+        selected.kind='package';selected.price=Math.max(0,Math.min(100000,Number(action.price)||0));
+        selected.courses=action.courses.slice(0,12).map((course,index)=>({id:String(course.id||'course-'+index).slice(0,80),name:String(course.name||'').slice(0,80),required:course.required!==false,options:Array.isArray(course.options)?course.options.slice(0,50).map((option,j)=>({id:String(option.id||'option-'+j).slice(0,80),name:String(option.name||'').slice(0,120),supplement:Math.max(0,Math.min(10000,Number(option.supplement)||0)),available:option.available!==false})).filter(option=>option.name):[] })).filter(course=>course.name);
+        if(!selected.courses.length||selected.courses.some(course=>course.required&&!course.options.length)) return 'Required courses need options';
         break;
       }
       case 'menu.toggle': {
