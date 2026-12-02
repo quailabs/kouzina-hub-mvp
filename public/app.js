@@ -524,14 +524,22 @@
   function openTable(tableId) {
     const table = state.tables.find(item => item.id === tableId);
     if (!table) return;
-    staffTableMode = true; activeTable = tableId; cart = []; selectedMods = {}; closeModal(); renderCustomerOrder(); return;
     const orders = getOrdersForTable(tableId);
     const total = tableTotal(tableId);
-    modalTable = tableId;
-    showModal(`<div class="modal-head"><div><h2>${esc(table.id)}</h2><p>${esc(table.area || 'Sala')} · ${orders.length ? `${orders.length} comandas activas` : 'Mesa libre'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      ${orders.length ? orders.map(order => `<div class="detail-row"><span>${esc(order.id.slice(-6).toUpperCase())} · ${esc(order.status === 'new' ? 'Nuevo' : order.status === 'ready' ? 'Listo' : 'En preparación')}</span><strong>${money(order.total)}</strong></div>`).join('') : '<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>'}
-      <div class="cart-total"><span>Total abierto</span><span>${money(total)}</span></div>
-      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="open-customer" data-table="${esc(tableId)}">Abrir carta</button>${orders.length ? `<button class="btn btn-primary" data-action="table-account" data-table="${esc(tableId)}">Cuenta de mesa · ${money(total)}</button>` : ''}${orders.some(order => order.status === 'ready') ? `<button class="btn btn-primary" data-action="go-kitchen">Ir a caja</button>` : ''}</div>`, true);
+    const details = orders.length ? orders.map(order => `
+      <section class="panel" style="margin:12px 0;padding:14px">
+        <div class="detail-row"><strong>Comanda ${esc(order.id.slice(-6).toUpperCase())}</strong><span class="ticket-type">${order.status === 'ready' ? 'Lista' : order.status === 'preparing' ? 'En cocina' : 'Pendiente'}</span></div>
+        <div class="ticket-items">${(order.items||[]).map(item => `<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers?.length ? `<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>` : ''}</span><strong>${money(item.lineTotal ?? 0)}</strong></div>`).join('')}</div>
+        <div class="detail-row"><span>Subtotal de comanda</span><strong>${money(order.remainingTotal ?? order.total)}</strong></div>
+      </section>`).join('') : '<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>';
+    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)}</h2><p>${esc(table.area || 'Sala')} · ${orders.length ? `${orders.length} comandas abiertas` : 'Sin pedidos'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      ${details}
+      <div class="cart-total"><span>Total pendiente de la mesa</span><strong>${money(total)}</strong></div>
+      <div class="modal-actions">
+        <button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button>
+        <button class="btn" data-action="table-add-order" data-table="${esc(tableId)}">＋ Añadir productos</button>
+        ${orders.length ? '<button class="btn" data-action="go-kitchen">Ver cocina</button><button class="btn btn-primary" data-action="table-account" data-table="'+esc(tableId)+'">Cobrar mesa</button>' : '<button class="btn btn-primary" data-action="table-add-order" data-table="'+esc(tableId)+'">Abrir carta</button>'}
+      </div>`, true);
   }
 
   function openAddTable(area = 'Sala') {
