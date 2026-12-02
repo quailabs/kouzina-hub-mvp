@@ -4,7 +4,7 @@ const DEFAULT_MENU = [
     { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
   ]},
   { id:'comidas', name:'Comidas', icon:'🍽️', items:[
-    { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+    { id:'menu-dia', name:'Menú del día', description:'Elige un primero, un segundo y un postre. Bebida incluida.', price:13.50, kind:'package', courses:[{id:'primero',name:'Primer plato',required:true,options:[{id:'sopa',name:'Sopa del día',supplement:0,available:true},{id:'ensalada',name:'Ensalada mixta',supplement:0,available:true},{id:'torreznos',name:'Torreznos',supplement:1.5,available:true}]},{id:'segundo',name:'Segundo plato',required:true,options:[{id:'cocido',name:'Cocido completo',supplement:0,available:true},{id:'pollo',name:'Pollo asado',supplement:0,available:true},{id:'merluza',name:'Merluza a la plancha',supplement:1.5,available:true}]},{id:'postre',name:'Postre',required:true,options:[{id:'fruta',name:'Fruta de temporada',supplement:0,available:true},{id:'flan',name:'Flan casero',supplement:0,available:true},{id:'tarta',name:'Tarta de la casa',supplement:1,available:true}]}] },
     { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
   ]},
   { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
