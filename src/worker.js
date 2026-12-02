@@ -122,6 +122,8 @@ export class RestaurantRoom {
         await ctx.storage.put('state', state);
       }
       this.state = state;
+      const dailyMenu=this.state.menu.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');
+      if(dailyMenu&&!dailyMenu.kind){const seed=DEFAULT_MENU.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');if(seed)Object.assign(dailyMenu,structuredClone(seed));await ctx.storage.put('state',this.state);}
     });
   }
 
