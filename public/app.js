@@ -66,7 +66,7 @@
   let offline = !navigator.onLine;
 
   function defaultState() {
-    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], updatedAt: Date.now() };
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], updatedAt: Date.now() };
   }
 
   function loadLocalState() {
@@ -118,7 +118,7 @@
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
     { id: 'inventory', label: 'Inventario + IA' },
-    { id: 'management', label: 'Gestión del negocio' },
+    { id: 'management', label: 'Informes' },
     { id: 'hardware', label: 'Hardware e impresoras' }
   ];
 
@@ -359,67 +359,27 @@
   }
 
   function renderManagement() {
-    const items=state.inventory||[];
-    const totalRefs=items.length;
-    const totalQty=items.reduce((sum,item)=>sum+Math.max(0,Number(item.quantity)||0),0);
-    const expiring=items.filter(item=>effectiveExpiry(item)&&daysUntil(effectiveExpiry(item))<=7).length;
-    const bottles=items.filter(item=>item.kind==='bottle').length;
-    const recipes=state.recipes||[];
-    const lowStock=items.filter(item=>item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock)).length;
-    const demoSuppliers=[
-      {name:'Distribuciones Costa',category:'Pescado y marisco',status:'Proveedor demo',lead:'24–48 h'},
-      {name:'Huerta Central',category:'Frutas y verduras',status:'Proveedor demo',lead:'Diario'},
-      {name:'Lácteos del Norte',category:'Lácteos y quesos',status:'Proveedor demo',lead:'48 h'}
-    ];
+    const expenses=state.expenses||[], inventory=state.inventory||[];
+    const today=new Date(), monthKey=today.toISOString().slice(0,7);
+    const monthExpenses=expenses.filter(e=>(e.date||'').slice(0,7)===monthKey);
+    const monthTotal=monthExpenses.reduce((s,e)=>s+Number(e.amount||0),0);
+    const cashOut=monthExpenses.filter(e=>e.method==='cash').reduce((s,e)=>s+Number(e.amount||0),0);
+    const supplierTotals={}; expenses.forEach(e=>{const n=e.supplier||e.payee||'Sin proveedor';supplierTotals[n]=(supplierTotals[n]||0)+Number(e.amount||0);});
+    const coverage=inventory.map(item=>{const daily=Number(item.avgWeeklyUse||0)/7,qty=Number(item.quantity||0),days=daily>0?qty/daily:null,lead=Number(item.deliveryDays??7),buffer=Number(item.alertDays??2);return {...item,daily,days,suggested:Math.max(0,Math.ceil(daily*(lead+buffer)-qty)),needs:daily>0&&days<=lead+buffer};});
+    const alerts=coverage.filter(i=>i.needs);
     $('#main').innerHTML=`
-      <div class="page-head"><div><div class="page-kicker">Edición Owner · Operaciones</div><h1 class="page-title">Gestión del negocio</h1><p class="page-subtitle">Controla insumos, existencias y operaciones de tu cocina desde un único espacio.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Abrir inventario + IA</button><button class="btn btn-primary" data-action="inventory-add">＋ Registrar insumo</button></div></div>
-      <div class="summary-strip">
-        <div class="summary-card"><div><span>Insumos registrados</span><strong>${totalRefs}</strong></div><div class="summary-icon">▤</div></div>
-        <div class="summary-card"><div><span>Unidades en inventario</span><strong>${totalQty.toLocaleString('es-ES',{maximumFractionDigits:1})}</strong></div><div class="summary-icon">▥</div></div>
-        <div class="summary-card"><div><span>Caducidad en 7 días</span><strong>${expiring}</strong></div><div class="summary-icon">◷</div></div>
-        <div class="summary-card"><div><span>Recetas configuradas</span><strong>${recipes.length}</strong></div><div class="summary-icon">♨</div></div>
-      </div>
-      <section class="panel management-section">
-        <div class="management-head"><div><h2>Gestión de insumos</h2><p class="panel-intro">Existencias registradas actualmente. Para editar cantidades, lotes o caducidades, abre el inventario.</p></div><button class="btn btn-small" data-view="inventory">Ver inventario completo →</button></div>
-        ${items.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Insumo</th><th>Existencias</th><th>Unidad</th><th>Caducidad</th><th>Estado</th></tr></thead><tbody>${items.map(item=>{const expiry=effectiveExpiry(item);const days=expiry?daysUntil(expiry):9999;const isLow=item.minStock!=null&&Number(item.quantity||0)<=Number(item.minStock);const stateLabel=isLow?'Stock bajo':days<=3?'Caduca pronto':days<=7?'Revisar fecha':'Registrado';const stateClass=isLow||days<=3?'is-alert':days<=7?'is-review':'is-ok';return `<tr><td><strong>${esc(item.name)}</strong>${item.lot?`<small>Lote ${esc(item.lot)}</small>`:''}</td><td>${Number(item.quantity||0).toLocaleString('es-ES',{maximumFractionDigits:2})}</td><td>${esc(item.unit||'unidades')}</td><td>${expiry?esc(expiry):'—'}</td><td><span class="management-status ${stateClass}">${stateLabel}</span></td></tr>`}).join('')}</tbody></table></div>`:'<div class="empty-state">Todavía no hay insumos registrados. Añade productos desde Inventario + IA.</div>'}
-        <div class="management-footnote">El estado de stock bajo solo se calcula cuando el insumo tiene definido un mínimo de existencias.</div>
-      </section>
-      <div class="management-grid">
-        <section class="panel">
-          <div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">Ejemplo de cómo se organizará tu red de suministro.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content">${demoSuppliers.map(supplier=>`<div class="supplier-demo"><div><strong>${supplier.name}</strong><small>${supplier.category}</small></div><div class="supplier-meta"><span>${supplier.lead}</span><small>${supplier.status}</small></div></div>`).join('')}</div>
-          <div class="dev-notice">Datos ficticios de demostración. La gestión de proveedores y sus pedidos todavía no está disponible.</div>
-        </section>
-        <section class="panel">
-          <div class="management-head"><div><h2>Compras y reposición</h2><p class="panel-intro">Propuesta de necesidades basada en consumos y mínimos.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content"><div class="demo-kpi"><span>Pedido sugerido · demo</span><strong>€ 428,50</strong></div><div class="demo-line"><span>Marisco congelado</span><strong>12 kg</strong></div><div class="demo-line"><span>Aceite de oliva</span><strong>5 L</strong></div><div class="demo-line"><span>Queso curado</span><strong>4 kg</strong></div></div>
-          <div class="dev-notice">Importes y cantidades ficticios. No se generan órdenes de compra reales.</div>
-        </section>
-        <section class="panel">
-          <div class="management-head"><div><h2>Costes y escandallos</h2><p class="panel-intro">Margen, coste por ración, rendimiento y mermas.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content"><div class="demo-kpi"><span>Food cost medio · demo</span><strong>31,8 %</strong></div><div class="demo-line"><span>Coste medio por plato</span><strong>€ 3,42</strong></div><div class="demo-line"><span>Margen bruto estimado</span><strong>68,2 %</strong></div></div>
-          <div class="dev-notice">Indicadores ilustrativos. El cálculo real estará disponible al completar el escandallo.</div>
-        </section>
-        <section class="panel">
-          <div class="management-head"><div><h2>Consumo y mermas</h2><p class="panel-intro">Descuento automático de ingredientes por cada venta.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content"><div class="demo-line"><span>Consumo semanal · demo</span><strong>86,4 kg</strong></div><div class="demo-line"><span>Merma registrada · demo</span><strong>2,7 kg</strong></div><div class="demo-line"><span>Desperdicio estimado</span><strong>3,1 %</strong></div></div>
-          <div class="dev-notice">El stock todavía no se descuenta automáticamente al vender platos.</div>
-        </section>
-        <section class="panel">
-          <div class="management-head"><div><h2>Marcas y canales</h2><p class="panel-intro">Varias marcas virtuales operando desde una misma cocina.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content"><div class="demo-line"><span>Marca principal · demo</span><strong>El Rincón</strong></div><div class="demo-line"><span>Marca virtual 02 · demo</span><strong>Sea &amp; Rice</strong></div><div class="demo-line"><span>Canales previstos</span><strong>QR · Delivery · Takeaway</strong></div></div>
-          <div class="dev-notice">Panel ilustrativo. La gestión multi-marca y las integraciones de delivery están pendientes.</div>
-        </section>
-        <section class="panel">
-          <div class="management-head"><div><h2>Personal y turnos</h2><p class="panel-intro">Equipo, responsabilidades y planificación operativa.</p></div><span class="dev-pill">En desarrollo</span></div>
-          <div class="management-muted-content"><div class="demo-line"><span>Equipo de cocina · demo</span><strong>3 personas</strong></div><div class="demo-line"><span>Equipo de sala · demo</span><strong>2 personas</strong></div><div class="demo-line"><span>Próximo turno · demo</span><strong>18:00–23:00</strong></div></div>
-          <div class="dev-notice">Datos ficticios. No hay todavía gestión de usuarios, turnos ni control horario desde este panel.</div>
-        </section>
-      </div>
-      <div class="inline-note"><span><strong>Nota:</strong> las tarjetas atenuadas muestran funcionalidades previstas y datos de ejemplo. No representan métricas reales ni permiten ejecutar operaciones.</span></div>
-    `;
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Finanzas y operaciones</div><h1 class="page-title">Informes</h1><p class="page-subtitle">Gastos, salidas de caja, pagos a proveedores y previsión de reposición.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button></div></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>Gastos del mes</span><strong>${money(monthTotal)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Salidas en efectivo</span><strong>${money(cashOut)}</strong></div><div class="summary-icon">↘</div></div><div class="summary-card"><div><span>Proveedores / destinatarios</span><strong>${Object.keys(supplierTotals).length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Alertas de reposición</span><strong>${alerts.length}</strong></div><div class="summary-icon">◷</div></div></div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Registrar una salida de caja o gasto</h2><p class="panel-intro">Compras, ingredientes, publicidad, patrocinios y pagos sin factura.</p></div></div>
+        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="15.00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today.toISOString().slice(0,10)}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
+        <div class="head-actions"><button class="btn btn-primary" data-action="expense-create">Registrar gasto y salida</button></div></section>
+      <div class="management-grid"><section class="panel"><div class="management-head"><div><h2>Gastos por proveedor</h2><p class="panel-intro">Acumulado según los movimientos registrados.</p></div></div>${Object.entries(supplierTotals).length?Object.entries(supplierTotals).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`<div class="demo-line"><span>${esc(n)}</span><strong>${money(v)}</strong></div>`).join(''):'<div class="empty-state">Todavía no hay gastos registrados.</div>'}</section>
+      <section class="panel"><div class="management-head"><div><h2>Últimos movimientos</h2><p class="panel-intro">Incluye facturas, tickets, notas y gastos sin justificante.</p></div></div>${expenses.length?expenses.slice(0,12).map(e=>`<div class="supplier-demo"><div><strong>${esc(e.concept)}</strong><small>${esc(e.supplier||e.category)} · ${esc(e.date||'')}</small><small>${esc(e.receiptLabel||'Sin justificante')} · ${esc(e.note||'')}</small></div><div class="supplier-meta"><strong>${money(e.amount)}</strong><small>${e.method==='cash'?'Caja':e.method==='card'?'Tarjeta':e.method==='transfer'?'Transferencia':'Otro'}</small></div></div>`).join(''):'<div class="empty-state">No hay movimientos todavía.</div>'}</section></div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Alertas inteligentes de reposición</h2><p class="panel-intro">Define consumo semanal, plazo de entrega y días de seguridad por ingrediente.</p></div></div>
+      ${coverage.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Consumo semanal</th><th>Entrega (días)</th><th>Seguridad</th><th>Cobertura</th><th>Reponer</th></tr></thead><tbody>${coverage.map(item=>`<tr><td><strong>${esc(item.name)}</strong>${item.supplier?`<small>${esc(item.supplier)}</small>`:''}</td><td>${Number(item.quantity||0)} ${esc(item.unit||'uds.')}</td><td><input style="width:76px" type="number" min="0" step="0.1" data-stock-field="avgWeeklyUse" data-id="${esc(item.id)}" value="${Number(item.avgWeeklyUse||0)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="deliveryDays" data-id="${esc(item.id)}" value="${Number(item.deliveryDays??7)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="alertDays" data-id="${esc(item.id)}" value="${Number(item.alertDays??2)}"></td><td><span class="management-status ${item.needs?'is-alert':'is-ok'}">${item.days==null?'Configura consumo':item.days.toFixed(1)+' días'}</span></td><td><strong>${item.needs?item.suggested+' '+esc(item.unit||'uds.'):'—'}</strong></td></tr>`).join('')}</tbody></table></div><div class="head-actions"><button class="btn btn-primary" data-action="save-replenishment">Guardar alertas y previsión</button></div>`:'<div class="empty-state">Añade ingredientes en Inventario + IA para configurar alertas.</div>'}
+      ${alerts.length?`<div class="inline-note"><strong>Necesitan revisión:</strong> ${alerts.map(i=>esc(i.name)+' ('+(i.days.toFixed(1)+' días')+')').join(' · ')}</div>`:'<div class="inline-note">No hay alertas de reposición con los parámetros configurados.</div>'}</section>
+      <div class="inline-note"><strong>Nota:</strong> el registro interno de un gasto sin factura no sustituye la documentación fiscal exigible. Conserva el justificante disponible y consulta a tu gestoría sobre su tratamiento.</div>`;
   }
-
   function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
   function daysUntil(date) { if (!date) return 9999; return Math.ceil((new Date(date+'T23:59:59').getTime()-Date.now())/86400000); }
 
@@ -615,6 +575,7 @@
         break;
       }
       case 'inventory.update': state.inventory = action.inventory; break;
+      case 'expense.create': state.expenses.unshift(action.expense); break;
       case 'recipes.update': state.recipes = action.recipes; break;
       default: break;
     }
@@ -650,7 +611,7 @@
   }
 
   function normalizeRemoteState(remote) {
-    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [] };
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], expenses:Array.isArray(remote.expenses) ? remote.expenses : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [] };
   }
 
   async function loadRemoteState() {
@@ -818,7 +779,18 @@
       const inventory = state.inventory.map(item => { const field = $(`[data-inventory-date="${item.id}"]`); return { ...item, expiry:field ? field.value : item.expiry }; });
       await commit({ type:'inventory.update', inventory }); toast('Fechas guardadas');
     }
-    else if (action === 'inventory-add') openInventoryEditor();
+    else if (action === 'expense-create') {
+      const amount=Number($('#expenseAmount')?.value||0),concept=$('#expenseConcept')?.value.trim();
+      if(!concept||!Number.isFinite(amount)||amount<=0){toast('Indica un concepto y un importe válido.',true);return;}
+      const receipt=$('#expenseReceipt').value,labels={invoice:'Factura',receipt:'Ticket / recibo',note:'Nota / comprobante simple',none:'Sin justificante'};
+      const expense={id:crypto.randomUUID?crypto.randomUUID():`exp-${Date.now()}`,concept,amount:Math.round(amount*100)/100,date:$('#expenseDate').value||new Date().toISOString().slice(0,10),category:$('#expenseCategory').value,supplier:$('#expenseSupplier').value.trim(),method:$('#expenseMethod').value,receipt,receiptLabel:labels[receipt],note:$('#expenseNote').value.trim(),createdAt:Date.now()};
+      await commit({type:'expense.create',expense});toast('Gasto registrado'+(expense.method==='cash'?' · salida de caja contabilizada':''));
+    }
+    else if (action === 'save-replenishment') {
+      const inventory=state.inventory.map(item=>({...item,avgWeeklyUse:Number($(`[data-stock-field="avgWeeklyUse"][data-id="${item.id}"]`)?.value||0),deliveryDays:Number($(`[data-stock-field="deliveryDays"][data-id="${item.id}"]`)?.value??7),alertDays:Number($(`[data-stock-field="alertDays"][data-id="${item.id}"]`)?.value??2)}));
+      await commit({type:'inventory.update',inventory});toast('Alertas y parámetros de reposición guardados');
+    }
+        else if (action === 'inventory-add') openInventoryEditor();
     else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
     else if (action === 'recipe-edit') openRecipeEditor(button.dataset.menuId);
     else if (action === 'save-inventory-item') { const item={id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
