@@ -525,6 +525,20 @@
         break;
       }
       case 'order.pay.partial': { const order=state.orders.find(o=>o.id===action.id); if(order){ const amount=Math.min(Number(order.remainingTotal ?? order.total),Number(action.amount)||0); order.remainingTotal=Math.max(0,Math.round(((order.remainingTotal ?? order.total)-amount)*100)/100); order.splitPaidCount=Number(order.splitPaidCount||0)+1; state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:action.method,paidAt:Date.now(),partial:true}); if(order.remainingTotal<=0.009) { consumeLocalInventory(order); state.orders=state.orders.filter(o=>o.id!==order.id); } } break; }
+      case 'table.account.close': {
+        const ids=Array.isArray(action.orderIds)?action.orderIds:[];
+        const orders=state.orders.filter(o=>o.tableId===action.tableId && ids.includes(o.id));
+        if(orders.length){
+          const gross=orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+          const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
+          const courtesy=Boolean(action.courtesy);
+          const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
+          state.paid.unshift({id:crypto.randomUUID?crypto.randomUUID():`acct-${Date.now()}`,tableId:action.tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':action.method,paidAt:Date.now(),orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
+          orders.forEach(consumeLocalInventory);
+          state.orders=state.orders.filter(o=>!ids.includes(o.id));
+        }
+        break;
+      }
       case 'order.pay': {
         const index = state.orders.findIndex(item => item.id === action.id);
         if (index >= 0) {
