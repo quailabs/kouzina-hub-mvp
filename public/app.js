@@ -23,7 +23,7 @@
       { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
     ]},
     { id:'comidas', name:'Comidas', icon:'🍽️', items:[
-      { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+      { id:'menu-dia', name:'Menú del día', description:'Elige un primero, un segundo y un postre. Bebida incluida.', price:13.50, kind:'package', courses:[{id:'primero',name:'Primer plato',required:true,options:[{id:'sopa',name:'Sopa del día',supplement:0,available:true},{id:'ensalada',name:'Ensalada mixta',supplement:0,available:true},{id:'torreznos',name:'Torreznos',supplement:1.5,available:true}]},{id:'segundo',name:'Segundo plato',required:true,options:[{id:'cocido',name:'Cocido completo',supplement:0,available:true},{id:'pollo',name:'Pollo asado',supplement:0,available:true},{id:'merluza',name:'Merluza a la plancha',supplement:1.5,available:true}]},{id:'postre',name:'Postre',required:true,options:[{id:'fruta',name:'Fruta de temporada',supplement:0,available:true},{id:'flan',name:'Flan casero',supplement:0,available:true},{id:'tarta',name:'Tarta de la casa',supplement:1,available:true}]}] },
       { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
     ]},
     { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
@@ -56,6 +56,8 @@
   let activeCategory = state.menu[0]?.id || 'desayunos';
   let cart = [];
   let selectedMods = {};
+  let packageSelections = {};
+  let editingPackageId = null;
   let activeTable = tableParam || null;
   let socket = null;
   let kitchenFilter = 'all';
@@ -289,12 +291,8 @@
     const allergenInfo=menuAllergenInfo(item.id);
     const allergenMarkup='<div class="menu-allergen-block"><span class="mod-label">ALÉRGENOS</span>'+renderAllergenBadges(allergenInfo)+'</div>';
     const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
-    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}">
-      <div class="menu-item-top"><div><h3>${esc(item.name)}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>
-      ${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>` : ''}
-      ${allergenMarkup}
-      <div class="menu-item-foot"><span class="mod-label">${unavailable ? 'No disponible hoy' : customer ? 'Preparado al momento' : 'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>` : ''}</div>
-    </article>`;
+    const courses=(item.kind==='package'?item.courses||[]:[]).map(course=>{const chosen=packageSelections[item.id]?.[course.id]||'';return `<div class="form-field"><label>${esc(course.name)} ${course.required===false?'(opcional)':''}</label><select data-package-course="${esc(course.id)}" data-package-item="${esc(item.id)}"><option value="">${course.required===false?'Sin seleccionar':'Selecciona una opción'}</option>${(course.options||[]).filter(o=>o.available!==false).map(o=>`<option value="${esc(o.id)}" ${chosen===o.id?'selected':''}>${esc(o.name)}${Number(o.supplement)>0?` (+${money(o.supplement)})`:''}</option>`).join('')}</select></div>`;}).join('');
+    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}"><div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
   }
 
   function renderMenuAdmin() {
@@ -303,7 +301,7 @@
       <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -431,17 +429,19 @@
   function addItem(itemId) {
     const item = findMenuItem(itemId);
     if (!item || item.available === false) return;
-    const chosen = (selectedMods[itemId] || []).map(modId => item.modifiers.find(mod => mod.id === modId)).filter(Boolean);
-    const baseTotal = Number(item.price) + chosen.reduce((sum, mod) => sum + Number(mod.price || 0), 0);
-    const modLabels = chosen.map(mod => mod.name);
-    const key = `${item.id}:${[...modLabels].sort().join('|')}`;
-    const existing = cart.find(line => line.key === key);
-    if (existing) existing.qty += 1;
-    else cart.push({ key, itemId:item.id, name:item.name, unit:Number(item.price), modifiers:modLabels, modifierTotal:chosen.reduce((sum,mod)=>sum+Number(mod.price||0),0), total:baseTotal, qty:1 });
+    const chosen=(selectedMods[itemId]||[]).map(id=>(item.modifiers||[]).find(m=>m.id===id)).filter(Boolean);
+    const courses=(item.courses||[]).map(course=>{const option=(course.options||[]).find(o=>o.id===packageSelections[itemId]?.[course.id]&&o.available!==false);if(course.required!==false&&!option)return {missing:course.name};return option?{courseId:course.id,courseName:course.name,optionId:option.id,optionName:option.name,supplement:Number(option.supplement)||0}:null;}).filter(Boolean);
+    const missing=courses.find(x=>x.missing);if(missing){toast(`Selecciona: ${missing.missing}`,true);return;}
+    const extra=courses.reduce((sum,x)=>sum+x.supplement,0),baseTotal=Number(item.price)+chosen.reduce((sum,m)=>sum+Number(m.price||0),0)+extra;
+    const labels=[...courses.map(x=>`${x.courseName}: ${x.optionName}${x.supplement>0?` (+${money(x.supplement)})`:''}`),...chosen.map(m=>m.name)],key=`${item.id}:${labels.slice().sort().join('|')}`;
+    const existing=cart.find(line=>line.key===key);if(existing)existing.qty+=1;else cart.push({key,itemId:item.id,name:item.name,unit:Number(item.price),modifiers:labels,courses,modifierTotal:extra+chosen.reduce((sum,m)=>sum+Number(m.price||0),0),total:baseTotal,qty:1});
     if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder();
     toast(`${item.name} añadido al pedido`);
   }
 
+  function openPackageEditor(itemId){const item=findMenuItem(itemId);if(!item)return;editingPackageId=itemId;const courses=item.courses?.length?item.courses:[{name:'Primer plato',required:true,options:[]},{name:'Segundo plato',required:true,options:[]},{name:'Postre',required:true,options:[]}];const fields=courses.map((c,i)=>`<section class="panel" style="padding:12px;margin:10px 0"><div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="${esc(c.name)}"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" ${c.required!==false?'checked':''}> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="4" data-course-options="${i}">${esc((c.options||[]).map(o=>o.name+' | '+(Number(o.supplement)||0)).join('\n'))}</textarea></div></section>`).join('');showModal(`<div class="modal-head"><div><h2>Configurar menú · ${esc(item.name)}</h2><p>Precio base más suplementos según la opción elegida.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Precio base (€)</label><input id="packageBasePrice" type="number" min="0" step="0.01" value="${Number(item.price)||0}"></div><div id="packageCourseFields">${fields}</div><button class="btn btn-small" data-action="package-add-course">＋ Añadir tiempo</button><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="package-save">Guardar menú</button></div>`,true);}
+  function addPackageCourseField(){const wrap=$('#packageCourseFields'),i=wrap.querySelectorAll('[data-course-name]').length,section=document.createElement('section');section.className='panel';section.style.padding='12px';section.innerHTML=`<div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="Nuevo tiempo"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" checked> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="3" data-course-options="${i}"></textarea></div>`;wrap.append(section);}
+  async function savePackageEditor(){const courses=[...document.querySelectorAll('[data-course-name]')].map((input,i)=>{const name=input.value.trim(),raw=document.querySelector(`[data-course-options="${i}"]`)?.value||'',options=raw.split('\n').map(x=>x.trim()).filter(Boolean).map((line,j)=>{const p=line.split('|');return {id:`opt-${i}-${j}`,name:p[0].trim(),supplement:Math.max(0,Number((p[1]||'0').trim().replace(',','.'))||0),available:true};}).filter(o=>o.name);return {id:`course-${i}`,name,required:document.querySelector(`[data-course-required="${i}"]`)?.checked!==false,options};}).filter(c=>c.name);if(!courses.length||courses.some(c=>c.required&&!c.options.length)){toast('Cada tiempo obligatorio necesita opciones.',true);return;}const result=await commit({type:'menu.package.update',itemId:editingPackageId,price:Math.max(0,Number($('#packageBasePrice').value)||0),courses});closeModal();toast(result.offline?'Guardado localmente; pendiente de sincronizar.':'Menú configurado y guardado.');}
   function showModal(content, wide = false) {
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
@@ -578,6 +578,7 @@
         if (item) item.available = item.available === false ? true : false;
         break;
       }
+      case 'menu.package.update': {const item=findMenuItem(action.itemId);if(item){item.kind='package';item.price=Number(action.price)||0;item.courses=action.courses||[];}break;}
       case 'inventory.update': state.inventory = action.inventory; break;
       case 'expense.create': state.expenses.unshift(action.expense); break;
       case 'recipes.update': state.recipes = action.recipes; break;
@@ -683,7 +684,7 @@
       tableId:activeTable || 'Para recoger', source:staffTableMode ? 'staff' : 'qr', status:staffTableMode ? 'new' : 'preparing',
       pickupCode:activeTable ? null : String(Math.floor(1000 + Math.random() * 9000)), pickupArrived:false,
       createdAt:Date.now(), cancelUntil:Date.now()+45000,
-      items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, lineTotal:item.total*item.qty, done:false })),
+      items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, courses:item.courses||[], lineTotal:item.total*item.qty, done:false })),
       total:cartTotal()
     };
     const wasStaffOrder=staffTableMode, tableId=activeTable;
@@ -879,6 +880,7 @@
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; if(staffTableMode) renderTableOrderModal(); else render(); return; }
+    if(target.dataset.action==='package-edit'){openPackageEditor(target.dataset.menuId);return;}
     if (target.dataset.modifier) {
       const list = selectedMods[target.dataset.item] || [];
       selectedMods[target.dataset.item] = list.includes(target.dataset.modifier) ? list.filter(id => id !== target.dataset.modifier) : [...list, target.dataset.modifier];
@@ -900,10 +902,12 @@
       await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
       closeModal(); toast('Cobro registrado'); return;
     }
+    if(target.dataset.action==='package-add-course'){addPackageCourseField();return;}
+    if(target.dataset.action==='package-save'){await savePackageEditor();return;}
     if (target.dataset.action) { await handleAction(target); return; }
   });
 
-  document.addEventListener('change', async event => {
+  document.addEventListener('change', async event => {const sel=event.target.closest('[data-package-course]');if(sel){const itemId=sel.dataset.packageItem,courseId=sel.dataset.packageCourse;packageSelections[itemId]=packageSelections[itemId]||{};if(sel.value)packageSelections[itemId][courseId]=sel.value;else delete packageSelections[itemId][courseId];if(staffTableMode)renderTableOrderModal();else renderCustomerOrder();return;}
     const input = event.target;
     if (input.id === 'splitCount') { const order = state.orders.find(o=>o.id===modalOrderId); if(order) $('#splitAmount').value=money((Number(order.remainingTotal ?? order.total))/Math.max(1,Number(input.value)-Number(order.splitPaidCount||0))); }
     if (input.id === 'inventoryImage' || input.id === 'bottleImage') { if(input.files?.[0]) await scanInventoryImage(input.files[0], input.id==='bottleImage'?'bottle':'invoice'); }
