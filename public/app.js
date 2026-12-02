@@ -117,7 +117,8 @@
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
     { id: 'inventory', label: 'Inventario + IA' },
-    { id: 'management', label: 'Gestión del negocio' }
+    { id: 'management', label: 'Gestión del negocio' },
+    { id: 'hardware', label: 'Hardware e impresoras' }
   ];
 
   const tabs = edition === 'owner'
@@ -157,6 +158,7 @@
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
+    else if (view === 'hardware' && edition === 'owner') renderHardware();
     else renderSalon();
   }
 
@@ -312,6 +314,47 @@
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
       <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
       <section class="panel"><h2>Inventario inteligente</h2><p class="panel-intro">Escanea facturas, etiquetas o productos; confirma siempre los datos detectados antes de guardarlos.</p><div class="summary-card"><div><span>Artículos registrados</span><strong>${state.inventory.length}</strong></div></div><div class="modal-actions"><button class="btn btn-primary" data-view="inventory">Gestionar inventario</button></div><div class="inline-note">La IA recomienda y estima; nunca modifica cantidades ni decide compras por su cuenta.</div></section></div>`;
+  }
+
+  const HARDWARE_KEY = `kouzina:${shop}:hardware`;
+  const HARDWARE_STATIONS = [
+    { id:'bar', name:'Barra', purpose:'Bebidas y productos de barra' },
+    { id:'kitchen', name:'Cocina', purpose:'Comandas de comida y modificaciones' },
+    { id:'cash', name:'Caja', purpose:'Tickets y comprobantes' }
+  ];
+  function getHardwareConfig() {
+    const defaults = HARDWARE_STATIONS.map(station => ({...station, enabled:false, brand:'', model:'', connection:'network', address:'', port:'9100', protocol:'escpos'}));
+    try { const saved=JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
+    catch (_) { return defaults; }
+  }
+  function saveHardwareConfig() {
+    const config=HARDWARE_STATIONS.map(station=>{const p=`hw-${station.id}-`;return {...station,
+      enabled:document.getElementById(p+'enabled')?.checked||false,
+      brand:document.getElementById(p+'brand')?.value.trim()||'',
+      model:document.getElementById(p+'model')?.value.trim()||'',
+      connection:document.getElementById(p+'connection')?.value||'network',
+      address:document.getElementById(p+'address')?.value.trim()||'',
+      port:document.getElementById(p+'port')?.value.trim()||'9100',
+      protocol:document.getElementById(p+'protocol')?.value||'escpos'};});
+    localStorage.setItem(HARDWARE_KEY,JSON.stringify(config)); toast('Configuración guardada en este terminal'); renderHardware();
+  }
+  function renderHardware() {
+    const config=getHardwareConfig();
+    $('#main').innerHTML=`
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
+      <div class="inline-note">La configuración se guarda por ahora en este navegador. Para imprimir automáticamente desde Cloudflare necesitaremos instalar Kouzina Print Bridge en el ordenador o TPV del local.</div>
+      <div class="management-grid hardware-grid">${config.map(item=>`
+        <section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
+          <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
+          <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB (Print Bridge)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (Print Bridge)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie (Print Bridge)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-address">IP / identificador local</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
+          <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
+          <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
+        </section>`).join('')}</div>
+      <section class="panel"><div class="management-head"><div><h2>Cajón portamonedas y TPV</h2><p class="panel-intro">El cajón suele controlarse mediante el puerto DK de una impresora compatible. Los TPV y cajas electrónicas requieren integración específica del fabricante.</p></div><span class="dev-pill">Conector pendiente</span></div><p class="management-footnote">La apertura se habilitará únicamente tras validar el dispositivo y vincularla a un cobro autorizado en efectivo.</p></section>
+      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local necesario para USB, Bluetooth, serie y acceso seguro a impresoras de red.</p></div><span class="dev-pill">Instalación pendiente</span></div><ol><li>Instalar el agente en el ordenador o TPV del establecimiento.</li><li>Vincularlo de forma segura con el restaurante.</li><li>Probar cada impresora y asignarla a su estación.</li><li>Activar impresión automática, cola y reintentos.</li></ol><div class="inline-note">Esta entrega prepara la configuración; todavía no envía trabajos físicos a las impresoras.</div></section>`;
   }
 
   function renderManagement() {
@@ -709,6 +752,7 @@
   async function handleAction(button) {
     const action = button.dataset.action;
     if (action === 'close-modal') closeModal();
+    else if (action === 'save-hardware') saveHardwareConfig();
     else if (action === 'add-table') openAddTable(button.dataset.area || 'Sala');
     else if (action === 'save-new-table') await createTable({ id:$('#newTableId')?.value, area:$('#newTableArea')?.value });
     else if (action === 'pickup-kiosk') showModal(`<div class="modal-head"><div><h2>Tótem de recogida</h2><p>El cliente introduce el código corto de su pedido al llegar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label for="pickupCodeInput">Código de recogida</label><input id="pickupCodeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Ej. 4821" required></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="confirm-pickup">Confirmar llegada</button></div>`);
