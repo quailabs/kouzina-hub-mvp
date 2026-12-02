@@ -202,15 +202,17 @@ export class RestaurantRoom {
       case 'table.account.close': {
         const tableId=String(action.tableId||'').slice(0,24);
         const ids=Array.isArray(action.orderIds)?action.orderIds.map(String):[];
+        if(!tableId || !ids.length || new Set(ids).size!==ids.length) return 'Invalid table account';
         const orders=this.state.orders.filter(o=>o.tableId===tableId && ids.includes(o.id));
         if(!orders.length || orders.length!==ids.length) return 'Table account not found';
-        const gross=orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+        const gross=Math.round(orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0)*100)/100;
         const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
         const courtesy=Boolean(action.courtesy);
         const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
+        if(!Number.isFinite(gross) || gross<0) return 'Invalid account total';
         this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
         for(const order of orders) this.consumeInventory(order);
-        this.state.orders=this.state.orders.filter(o=>!ids.includes(o.id));
+        this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
       }
       case 'order.pay': {
