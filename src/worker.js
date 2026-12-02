@@ -156,7 +156,7 @@ export class RestaurantRoom {
         const order = action.order;
         if (!order || !Array.isArray(order.items) || !order.items.length || !Number.isFinite(Number(order.total))) return 'Invalid order';
         if (this.state.orders.some(item => item.id === order.id) || this.state.paid.some(item => item.id === order.id)) return null;
-        order.status = 'new';
+        order.status = ['preparing','ready'].includes(order.status) ? order.status : 'new';
         order.createdAt = Number(order.createdAt || now);
         order.cancelUntil = Number(order.cancelUntil || now + 45000);
         order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,80)):[],lineTotal:Number(item.lineTotal)||0,done:false}));
@@ -164,7 +164,7 @@ export class RestaurantRoom {
         order.tableId = String(order.tableId || 'Para recoger').slice(0,24);
         order.pickupCode = order.tableId === 'Para recoger' ? String(order.pickupCode || '').replace(/[^0-9]/g,'').slice(0,4) : null;
         order.pickupArrived = false;
-        order.source = 'qr';
+        order.source = order.source === 'staff' ? 'staff' : 'qr';
         this.state.orders.unshift(order);
         break;
       }
