@@ -483,32 +483,29 @@
 
   function openTable(tableId) {
     const table=state.tables.find(item=>item.id===tableId); if(!table)return;
-    const orders=getOrdersForTable(tableId), total=tableTotal(tableId);
-    const details=orders.length?orders.map(order=>`
-      <section class="panel" style="margin:12px 0;padding:14px">
-        <div class="detail-row"><strong>Comanda ${esc(order.id.slice(-6).toUpperCase())}</strong><span class="ticket-type">${order.status==='ready'?'Lista para cobrar':order.status==='preparing'?'En cocina':'Pendiente de cocina'}</span></div>
-        <div class="ticket-items">${(order.items||[]).map(item=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers?.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}</span><strong>${money(item.lineTotal??0)}</strong></div>`).join('')}</div>
-        <div class="detail-row"><span>Subtotal</span><strong>${money(order.remainingTotal??order.total)}</strong></div>
-      </section>`).join(''):'<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>';
-    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)}</h2><p>${esc(table.area||'Sala')} · ${orders.length?orders.length+' comandas abiertas':'Sin pedidos'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      ${details}<div class="cart-total"><span>Total pendiente</span><strong>${money(total)}</strong></div>
-      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="table-add-order" data-table="${esc(tableId)}">＋ Añadir productos</button>${orders.length?'<button class="btn" data-action="go-kitchen">Ver cocina</button><button class="btn btn-primary" data-action="table-account" data-table="'+esc(tableId)+'">Cobrar mesa</button>':''}</div>`,true);
+    activeTable=tableId; staffTableMode=true; cart=[]; selectedMods={};
+    activeCategory=state.menu[0]?.id||activeCategory;
+    renderTableOrderModal();
   }
 
   function renderTableOrderModal() {
     const table=state.tables.find(item=>item.id===activeTable); if(!table)return;
-    const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0]; if(!category){showModal('<div class="empty-state">No hay productos en la carta.</div>');return;}
+    const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0];
     const existing=getOrdersForTable(activeTable);
-    const previous=existing.length?existing.map(o=>(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)} ${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')).join(''):'<div class="empty-state">Todavía no hay comandas guardadas.</div>';
-    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)} · Carta</h2><p>Selecciona productos y guarda la comanda. Después puedes enviarla a cocina o cobrar directamente.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="category-grid">${state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
-      <div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${category.items.length} productos</span></div>
-      <div class="menu-grid">${category.items.map(item=>renderMenuItem(item,true)).join('')||'<div class="empty-state">No hay productos en esta categoría.</div>'}</div>
-      <section class="panel" style="margin-top:16px;padding:14px"><h3>Pedido actual</h3>${cart.length?cart.map((item,index)=>`<div class="ticket-line"><span><strong>${item.qty} × ${esc(item.name)}</strong>${item.modifiers.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}<small><button class="stock-toggle" data-cart-remove="${index}">Quitar</button></small></span><strong>${money(item.total*item.qty)}</strong></div>`).join(''):'<div class="empty-state">Aún no has añadido productos.</div>'}<div class="cart-total"><span>Total de esta comanda</span><strong>${money(cartTotal())}</strong></div></section>
-      ${existing.length?`<section class="panel" style="margin-top:12px;padding:14px"><h3>Comandas ya guardadas</h3>${previous}</section>`:''}
-      <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="confirm-order" ${cart.length?'':'disabled'}>Guardar pedido</button></div>`,true);
+    const total=tableTotal(activeTable);
+    const categoryTabs=state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category?.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('');
+    const products=category?category.items.map(item=>renderMenuItem(item,true)).join(''):'<div class="empty-state">No hay productos en la carta.</div>';
+    const saved=existing.length?existing.map(order=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(order.id.slice(-6).toUpperCase())}</strong><span class="ticket-type">${order.status==='ready'?'Lista para cobrar':order.status==='preparing'?'En cocina':'Guardada · pendiente de cocina'}</span></div>${(order.items||[]).map(item=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers?.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}</span><strong>${money(item.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(order.remainingTotal??order.total)}</strong></div></section>`).join(''):'<div class="empty-state">Todavía no hay pedidos guardados en esta mesa.</div>';
+    const hasKitchenPending=existing.some(order=>order.status==='new');
+    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)}</h2><p>${esc(table.area||'Sala')} · carta y cuenta de la mesa</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Selecciona directamente de la carta</span></div>
+      <div class="category-grid">${categoryTabs}</div>
+      ${category?`<div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${category.items.length} productos</span></div>`:''}
+      <div class="menu-grid">${products}</div>
+      <section class="panel" style="margin-top:16px;padding:14px"><h3>Pedido que vas a guardar</h3>${cart.length?cart.map((item,index)=>`<div class="ticket-line"><span><strong>${item.qty} × ${esc(item.name)}</strong>${item.modifiers.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}<small><button class="stock-toggle" data-cart-remove="${index}">Quitar</button></small></span><strong>${money(item.total*item.qty)}</strong></div>`).join(''):'<div class="empty-state">Selecciona productos arriba para crear una nueva comanda.</div>'}<div class="cart-total"><span>Total de esta comanda</span><strong>${money(cartTotal())}</strong></div></section>
+      <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Comandas guardadas</h3><strong>${existing.length}</strong></div>${saved}<div class="cart-total"><span>Total pendiente de la mesa</span><strong>${money(total)}</strong></div></section>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar</button>${cart.length?'<button class="btn btn-primary" data-action="confirm-order">Guardar pedido</button>':''}${hasKitchenPending?'<button class="btn" data-action="send-kitchen" data-table="'+esc(activeTable)+'">Enviar pendientes a cocina</button>':''}${existing.length?'<button class="btn btn-primary" data-action="table-account" data-table="'+esc(activeTable)+'">Cobrar mesa</button>':''}</div>`,true);
   }
-
   function openAddTable(area = 'Sala') {
     showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
   }
@@ -679,7 +676,7 @@
     socket.addEventListener('error', () => { socket?.close(); socket = null; });
   }
 
-  async async function confirmOrder() {
+  async function confirmOrder() {
     if (!cart.length) return;
     const order = {
       id:crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
@@ -751,6 +748,7 @@
     else if (action === 'copy-qr') { try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); } catch (_) { toast(button.dataset.url, true); } }
     else if (action === 'print-qr') window.print();
     else if (action === 'table-add-order') { staffTableMode=true; activeTable=button.dataset.table; cart=[]; selectedMods={}; activeCategory=state.menu[0]?.id || activeCategory; renderTableOrderModal(); }
+    else if (action === 'send-kitchen') { const pending=getOrdersForTable(button.dataset.table||activeTable).filter(order=>order.status==='new'); for(const order of pending) await commit({type:'order.status',id:order.id}); toast(pending.length?'Comandas enviadas a cocina':'No hay comandas pendientes'); renderTableOrderModal(); }
     else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
     else if (action === 'table-account') openTableAccount(button.dataset.table);
     else if (action === 'table-account-close') {
@@ -884,7 +882,7 @@
     if (target.dataset.modifier) {
       const list = selectedMods[target.dataset.item] || [];
       selectedMods[target.dataset.item] = list.includes(target.dataset.modifier) ? list.filter(id => id !== target.dataset.modifier) : [...list, target.dataset.modifier];
-      renderCustomerOrder(); return;
+      if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder(); return;
     }
     if (target.dataset.addItem) { addItem(target.dataset.addItem); return; }
     if (target.dataset.table && !target.dataset.action) { openTable(target.dataset.table); return; }
