@@ -27,7 +27,7 @@ for (const x of d) assert.equal((x.base + x.cuota).toFixed(2), x.total.toFixed(2
 
 // Durable Object real con almacenamiento simulado
 const store = new Map();
-const ctx = { storage:{ get:async k=>structuredClone(store.get(k)), put:async (k,v)=>{ if (typeof k==='object') for (const [a,b] of Object.entries(k)) store.set(a,structuredClone(b)); else store.set(k,structuredClone(v)); }, list:async ({prefix})=>new Map([...store].filter(([k])=>k.startsWith(prefix)).map(([k,v])=>[k,structuredClone(v)])) },
+const ctx = { storage:{ get:async k=>structuredClone(store.get(k)), put:async (k,v)=>{ if (typeof k==='object') for (const [a,b] of Object.entries(k)) store.set(a,structuredClone(b)); else store.set(k,structuredClone(v)); }, list:async ({prefix})=>new Map([...store].filter(([k])=>k.startsWith(prefix)).map(([k,v])=>[k,structuredClone(v)])), getAlarm:async()=>null, setAlarm:async()=>{} },
   blockConcurrencyWhile:fn=>fn(), getWebSockets:()=>[], acceptWebSocket(){} };
 const { RestaurantRoom } = await import('../src/worker.js');
 const room = new RestaurantRoom(ctx); await room.ready;

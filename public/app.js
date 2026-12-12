@@ -637,7 +637,7 @@
   // --- Facturación VERI*FACTU (vista Owner) --------------------------------
   // La factura se emite siempre en el servidor (Durable Object), que numera y
   // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
-  const VF_STATUS = { pendiente:'Pendiente de remisión', enviado:'Enviada', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada', simulado:'Simulada (pruebas)' };
+  const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)' };
   function invoiceTicket(invoice) {
     const e = invoice.emisor || {};
     const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
@@ -678,7 +678,7 @@
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Fiscal</div><h1 class="page-title">Facturación VERI*FACTU</h1><p class="page-subtitle">Factura simplificada con huella encadenada y QR tributario en cada cobro.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-fiscal">Guardar datos fiscales</button></div></div>
       ${f.entorno === 'produccion' ? '' : '<div class="inline-note">⚠️ <span><strong>Entorno de pruebas.</strong> Los tiques llevan el QR del entorno de pruebas de la AEAT y la marca "ENTORNO DE PRUEBAS". No uses este modo con clientes reales.</span></div>'}
-      <div class="inline-note"><span>La remisión automática a la AEAT se activa al conectar el proveedor VERI*FACTU elegido. Hasta entonces, las facturas quedan registradas y encadenadas aquí como <strong>pendientes de remisión</strong>.</span></div>
+      ${renderAeatStatus()}
       <div class="owner-layout">
         <section class="panel"><h2>Datos del emisor</h2>
           <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
@@ -692,10 +692,20 @@
           <p class="management-footnote">El IVA se aplica con precios IVA incluido. Si un producto lleva otro tipo, indícalo en su ficha de carta (campo IVA).</p>
         </section>
         <section class="panel"><div class="management-head"><div><h2>Últimas facturas</h2><p class="panel-intro">${invoices.length ? `Última: ${esc(invoices[0].numSerie)}` : 'Todavía no hay facturas.'}</p></div><button class="btn btn-small" data-action="verify-chain">Verificar cadena</button></div>
-          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
+          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}${inv.verifactu?.codigoError?` · error ${esc(inv.verifactu.codigoError)}: ${esc(inv.verifactu.descripcionError||'')}`:''}${inv.verifactu?.csv?` · CSV ${esc(inv.verifactu.csv)}`:''}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
           <div class="modal-actions"><a class="btn btn-small" href="/api/invoices?shop=${encodeURIComponent(shop)}" target="_blank" rel="noopener">Exportar registro completo (JSON)</a></div>
         </section>
       </div>`;
+  }
+  function renderAeatStatus() {
+    const flow = state.vfFlow || {}, queue = state.vfQueue || [];
+    const next = Number(flow.nextAt || 0) > Date.now() ? new Date(flow.nextAt).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit', second:'2-digit' }) : 'en cuanto haya registros';
+    const tone = flow.paused || flow.lastError ? 'background:#fdecea' : '';
+    return `<div class="inline-note" style="${tone}"><span><strong>Remisión a la AEAT:</strong> ${queue.length} registro(s) pendiente(s).
+      ${flow.lastSentAt ? `Último envío ${esc(new Date(flow.lastSentAt).toLocaleString('es-ES'))}${flow.lastCsv ? ` (CSV ${esc(flow.lastCsv)})` : ''}.` : 'Aún no se ha enviado nada.'}
+      ${flow.paused ? '<strong>En pausa por un error en el mensaje; revísalo y pulsa "Enviar ahora".</strong>' : `Próximo envío: ${esc(next)} (la AEAT fija la espera entre envíos).`}
+      ${flow.lastError ? `<br>Último error: ${esc(flow.lastError)}` : ''}</span>
+      ${queue.length ? '<button class="btn btn-small" data-action="aeat-flush">Enviar ahora</button>' : ''}</div>`;
   }
   async function saveFiscal() {
     const patch = {
@@ -1118,6 +1128,14 @@
     else if (action === 'save-hardware') saveHardwareConfig();
     else if (action === 'save-fiscal') await saveFiscal();
     else if (action === 'print-invoice') { const inv=(state.invoices||[]).find(i=>i.numSerie===button.dataset.invoice); if(inv) await printInvoice(inv); }
+    else if (action === 'aeat-flush') {
+      try {
+        const r=await fetch(`/api/verifactu/flush?shop=${encodeURIComponent(shop)}`,{method:'POST'}); const j=await r.json();
+        if (j.state) { state=normalizeRemoteState(j.state); saveLocalState(); render(); }
+        if (j.waitUntil) toast(`La AEAT pide esperar hasta las ${new Date(j.waitUntil).toLocaleTimeString('es-ES')}. Se enviará automáticamente.`);
+        else toast(j.ok?`Enviados ${j.sent||0} registro(s) a la AEAT.`:`No se pudo enviar: ${j.error||'error'}`, !j.ok);
+      } catch (_) { toast('Sin conexión: se enviará automáticamente más tarde.', true); }
+    }
     else if (action === 'verify-chain') {
       try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
       catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }

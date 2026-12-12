@@ -1,3 +1,4 @@
+import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
 import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
@@ -125,8 +126,9 @@ async function handleInventoryVision(request, env) {
 }
 
 export class RestaurantRoom {
-  constructor(ctx) {
+  constructor(ctx, env = {}) {
     this.ctx = ctx;
+    this.env = env;
     this.ready = ctx.blockConcurrencyWhile(async () => {
       let state = await ctx.storage.get('state');
       if (!state) {
@@ -141,6 +143,7 @@ export class RestaurantRoom {
       if (!this.state.settings) { this.state.settings = { instantPaymentAll:true }; await ctx.storage.put('state', this.state); }
       // VERI*FACTU: tiendas anteriores no tienen datos fiscales; quedan desactivados hasta configurarlos.
       if (!this.state.fiscal) { Object.assign(this.state, { fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null }); await ctx.storage.put('state', this.state); }
+      if (!this.state.vfQueue) { this.state.vfQueue = []; this.state.vfFlow = { waitSeconds:INITIAL_WAIT_SECONDS, nextAt:0, lastSentAt:0, lastError:'', paused:false, attempts:0 }; }
     });
   }
 
@@ -168,7 +171,16 @@ export class RestaurantRoom {
       for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
       await this.ctx.storage.put(entries);
       this.broadcast();
+      if (this.newInvoices.length) await this.scheduleSubmission();
       return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
+    }
+    if (url.pathname === '/api/verifactu/flush' && request.method === 'POST') {
+      // Envío manual: reanuda tras un error de mensaje corregido, pero respeta
+      // siempre el tiempo de espera que fija la AEAT.
+      this.state.vfFlow.paused = false;
+      if (Date.now() < Number(this.state.vfFlow.nextAt || 0)) { await this.scheduleSubmission(); return json({ ok:false, waitUntil:this.state.vfFlow.nextAt, state:this.state }); }
+      const result = await this.submitPending();
+      return json({ ...result, state:this.state });
     }
     if (url.pathname === '/api/invoices' && request.method === 'GET') {
       const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
@@ -361,6 +373,84 @@ export class RestaurantRoom {
     return null;
   }
 
+  // --- Remisión a la AEAT -------------------------------------------------
+  aeatConfigProblem() {
+    if (!this.env?.AEAT_CERT?.fetch) return 'Certificado de la AEAT no configurado (binding AEAT_CERT)';
+    if (!/^[0-9A-Z][0-9]{7}[0-9A-Z]$/.test(String(this.env.KOUZINA_PRODUCER_NIF || ''))) return 'Falta el NIF del productor (KOUZINA_PRODUCER_NIF)';
+    if (!this.env.KOUZINA_PRODUCER_NAME) return 'Falta la razón social del productor (KOUZINA_PRODUCER_NAME)';
+    return '';
+  }
+  async scheduleSubmission() {
+    const flow = this.state.vfFlow;
+    if (!this.state.vfQueue?.length || flow.paused) return;
+    // Control de flujo de la AEAT: enviar al cumplirse el tiempo de espera o al
+    // acumular 1000 registros, lo que ocurra antes.
+    const at = this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0));
+    const current = await this.ctx.storage.getAlarm();
+    if (current == null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+  async alarm() {
+    await this.ready;
+    await this.submitPending();
+  }
+  async submitPending() {
+    if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused) return { ok:true, sent:0 };
+    const problem = this.aeatConfigProblem();
+    if (problem) { this.state.vfFlow.lastError = problem; await this.ctx.storage.put('state', this.state); this.broadcast(); return { ok:false, error:problem }; }
+    this.submitting = true;
+    const batchIds = this.state.vfQueue.slice(0, MAX_RECORDS_PER_SUBMISSION);
+    const stored = await this.ctx.storage.get(batchIds.map(id => `inv:${id}`));
+    const batch = batchIds.map(id => stored.get(`inv:${id}`)).filter(Boolean);
+    const fiscal = this.state.fiscal;
+    const endpoint = AEAT_ENDPOINTS[(fiscal.entorno === 'produccion' ? 'produccion' : 'pruebas') + (this.env.AEAT_CERT_TYPE === 'sello' ? 'Sello' : '')];
+    let outcome;
+    try {
+      const body = buildSubmission(batch, { obligado:fiscal, producer:{ nif:this.env.KOUZINA_PRODUCER_NIF, name:this.env.KOUZINA_PRODUCER_NAME }, installationId:this.env.KOUZINA_INSTALLATION_ID || this.ctx.id?.toString?.().slice(0, 20) || 'KH-1' });
+      const response = await this.env.AEAT_CERT.fetch(endpoint, { method:'POST', headers:{ 'content-type':'text/xml; charset=utf-8', soapaction:'""' }, body, signal:AbortSignal.timeout(60000) });
+      const text = await response.text();
+      outcome = parseResponse(text);
+      if (!outcome.fault && !response.ok) outcome = { fault:true, retry:response.status >= 500 || response.status === 429, code:`HTTP ${response.status}`, message:text.slice(0, 300) };
+    } catch (error) {
+      outcome = { fault:true, retry:true, code:'RED', message:error?.message || 'Sin conexión con la AEAT' };
+    } finally {
+      this.submitting = false;
+    }
+    // Releer tras la espera: otra petición pudo sustituir this.state entretanto.
+    const now = Date.now(), flow = this.state.vfFlow;
+    flow.lastSentAt = now;
+    const updated = {};
+    if (outcome.fault) {
+      flow.lastError = `${outcome.code}: ${outcome.message}`.slice(0, 400);
+      if (outcome.retry) {
+        flow.attempts = (flow.attempts || 0) + 1;
+        flow.nextAt = now + Math.min(15 * 60, INITIAL_WAIT_SECONDS * 2 ** Math.min(flow.attempts - 1, 4)) * 1000;
+      } else {
+        // Mensaje rechazado por esquema o cabecera: no reenviar igual en bucle.
+        flow.paused = true;
+        flow.nextAt = now + INITIAL_WAIT_SECONDS * 1000;
+      }
+    } else {
+      flow.attempts = 0;
+      flow.lastError = outcome.estadoEnvio === 'Correcto' ? '' : `Envío ${outcome.estadoEnvio || 'sin estado'}`;
+      flow.waitSeconds = outcome.waitSeconds;
+      flow.nextAt = now + outcome.waitSeconds * 1000;
+      flow.lastCsv = outcome.csv;
+      for (const invoice of batch) {
+        const line = outcome.lines.find(l => l.numSerie === invoice.numSerie);
+        if (!line) continue; // sin respuesta para este registro: sigue en cola
+        invoice.verifactu = { ...invoice.verifactu, estado:lineStatus(line), codigoError:line.codigo || line.duplicado?.codigo || '', descripcionError:line.descripcion || line.duplicado?.descripcion || '', csv:outcome.csv, enviadoAt:now, intentos:(invoice.verifactu.intentos || 0) + 1 };
+        updated[`inv:${invoice.numSerie}`] = invoice;
+      }
+      const done = new Set(Object.values(updated).map(inv => inv.numSerie));
+      this.state.vfQueue = this.state.vfQueue.filter(id => !done.has(id));
+      this.state.invoices = (this.state.invoices || []).map(inv => updated[`inv:${inv.numSerie}`] || inv);
+    }
+    await this.ctx.storage.put({ state:this.state, ...updated });
+    this.broadcast();
+    await this.scheduleSubmission();
+    return { ok:!outcome.fault, sent:batch.length, accepted:Object.values(updated).filter(i => i.verifactu.estado !== 'rechazado').length, error:outcome.fault ? flow.lastError : '' };
+  }
+
   // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
   // Devuelve un mensaje de error si la facturación está activa pero no se puede
   // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
@@ -382,6 +472,7 @@ export class RestaurantRoom {
     this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
     this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
     (this.newInvoices || (this.newInvoices = [])).push(invoice);
+    (this.state.vfQueue || (this.state.vfQueue = [])).push(invoice.numSerie);
     return null;
   }
 
