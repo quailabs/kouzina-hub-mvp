@@ -13,6 +13,13 @@
       "/api/*"
     ]
   },
+  // VERI*FACTU · remisión directa a la AEAT (ver docs/VERIFACTU.md):
+  // 1) npx wrangler mtls-certificate upload --cert cert.pem --key key.pem --name aeat-presentador
+  // 2) descomenta y pon el id que devuelve el comando anterior (repítelo dentro de
+  //    env.staging: los bindings no se heredan entre entornos).
+  // "mtls_certificates": [ { "binding": "AEAT_CERT", "certificate_id": "<ID>" } ],
+  // 3) añade en "vars": KOUZINA_PRODUCER_NIF, KOUZINA_PRODUCER_NAME y, si es certificado
+  //    de sello de entidad, AEAT_CERT_TYPE = "sello".
   "durable_objects": {
     "bindings": [
       {

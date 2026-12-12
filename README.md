@@ -21,12 +21,15 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Insights IA opcionales sobre caducidades, frescura, compras y ventas.
 - División de cuenta en pagos iguales parciales, registrando cada abono y cerrando la cuenta al completar el total.
 - PWA instalable y caché de recursos estáticos. Tras abrirla una vez con conexión, la interfaz puede volver a cargarse sin red; el API no se guarda en caché. Los pedidos y cambios offline se guardan en una cola local para sincronizarse al reconectar.
+- Impresión ESC/POS con tildes, ñ y € (CP858/WPC1252): USB/serie directo desde Chrome/Edge (Web Serial) e impresoras de red mediante [Kouzina Print Bridge](bridge/README.md).
+- Impresión automática de comandas de cocina desde un dispositivo designado.
+- Apertura del cajón portamonedas (puerto DK de la impresora de Caja) al confirmar un cobro en efectivo.
 - Worker API con Durable Object SQLite para estado persistente y difusión en tiempo real por WebSocket entre dispositivos.
 - Los QR se generan mediante un servicio externo de imágenes QR; sustituirlo por generación local o un proveedor propio antes de una operación con requisitos estrictos de privacidad/disponibilidad.
 
 ## Fuera del MVP
 
-Cobro online, facturación electrónica y conexión física con impresora/cajón. El OCR/VLM, inventario, cálculo de raciones, Insights IA y división sencilla de cuenta ya están incorporados en esta ampliación. El pago con tarjeta se registra aquí después de cobrarlo en el terminal habitual; este proyecto no procesa tarjetas.
+Cobro online y facturación electrónica (VeriFactu en preparación). El OCR/VLM, inventario, cálculo de raciones, Insights IA y división sencilla de cuenta ya están incorporados en esta ampliación. El pago con tarjeta se registra aquí después de cobrarlo en el terminal habitual; este proyecto no procesa tarjetas.
 
 ## Prueba local de interfaz
 
