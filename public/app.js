@@ -612,7 +612,7 @@
       return { offline:false };
     } catch (error) {
       // An HTTP rejection is not an offline event: never fake a successful local payment.
-      if (/^API \\d+/.test(String(error?.message||''))) {
+      if (/^API \d+/.test(String(error?.message||''))) {
         setConnection(true);
         return { offline:false, error };
       }
@@ -765,7 +765,11 @@
       const tableId=button.dataset.table;
       if(cart.length){
         const order={id:crypto.randomUUID?crypto.randomUUID():`o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,tableId,source:'staff',status:'new',pickupCode:null,pickupArrived:false,createdAt:Date.now(),cancelUntil:Date.now(),items:cart.map(item=>({itemId:item.itemId,name:item.name,qty:item.qty,modifiers:item.modifiers,courses:item.courses||[],lineTotal:item.total*item.qty,done:false})),total:cartTotal()};
-        await commit({type:'order.create',order});
+        const result=await commit({type:'order.create',order});
+        if (result.error) {
+          toast(`No se pudo guardar el pedido de la mesa: ${result.error.message||'error del servidor'}. Vuelve a intentarlo antes de cobrar.`, true);
+          return;
+        }
         cart=[];selectedMods={};
       }
       openTableAccount(tableId);
@@ -856,8 +860,8 @@
     ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira']]
   ];
   function detectAllergens(ingredients='') {
-    const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'');
-    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[\\u0300-\\u036f]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
+    const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[̀-ͯ]/g,'');
+    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[̀-ͯ]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
   }
   function allergenLabels(items=[]) { return items.map(a=>typeof a==='string'?a:(a.label||a.id)).filter(Boolean); }
 
