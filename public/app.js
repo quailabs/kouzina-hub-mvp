@@ -132,7 +132,8 @@
     { id: 'owner', label: 'Control básico' },
     { id: 'inventory', label: 'Inventario + IA' },
     { id: 'management', label: 'Informes' },
-    { id: 'hardware', label: 'Hardware e impresoras' }
+    { id: 'hardware', label: 'Hardware e impresoras' },
+    { id: 'fiscal', label: 'Facturación' }
   ];
 
   const tabs = edition === 'owner'
@@ -173,6 +174,7 @@
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
     else if (view === 'hardware' && edition === 'owner') renderHardware();
+    else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
     if (!customerMode) setTimeout(autoPrintKitchen, 0);
   }
@@ -373,7 +375,7 @@
     const config=getHardwareConfig(), device=getDevicePrintSettings(), hwCash=config.find(item=>item.id==='cash');
     $('#main').innerHTML=`
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
-      <div class="inline-note">La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</div>
+      <div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>
       <div class="management-grid hardware-grid">${config.map(item=>{
         const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network'].includes(item.connection);
         return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
@@ -474,7 +476,7 @@
     for (const item of lines || []) bytes.push(...line(item));
     bytes.push(...line('-'.repeat(width)));
     if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
-    if (qr) bytes.push(ESC, 0x61, 0x01, ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00);
+    if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
     if (footer) for (const foot of [].concat(footer)) bytes.push(...line(foot));
     bytes.push(0x0a, 0x0a, 0x0a);
     bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
@@ -630,6 +632,83 @@
         if (!ok) { toast(`Comanda ${order.id.slice(-6).toUpperCase()} no impresa: revisa la impresora de cocina e imprímela a mano.`, true); }
       }
     } finally { autoPrintBusy = false; }
+  }
+
+  // --- Facturación VERI*FACTU (vista Owner) --------------------------------
+  // La factura se emite siempre en el servidor (Durable Object), que numera y
+  // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
+  const VF_STATUS = { pendiente:'Pendiente de remisión', enviado:'Enviada', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada', simulado:'Simulada (pruebas)' };
+  function invoiceTicket(invoice) {
+    const e = invoice.emisor || {};
+    const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
+    return {
+      header: e.tradeName || e.legalName,
+      subheader: [e.legalName, `NIF ${e.nif}`, e.address].filter(Boolean),
+      preLines: ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`, `Fecha: ${issued}`, invoice.tableId && invoice.tableId !== 'Para recoger' ? `Mesa ${invoice.tableId}` : 'Para recoger'],
+      lines: [
+        ...invoice.lines.map(l => `${l.qty} x ${l.name}  ${money(l.total)}`),
+        ...(invoice.discountPercent ? [`Descuento aplicado: ${invoice.discountPercent} %`] : []),
+        '',
+        ...invoice.desglose.map(d => `IVA ${d.vatRate}%  Base ${money(d.base)}  Cuota ${money(d.cuota)}`),
+        `Forma de pago: ${invoice.method || '-'}`
+      ],
+      total: invoice.importeTotal,
+      qr: invoice.verifactu?.qr,
+      footer: ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []), 'IVA incluido · Gracias por su visita']
+    };
+  }
+  function printInvoice(invoice, { interactive = true } = {}) {
+    return sendToStation('cash', invoiceTicket(invoice), { interactive, silent:!interactive });
+  }
+  // Tras un cobro: imprime la factura emitida si la Caja está configurada.
+  function printIssuedInvoices(numSeries) {
+    if (!numSeries?.length) return;
+    const cash = getHardwareConfig().find(item => item.id === 'cash');
+    for (const numSerie of numSeries) {
+      const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
+      if (!invoice) continue;
+      if (cash?.enabled) printInvoice(invoice);
+      else toast(`Factura ${numSerie} emitida. Configura la impresora de Caja para imprimirla.`);
+    }
+  }
+  function renderFiscal() {
+    const f = state.fiscal || {};
+    const invoices = state.invoices || [];
+    const locked = Boolean(state.vfLast);
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Fiscal</div><h1 class="page-title">Facturación VERI*FACTU</h1><p class="page-subtitle">Factura simplificada con huella encadenada y QR tributario en cada cobro.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-fiscal">Guardar datos fiscales</button></div></div>
+      ${f.entorno === 'produccion' ? '' : '<div class="inline-note">⚠️ <span><strong>Entorno de pruebas.</strong> Los tiques llevan el QR del entorno de pruebas de la AEAT y la marca "ENTORNO DE PRUEBAS". No uses este modo con clientes reales.</span></div>'}
+      <div class="inline-note"><span>La remisión automática a la AEAT se activa al conectar el proveedor VERI*FACTU elegido. Hasta entonces, las facturas quedan registradas y encadenadas aquí como <strong>pendientes de remisión</strong>.</span></div>
+      <div class="owner-layout">
+        <section class="panel"><h2>Datos del emisor</h2>
+          <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
+          <div class="form-field"><label for="fiscalNif">NIF</label><input id="fiscalNif" value="${esc(f.nif||'')}" ${locked?'disabled':''} placeholder="B12345678">${locked?'<span class="mod-label">Bloqueado: ya hay facturas emitidas con este NIF.</span>':''}</div>
+          <div class="form-field"><label for="fiscalLegal">Razón social</label><input id="fiscalLegal" value="${esc(f.legalName||'')}" placeholder="Restaurante Ejemplo, S.L."></div>
+          <div class="form-field"><label for="fiscalTrade">Nombre comercial</label><input id="fiscalTrade" value="${esc(f.tradeName||'')}" placeholder="El Rincón"></div>
+          <div class="form-field"><label for="fiscalAddress">Dirección</label><input id="fiscalAddress" value="${esc(f.address||'')}" placeholder="Calle, número, CP, localidad"></div>
+          <div class="form-row"><div class="form-field"><label for="fiscalSeries">Serie</label><input id="fiscalSeries" value="${esc(f.series||'T')}" maxlength="10"></div>
+          <div class="form-field"><label for="fiscalVat">IVA por defecto</label><select id="fiscalVat">${[10,21,4,5,0].map(r=>`<option value="${r}" ${Number(f.defaultVatRate??10)===r?'selected':''}>${r} %${r===10?' · hostelería':''}</option>`).join('')}</select></div></div>
+          <div class="form-field"><label for="fiscalEnv">Entorno</label><select id="fiscalEnv"><option value="pruebas" ${f.entorno!=='produccion'?'selected':''}>Pruebas (AEAT preproducción)</option><option value="produccion" ${f.entorno==='produccion'?'selected':''}>Producción</option></select></div>
+          <p class="management-footnote">El IVA se aplica con precios IVA incluido. Si un producto lleva otro tipo, indícalo en su ficha de carta (campo IVA).</p>
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Últimas facturas</h2><p class="panel-intro">${invoices.length ? `Última: ${esc(invoices[0].numSerie)}` : 'Todavía no hay facturas.'}</p></div><button class="btn btn-small" data-action="verify-chain">Verificar cadena</button></div>
+          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
+          <div class="modal-actions"><a class="btn btn-small" href="/api/invoices?shop=${encodeURIComponent(shop)}" target="_blank" rel="noopener">Exportar registro completo (JSON)</a></div>
+        </section>
+      </div>`;
+  }
+  async function saveFiscal() {
+    const patch = {
+      enabled: $('#fiscalEnabled')?.checked === true,
+      legalName: $('#fiscalLegal')?.value || '', tradeName: $('#fiscalTrade')?.value || '', address: $('#fiscalAddress')?.value || '',
+      series: $('#fiscalSeries')?.value || 'T', defaultVatRate: Number($('#fiscalVat')?.value || 10), entorno: $('#fiscalEnv')?.value || 'pruebas'
+    };
+    if (!state.vfLast) patch.nif = $('#fiscalNif')?.value || '';
+    if (patch.entorno === 'produccion' && state.fiscal?.entorno !== 'produccion' && !confirm('Vas a pasar a PRODUCCIÓN: las facturas tendrán validez fiscal y no se podrá volver a pruebas. ¿Continuar?')) return;
+    if (offline) { toast('Los datos fiscales solo se pueden cambiar con conexión.', true); return; }
+    const result = await commit({ type:'fiscal.update', patch });
+    if (result.error) { toast(`No se guardó: ${result.serverError || result.error.message}`, true); return; }
+    toast('Datos fiscales guardados');
   }
 
   function renderManagement() {
@@ -896,13 +975,18 @@
       const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, {
         method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action)
       });
-      if (!response.ok) throw new Error(`API ${response.status}`);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        const error = new Error(`API ${response.status}`);
+        return (setConnection(true), { offline:false, error, serverError:failure.error || '' });
+      }
       const payload = await response.json();
       if (payload.state) state = normalizeRemoteState(payload.state);
       else applyAction(action);
       saveLocalState();
       render();
-      return { offline:false };
+      if (payload.invoices?.length) printIssuedInvoices(payload.invoices);
+      return { offline:false, invoices:payload.invoices || [] };
     } catch (error) {
       // An HTTP rejection is not an offline event: never fake a successful local payment.
       if (/^API \d+/.test(String(error?.message||''))) {
@@ -1032,6 +1116,12 @@
     const action = button.dataset.action;
     if (action === 'close-modal') { closeModal(); if(staffTableMode){staffTableMode=false;activeTable=null;cart=[];view='salon';updateHeader();render();} }
     else if (action === 'save-hardware') saveHardwareConfig();
+    else if (action === 'save-fiscal') await saveFiscal();
+    else if (action === 'print-invoice') { const inv=(state.invoices||[]).find(i=>i.numSerie===button.dataset.invoice); if(inv) await printInvoice(inv); }
+    else if (action === 'verify-chain') {
+      try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
+      catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }
+    }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
@@ -1081,7 +1171,7 @@
         const order={id:crypto.randomUUID?crypto.randomUUID():`o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,tableId,source:'staff',status:'new',pickupCode:null,pickupArrived:false,createdAt:Date.now(),cancelUntil:Date.now(),items:cart.map(item=>({itemId:item.itemId,name:item.name,qty:item.qty,modifiers:item.modifiers,courses:item.courses||[],lineTotal:item.total*item.qty,done:false})),total:cartTotal()};
         const result=await commit({type:'order.create',order});
         if (result.error) {
-          toast(`No se pudo guardar el pedido de la mesa: ${result.error.message||'error del servidor'}. Vuelve a intentarlo antes de cobrar.`, true);
+          toast(`No se pudo guardar el pedido de la mesa: ${result.serverError||result.error.message||'error del servidor'}. Vuelve a intentarlo antes de cobrar.`, true);
           return;
         }
         cart=[];selectedMods={};
@@ -1100,7 +1190,7 @@
       const invoiceRequested = Boolean($('#tableInvoice')?.checked);
       const result=await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested});
       if (result.error) {
-        toast(`No se pudo cerrar la cuenta: ${result.error.message||'error del servidor'}. La mesa sigue abierta.`, true);
+        toast(`No se pudo cerrar la cuenta: ${result.serverError||result.error.message||'error del servidor'}. La mesa sigue abierta.`, true);
         return;
       }
       const remaining=getOrdersForTable(tableId);
@@ -1154,7 +1244,7 @@
       const count = Number($('#splitCount')?.value || 2); const pending = Number(order.remainingTotal ?? order.total);
       const already=Number(order.splitPaidCount||0); const amount = Math.round((pending/Math.max(1,count-already))*100)/100;
       const result=await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count});
-      if (result.error) { toast(`No se pudo registrar el pago: ${result.error.message||'error del servidor'}.`, true); return; }
+      if (result.error) { toast(`No se pudo registrar el pago: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
       if (isCashMethod(button.dataset.method)) openCashDrawer({reason:'pago parcial'});
       closeModal(); toast(`Pago parcial de ${money(amount)} registrado`);
     }
@@ -1250,7 +1340,7 @@
     if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); if(staffTableMode) renderTableOrderModal(); else { closeModal(); renderCustomerOrder(); if(cart.length) openCart(); } return; }
     if (target.dataset.method && target.dataset.action !== 'split-pay') {
       const result=await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
-      if (result.error) { toast(`No se pudo registrar el cobro: ${result.error.message||'error del servidor'}.`, true); return; }
+      if (result.error) { toast(`No se pudo registrar el cobro: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
       if (isCashMethod(target.dataset.method)) openCashDrawer({reason:'cobro'});
       closeModal(); toast('Cobro registrado'); return;
     }

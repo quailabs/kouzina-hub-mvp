@@ -1,3 +1,4 @@
+import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -28,7 +29,7 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:true}, updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:true}, fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null, updatedAt:Date.now() };
 }
 // Instant payment: a menu item (or the whole menu, via settings.instantPaymentAll) can skip the
 // kitchen entirely and go straight to the "Listos para cobrar" list. Shared logic so the server
@@ -138,6 +139,8 @@ export class RestaurantRoom {
       // One-time migration: shops seeded before Instant payment existed have no `settings` at
       // all yet. Default it on, same as a brand-new shop now gets from initialState().
       if (!this.state.settings) { this.state.settings = { instantPaymentAll:true }; await ctx.storage.put('state', this.state); }
+      // VERI*FACTU: tiendas anteriores no tienen datos fiscales; quedan desactivados hasta configurarlos.
+      if (!this.state.fiscal) { Object.assign(this.state, { fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null }); await ctx.storage.put('state', this.state); }
     });
   }
 
@@ -155,11 +158,25 @@ export class RestaurantRoom {
     if (url.pathname === '/api/action' && request.method === 'POST') {
       let action;
       try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
+      this.newInvoices = [];
+      const snapshot = structuredClone(this.state);
       const error = this.apply(action);
-      if (error) return json({error},400);
-      await this.ctx.storage.put('state', this.state);
+      if (error) { this.state = snapshot; this.newInvoices = []; return json({error},400); }
+      // Estado y facturas nuevas se guardan en una sola escritura atómica: nunca
+      // queda un cobro sin su registro de facturación ni al revés.
+      const entries = { state:this.state };
+      for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+      await this.ctx.storage.put(entries);
       this.broadcast();
-      return json({ state:this.state });
+      return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
+    }
+    if (url.pathname === '/api/invoices' && request.method === 'GET') {
+      const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+      return json({ invoices:all });
+    }
+    if (url.pathname === '/api/verifactu/verify' && request.method === 'GET') {
+      const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+      return json(verifyChain(all));
     }
     return json({error:'Not found'},404);
   }
@@ -217,7 +234,13 @@ export class RestaurantRoom {
         const amount=Math.min(pending,Math.max(0,Number(action.amount)||0)); if(!amount) return 'Invalid payment amount';
         order.remainingTotal=Math.max(0,Math.round((pending-amount)*100)/100); order.splitPaidCount=paidCount+1;
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:String(action.method||'No especificado').slice(0,40),paidAt:now,partial:true,part:order.splitPaidCount,parts:count});
-        if(order.remainingTotal<=0.009){this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);}
+        if(order.remainingTotal<=0.009){
+          // La factura se emite por el total del pedido al completarse el último pago.
+          const methods=[...new Set(this.state.paid.filter(p=>p.id===order.id&&p.partial).map(p=>p.method))];
+          const invoiceError=this.issueInvoice({ orders:[order], total:Number(order.total), method:methods.length>1?'Mixto':methods[0], tableId:order.tableId, now });
+          if(invoiceError) return invoiceError;
+          this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);
+        }
         break;
       }
       case 'table.account.close': {
@@ -231,6 +254,9 @@ export class RestaurantRoom {
         const courtesy=Boolean(action.courtesy);
         const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
         if(!Number.isFinite(gross) || gross<0) return 'Invalid account total';
+        const alreadyPaid = this.state.paid.filter(p=>p.partial && ids.includes(p.id)).reduce((sum,p)=>sum+Number(p.total||0),0);
+        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now });
+        if (invoiceError) return invoiceError;
         this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
         for(const order of orders) this.consumeInventory(order);
         this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
@@ -239,9 +265,22 @@ export class RestaurantRoom {
       case 'order.pay': {
         const index = this.state.orders.findIndex(item => item.id === action.id);
         if (index < 0) return 'Order not found';
+        const pendingOrder = this.state.orders[index];
+        const invoiceError = this.issueInvoice({ orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
+        if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now});
         this.consumeInventory(order);
+        break;
+      }
+      case 'fiscal.update': {
+        const previous = this.state.fiscal || defaultFiscal();
+        const next = normalizeFiscal(action.patch || {}, previous);
+        // La cadena de registros pertenece a un NIF: no se puede cambiar una vez emitida la primera factura.
+        if (this.state.vfLast && next.nif !== previous.nif) return 'El NIF no puede cambiarse después de emitir facturas';
+        if (this.state.vfLast && previous.entorno === 'produccion' && next.entorno !== 'produccion') return 'No se puede volver a pruebas tras emitir en producción';
+        if (next.enabled) { const problems = fiscalProblems(next); if (problems.length) return `Datos fiscales incompletos: ${problems.join(', ')}`; }
+        this.state.fiscal = next;
         break;
       }
       case 'call.create': {
@@ -319,6 +358,30 @@ export class RestaurantRoom {
       default: return 'Unsupported action';
     }
     this.state.updatedAt = now;
+    return null;
+  }
+
+  // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
+  // Devuelve un mensaje de error si la facturación está activa pero no se puede
+  // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
+  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now }) {
+    const fiscal = this.state.fiscal;
+    if (!fiscal?.enabled) return null;
+    if (!(Number(total) > 0)) return null;
+    const problems = fiscalProblems(fiscal);
+    if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
+    const menuItems = this.state.menu.flatMap(cat => cat.items || []);
+    const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
+    const lines = buildInvoiceLines(orders, Number(total), vatRateFor);
+    const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
+    const counterKey = `${fiscal.series}${year}`;
+    const counters = this.state.invoiceCounters || (this.state.invoiceCounters = {});
+    const number = (Number(counters[counterKey]) || 0) + 1;
+    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast });
+    counters[counterKey] = number;
+    this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
+    this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
+    (this.newInvoices || (this.newInvoices = [])).push(invoice);
     return null;
   }
 
