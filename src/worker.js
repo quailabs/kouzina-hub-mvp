@@ -1,10 +1,12 @@
+import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
+import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
     { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
   ]},
   { id:'comidas', name:'Comidas', icon:'🍽️', items:[
-    { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+    { id:'menu-dia', name:'Menú del día', description:'Elige un primero, un segundo y un postre. Bebida incluida.', price:13.50, kind:'package', courses:[{id:'primero',name:'Primer plato',required:true,options:[{id:'sopa',name:'Sopa del día',supplement:0,available:true},{id:'ensalada',name:'Ensalada mixta',supplement:0,available:true},{id:'torreznos',name:'Torreznos',supplement:1.5,available:true}]},{id:'segundo',name:'Segundo plato',required:true,options:[{id:'cocido',name:'Cocido completo',supplement:0,available:true},{id:'pollo',name:'Pollo asado',supplement:0,available:true},{id:'merluza',name:'Merluza a la plancha',supplement:1.5,available:true}]},{id:'postre',name:'Postre',required:true,options:[{id:'fruta',name:'Fruta de temporada',supplement:0,available:true},{id:'flan',name:'Flan casero',supplement:0,available:true},{id:'tarta',name:'Tarta de la casa',supplement:1,available:true}]}] },
     { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
   ]},
   { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
@@ -28,7 +30,18 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:true}, fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null, updatedAt:Date.now() };
+}
+// Instant payment: a menu item (or the whole menu, via settings.instantPaymentAll) can skip the
+// kitchen entirely and go straight to the "Listos para cobrar" list. Shared logic so the server
+// (here) and the client's offline mirror (public/app.js) never disagree on which orders qualify.
+function isInstantMenuItem(state, itemId) {
+  if (state.settings?.instantPaymentAll === true) return true;
+  for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found.instantPayment === true; }
+  return false;
+}
+function allItemsInstant(state, items) {
+  return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
@@ -37,6 +50,17 @@ function json(data, status=200) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (env.STAGING_PROTECTED === 'true') {
+      const password = env.STAGING_PASSWORD;
+      if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
+      const expected = 'Basic ' + btoa('kouzina-staging:' + password);
+      if (request.headers.get('authorization') !== expected) {
+        return new Response('Acceso restringido · Kouzina Hub Staging', {
+          status:401,
+          headers:{'www-authenticate':'Basic realm="Kouzina Hub Staging", charset="UTF-8"','cache-control':'no-store','content-type':'text/plain; charset=utf-8'}
+        });
+      }
+    }
     if (url.pathname.startsWith('/api/')) {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
@@ -60,21 +84,51 @@ async function handleInventoryVision(request, env) {
   let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
-  let bytes; try { const raw=atob(body.image); bytes=new Uint8Array(raw.length); for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i); } catch(_){ return json({error:'Imagen base64 inválida'},400); }
-  const task=body.task==='bottle'?'BOTELLA: identifica marca/producto si es legible, volumen total en ml y estima visualmente el porcentaje y ml restantes. La estimación es aproximada y debe confirmarse.':'FACTURA/ETIQUETA: extrae nombre de producto, cantidad, unidad, fecha de caducidad en ISO YYYY-MM-DD si aparece, lote y volumen/peso si aparece. No inventes valores.';
-  const prompt=`Analiza esta imagen para inventario de hostelería. ${task} Devuelve SOLO JSON válido con las claves: name, quantity, unit, expiry, lot, totalMl, estimatedRemainingMl, remainingMl, remainingPercent, confidence, notes. Usa null si un dato no es visible. No supongas la fecha ni el volumen.`;
+  const dataUrl=`data:${mime};base64,${body.image}`;
+  const isBottle=body.task==='bottle';
+  const instructions=isBottle
+    ? 'Analiza la botella y su etiqueta. Lee marca, nombre del producto, tipo, volumen declarado, graduación si aparece, lote y fecha impresa si es legible. Describe el nivel visible del líquido SOLO como estimación visual separada; no lo confundas con el volumen declarado.'
+    : 'Analiza la etiqueta o envase de alimento. Lee marca, nombre exacto, descripción, cantidad por envase, peso neto, peso escurrido, volumen, ingredientes destacados, lote, fecha de caducidad o consumo preferente y código EAN/UPC si son visibles. Distingue claramente peso neto de peso escurrido y fecha de fabricación de fecha de caducidad.';
+  const system='Eres un asistente experto en lectura visual de etiquetas comerciales y productos alimentarios para inventario de restaurantes. Inspecciona cuidadosamente la imagen, amplía mentalmente las zonas con texto pequeño y transcribe solo lo que puedas leer. No inventes ni completes datos. Si algo no se ve, devuelve null. Devuelve exclusivamente JSON válido, sin Markdown ni comentarios, con las claves: name, brand, description, quantity, unit, netWeightG, drainedWeightG, totalMl, alcoholPercent, expiry, lot, barcode, ingredients, remainingPercent, confidence, notes. quantity, netWeightG, drainedWeightG, totalMl, alcoholPercent y remainingPercent deben ser números o null. expiry debe ser YYYY-MM-DD solo si la fecha y su tipo son inequívocos; de lo contrario null. confidence debe ser high, medium o low. notes debe explicar brevemente qué no se pudo leer.';
   try {
-    const output=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{prompt,image:`data:${mime};base64,${body.image}`,max_tokens:700,temperature:0.1});
-    const raw=String(output.response||output.description||'');
-    const match=raw.match(/\{[\s\S]*\}/); if(!match) return json({error:'El modelo no devolvió una lectura estructurada. Prueba otra foto.'},502);
-    let result; try{result=JSON.parse(match[0]);}catch(_){return json({error:'No se pudo interpretar el resultado del modelo.'},502);}
-    return json({result,model:'@cf/meta/llama-3.2-11b-vision-instruct',reviewRequired:true});
-  } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
+    const output=await env.AI.run('@cf/qwen/qwen3.8-27b',{
+      messages:[
+        {role:'system',content:system},
+        {role:'user',content:[
+          {type:'text',text:instructions+' Devuelve todos los campos solicitados. Conserva los textos y códigos exactamente como aparecen impresos.'},
+          {type:'image_url',image_url:{url:dataUrl}}
+        ]}
+      ],
+      response_format:{type:'json_object'},
+      max_completion_tokens:1400,
+      temperature:0.1,
+      reasoning_effort:'medium'
+    });
+    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
+    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+    const match=cleaned.match(/\{[\s\S]*\}/);
+    let parsed=null;
+    if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){
+      return json({error:'El modelo visual no devolvió JSON interpretable.',rawText:raw,model:'@cf/qwen/qwen3.8-27b'},502);
+    }
+    const result={
+      name:parsed.name??null,brand:parsed.brand??null,description:parsed.description??null,
+      quantity:parsed.quantity??null,unit:parsed.unit??null,expiry:parsed.expiry??null,
+      lot:parsed.lot??null,barcode:parsed.barcode??null,netWeightG:parsed.netWeightG??null,
+      drainedWeightG:parsed.drainedWeightG??null,totalMl:parsed.totalMl??null,
+      alcoholPercent:parsed.alcoholPercent??null,remainingPercent:parsed.remainingPercent??null,
+      confidence:parsed.confidence??'low',notes:parsed.notes??null,rawText:raw,
+      ingredients:parsed.ingredients??null
+    };
+    return json({result,model:'@cf/qwen/qwen3.8-27b',reviewRequired:true,structured:true,usage:output.usage||null});
+  } catch(e){ return json({error:`Error de análisis visual con Qwen 3.8: ${e.message}`},502); }
 }
 
 export class RestaurantRoom {
-  constructor(ctx) {
+  constructor(ctx, env = {}) {
     this.ctx = ctx;
+    this.env = env;
     this.ready = ctx.blockConcurrencyWhile(async () => {
       let state = await ctx.storage.get('state');
       if (!state) {
@@ -82,6 +136,14 @@ export class RestaurantRoom {
         await ctx.storage.put('state', state);
       }
       this.state = state;
+      const dailyMenu=this.state.menu.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');
+      if(dailyMenu&&!dailyMenu.kind){const seed=DEFAULT_MENU.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');if(seed)Object.assign(dailyMenu,structuredClone(seed));await ctx.storage.put('state',this.state);}
+      // One-time migration: shops seeded before Instant payment existed have no `settings` at
+      // all yet. Default it on, same as a brand-new shop now gets from initialState().
+      if (!this.state.settings) { this.state.settings = { instantPaymentAll:true }; await ctx.storage.put('state', this.state); }
+      // VERI*FACTU: tiendas anteriores no tienen datos fiscales; quedan desactivados hasta configurarlos.
+      if (!this.state.fiscal) { Object.assign(this.state, { fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null }); await ctx.storage.put('state', this.state); }
+      if (!this.state.vfQueue) { this.state.vfQueue = []; this.state.vfFlow = { waitSeconds:INITIAL_WAIT_SECONDS, nextAt:0, lastSentAt:0, lastError:'', paused:false, attempts:0 }; }
     });
   }
 
@@ -99,11 +161,34 @@ export class RestaurantRoom {
     if (url.pathname === '/api/action' && request.method === 'POST') {
       let action;
       try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
+      this.newInvoices = [];
+      const snapshot = structuredClone(this.state);
       const error = this.apply(action);
-      if (error) return json({error},400);
-      await this.ctx.storage.put('state', this.state);
+      if (error) { this.state = snapshot; this.newInvoices = []; return json({error},400); }
+      // Estado y facturas nuevas se guardan en una sola escritura atómica: nunca
+      // queda un cobro sin su registro de facturación ni al revés.
+      const entries = { state:this.state };
+      for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+      await this.ctx.storage.put(entries);
       this.broadcast();
-      return json({ state:this.state });
+      if (this.newInvoices.length) await this.scheduleSubmission();
+      return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
+    }
+    if (url.pathname === '/api/verifactu/flush' && request.method === 'POST') {
+      // Envío manual: reanuda tras un error de mensaje corregido, pero respeta
+      // siempre el tiempo de espera que fija la AEAT.
+      this.state.vfFlow.paused = false;
+      if (Date.now() < Number(this.state.vfFlow.nextAt || 0)) { await this.scheduleSubmission(); return json({ ok:false, waitUntil:this.state.vfFlow.nextAt, state:this.state }); }
+      const result = await this.submitPending();
+      return json({ ...result, state:this.state });
+    }
+    if (url.pathname === '/api/invoices' && request.method === 'GET') {
+      const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+      return json({ invoices:all });
+    }
+    if (url.pathname === '/api/verifactu/verify' && request.method === 'GET') {
+      const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+      return json(verifyChain(all));
     }
     return json({error:'Not found'},404);
   }
@@ -116,15 +201,22 @@ export class RestaurantRoom {
         const order = action.order;
         if (!order || !Array.isArray(order.items) || !order.items.length || !Number.isFinite(Number(order.total))) return 'Invalid order';
         if (this.state.orders.some(item => item.id === order.id) || this.state.paid.some(item => item.id === order.id)) return null;
-        order.status = 'new';
+        order.status = ['preparing','ready'].includes(order.status) ? order.status : 'new';
         order.createdAt = Number(order.createdAt || now);
         order.cancelUntil = Number(order.cancelUntil || now + 45000);
-        order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,80)):[],lineTotal:Number(item.lineTotal)||0,done:false}));
+        order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,160)):[],courses:Array.isArray(item.courses)?item.courses.slice(0,12).map(c=>({courseId:String(c.courseId||'').slice(0,80),courseName:String(c.courseName||'').slice(0,80),optionId:String(c.optionId||'').slice(0,80),optionName:String(c.optionName||'').slice(0,120),supplement:Math.max(0,Number(c.supplement)||0)})):[],lineTotal:Number(item.lineTotal)||0,done:false}));
         order.total = Math.max(0,Math.min(100000,Number(order.total)));
         order.tableId = String(order.tableId || 'Para recoger').slice(0,24);
         order.pickupCode = order.tableId === 'Para recoger' ? String(order.pickupCode || '').replace(/[^0-9]/g,'').slice(0,4) : null;
         order.pickupArrived = false;
-        order.source = 'qr';
+        order.source = order.source === 'staff' ? 'staff' : 'qr';
+        if (allItemsInstant(this.state, order.items)) {
+          order.instant = true;
+          order.status = 'ready';
+          order.items = order.items.map(item => ({ ...item, done:true }));
+        } else {
+          order.instant = false;
+        }
         this.state.orders.unshift(order);
         break;
       }
@@ -142,7 +234,7 @@ export class RestaurantRoom {
       }
       case 'order.item': {
         const order = this.state.orders.find(item => item.id === action.id);
-        if (!order || order.status !== 'preparing' || !order.items[action.index]) return 'Order item not found';
+        if (!order || !['new','preparing'].includes(order.status) || !order.items[action.index]) return 'Order item not found';
         order.items[action.index].done = Boolean(action.done);
         if (order.items.every(item => item.done)) order.status = 'ready';
         else order.status = 'preparing';
@@ -154,15 +246,53 @@ export class RestaurantRoom {
         const amount=Math.min(pending,Math.max(0,Number(action.amount)||0)); if(!amount) return 'Invalid payment amount';
         order.remainingTotal=Math.max(0,Math.round((pending-amount)*100)/100); order.splitPaidCount=paidCount+1;
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:String(action.method||'No especificado').slice(0,40),paidAt:now,partial:true,part:order.splitPaidCount,parts:count});
-        if(order.remainingTotal<=0.009){this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);}
+        if(order.remainingTotal<=0.009){
+          // La factura se emite por el total del pedido al completarse el último pago.
+          const methods=[...new Set(this.state.paid.filter(p=>p.id===order.id&&p.partial).map(p=>p.method))];
+          const invoiceError=this.issueInvoice({ orders:[order], total:Number(order.total), method:methods.length>1?'Mixto':methods[0], tableId:order.tableId, now });
+          if(invoiceError) return invoiceError;
+          this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);
+        }
+        break;
+      }
+      case 'table.account.close': {
+        const tableId=String(action.tableId||'').slice(0,24);
+        const ids=Array.isArray(action.orderIds)?action.orderIds.map(String):[];
+        if(!tableId || !ids.length || new Set(ids).size!==ids.length) return 'Invalid table account';
+        const orders=this.state.orders.filter(o=>o.tableId===tableId && ids.includes(o.id));
+        if(!orders.length || orders.length!==ids.length) return 'Table account not found';
+        const gross=Math.round(orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0)*100)/100;
+        const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
+        const courtesy=Boolean(action.courtesy);
+        const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
+        if(!Number.isFinite(gross) || gross<0) return 'Invalid account total';
+        const alreadyPaid = this.state.paid.filter(p=>p.partial && ids.includes(p.id)).reduce((sum,p)=>sum+Number(p.total||0),0);
+        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now });
+        if (invoiceError) return invoiceError;
+        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
+        for(const order of orders) this.consumeInventory(order);
+        this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
       }
       case 'order.pay': {
         const index = this.state.orders.findIndex(item => item.id === action.id);
         if (index < 0) return 'Order not found';
+        const pendingOrder = this.state.orders[index];
+        const invoiceError = this.issueInvoice({ orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
+        if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now});
         this.consumeInventory(order);
+        break;
+      }
+      case 'fiscal.update': {
+        const previous = this.state.fiscal || defaultFiscal();
+        const next = normalizeFiscal(action.patch || {}, previous);
+        // La cadena de registros pertenece a un NIF: no se puede cambiar una vez emitida la primera factura.
+        if (this.state.vfLast && next.nif !== previous.nif) return 'El NIF no puede cambiarse después de emitir facturas';
+        if (this.state.vfLast && previous.entorno === 'produccion' && next.entorno !== 'produccion') return 'No se puede volver a pruebas tras emitir en producción';
+        if (next.enabled) { const problems = fiscalProblems(next); if (problems.length) return `Datos fiscales incompletos: ${problems.join(', ')}`; }
+        this.state.fiscal = next;
         break;
       }
       case 'call.create': {
@@ -190,6 +320,15 @@ export class RestaurantRoom {
         order.pickupArrived = true;
         break;
       }
+      case 'menu.package.update': {
+        let selected=null;for(const cat of this.state.menu) selected ||= cat.items.find(item=>item.id===action.itemId);
+        if(!selected) return 'Menu item not found';
+        if(!Array.isArray(action.courses)||action.courses.length<1||action.courses.length>12) return 'Invalid package courses';
+        selected.kind='package';selected.price=Math.max(0,Math.min(100000,Number(action.price)||0));
+        selected.courses=action.courses.slice(0,12).map((course,index)=>({id:String(course.id||'course-'+index).slice(0,80),name:String(course.name||'').slice(0,80),required:course.required!==false,options:Array.isArray(course.options)?course.options.slice(0,50).map((option,j)=>({id:String(option.id||'option-'+j).slice(0,80),name:String(option.name||'').slice(0,120),supplement:Math.max(0,Math.min(10000,Number(option.supplement)||0)),available:option.available!==false})).filter(option=>option.name):[] })).filter(course=>course.name);
+        if(!selected.courses.length||selected.courses.some(course=>course.required&&!course.options.length)) return 'Required courses need options';
+        break;
+      }
       case 'menu.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
@@ -197,13 +336,143 @@ export class RestaurantRoom {
         selected.available = selected.available === false;
         break;
       }
+      case 'menu.instant.toggle': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
+        if (!selected) return 'Menu item not found';
+        selected.instantPayment = selected.instantPayment !== true;
+        break;
+      }
+      case 'settings.update': {
+        const patch = action.patch;
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return 'Invalid settings';
+        this.state.settings = this.state.settings || { instantPaymentAll:false };
+        if ('instantPaymentAll' in patch) this.state.settings.instantPaymentAll = patch.instantPaymentAll === true;
+        break;
+      }
+      case 'recipes.update':
+        if (!Array.isArray(action.recipes)) return 'Invalid recipes';
+        this.state.recipes = action.recipes.slice(0,500).map(recipe => ({id:String(recipe.id||'').slice(0,80),menuItemId:String(recipe.menuItemId||'').slice(0,80),name:String(recipe.name||'').slice(0,120),servings:Math.max(1,Number(recipe.servings)||1),preparationTime:Math.max(0,Number(recipe.preparationTime)||0),instructions:String(recipe.instructions||'').slice(0,5000),allergenVerified:recipe.allergenVerified===true,updatedAt:Number(recipe.updatedAt)||now,ingredients:Array.isArray(recipe.ingredients)?recipe.ingredients.slice(0,100).map(line=>({inventoryId:String(line.inventoryId||'').slice(0,80),quantity:Math.max(0,Number(line.quantity)||0),unit:String(line.unit||'g').slice(0,20)})):[]}));
+        break;
+      case 'expense.create': {
+        const expense=action.expense;
+        if(!expense || !String(expense.concept||'').trim() || !Number.isFinite(Number(expense.amount)) || Number(expense.amount)<=0) return 'Invalid expense';
+        const method=['cash','card','transfer','other'].includes(expense.method)?expense.method:'other';
+        const receipt=['invoice','receipt','note','none'].includes(expense.receipt)?expense.receipt:'none';
+        this.state.expenses=this.state.expenses||[];
+        this.state.expenses.unshift({id:String(expense.id||crypto.randomUUID()).slice(0,80),concept:String(expense.concept).slice(0,160),amount:Math.round(Number(expense.amount)*100)/100,date:String(expense.date||new Date(now).toISOString().slice(0,10)).slice(0,10),category:String(expense.category||'Otros').slice(0,60),supplier:String(expense.supplier||'').slice(0,120),method,receipt,receiptLabel:String(expense.receiptLabel||'Sin justificante').slice(0,60),note:String(expense.note||'').slice(0,500),createdAt:now});
+        break;
+      }
       case 'inventory.update':
         if (!Array.isArray(action.inventory)) return 'Invalid inventory';
-        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60)}));
+        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20),avgWeeklyUse:Math.max(0,Number(item.avgWeeklyUse)||0),deliveryDays:Math.max(0,Math.min(90,Number(item.deliveryDays??7))),alertDays:Math.max(0,Math.min(60,Number(item.alertDays??2))),supplier:String(item.supplier||'').slice(0,120),minStock:Number(item.minStock)||0}));
         break;
       default: return 'Unsupported action';
     }
     this.state.updatedAt = now;
+    return null;
+  }
+
+  // --- Remisión a la AEAT -------------------------------------------------
+  aeatConfigProblem() {
+    if (!this.env?.AEAT_CERT?.fetch) return 'Certificado de la AEAT no configurado (binding AEAT_CERT)';
+    if (!/^[0-9A-Z][0-9]{7}[0-9A-Z]$/.test(String(this.env.KOUZINA_PRODUCER_NIF || ''))) return 'Falta el NIF del productor (KOUZINA_PRODUCER_NIF)';
+    if (!this.env.KOUZINA_PRODUCER_NAME) return 'Falta la razón social del productor (KOUZINA_PRODUCER_NAME)';
+    return '';
+  }
+  async scheduleSubmission() {
+    const flow = this.state.vfFlow;
+    if (!this.state.vfQueue?.length || flow.paused) return;
+    // Control de flujo de la AEAT: enviar al cumplirse el tiempo de espera o al
+    // acumular 1000 registros, lo que ocurra antes.
+    const at = this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0));
+    const current = await this.ctx.storage.getAlarm();
+    if (current == null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+  async alarm() {
+    await this.ready;
+    await this.submitPending();
+  }
+  async submitPending() {
+    if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused) return { ok:true, sent:0 };
+    const problem = this.aeatConfigProblem();
+    if (problem) { this.state.vfFlow.lastError = problem; await this.ctx.storage.put('state', this.state); this.broadcast(); return { ok:false, error:problem }; }
+    this.submitting = true;
+    const batchIds = this.state.vfQueue.slice(0, MAX_RECORDS_PER_SUBMISSION);
+    const stored = await this.ctx.storage.get(batchIds.map(id => `inv:${id}`));
+    const batch = batchIds.map(id => stored.get(`inv:${id}`)).filter(Boolean);
+    const fiscal = this.state.fiscal;
+    const endpoint = AEAT_ENDPOINTS[(fiscal.entorno === 'produccion' ? 'produccion' : 'pruebas') + (this.env.AEAT_CERT_TYPE === 'sello' ? 'Sello' : '')];
+    let outcome;
+    try {
+      const body = buildSubmission(batch, { obligado:fiscal, producer:{ nif:this.env.KOUZINA_PRODUCER_NIF, name:this.env.KOUZINA_PRODUCER_NAME }, installationId:this.env.KOUZINA_INSTALLATION_ID || this.ctx.id?.toString?.().slice(0, 20) || 'KH-1' });
+      const response = await this.env.AEAT_CERT.fetch(endpoint, { method:'POST', headers:{ 'content-type':'text/xml; charset=utf-8', soapaction:'""' }, body, signal:AbortSignal.timeout(60000) });
+      const text = await response.text();
+      outcome = parseResponse(text);
+      if (!outcome.fault && !response.ok) outcome = { fault:true, retry:response.status >= 500 || response.status === 429, code:`HTTP ${response.status}`, message:text.slice(0, 300) };
+    } catch (error) {
+      outcome = { fault:true, retry:true, code:'RED', message:error?.message || 'Sin conexión con la AEAT' };
+    } finally {
+      this.submitting = false;
+    }
+    // Releer tras la espera: otra petición pudo sustituir this.state entretanto.
+    const now = Date.now(), flow = this.state.vfFlow;
+    flow.lastSentAt = now;
+    const updated = {};
+    if (outcome.fault) {
+      flow.lastError = `${outcome.code}: ${outcome.message}`.slice(0, 400);
+      if (outcome.retry) {
+        flow.attempts = (flow.attempts || 0) + 1;
+        flow.nextAt = now + Math.min(15 * 60, INITIAL_WAIT_SECONDS * 2 ** Math.min(flow.attempts - 1, 4)) * 1000;
+      } else {
+        // Mensaje rechazado por esquema o cabecera: no reenviar igual en bucle.
+        flow.paused = true;
+        flow.nextAt = now + INITIAL_WAIT_SECONDS * 1000;
+      }
+    } else {
+      flow.attempts = 0;
+      flow.lastError = outcome.estadoEnvio === 'Correcto' ? '' : `Envío ${outcome.estadoEnvio || 'sin estado'}`;
+      flow.waitSeconds = outcome.waitSeconds;
+      flow.nextAt = now + outcome.waitSeconds * 1000;
+      flow.lastCsv = outcome.csv;
+      for (const invoice of batch) {
+        const line = outcome.lines.find(l => l.numSerie === invoice.numSerie);
+        if (!line) continue; // sin respuesta para este registro: sigue en cola
+        invoice.verifactu = { ...invoice.verifactu, estado:lineStatus(line), codigoError:line.codigo || line.duplicado?.codigo || '', descripcionError:line.descripcion || line.duplicado?.descripcion || '', csv:outcome.csv, enviadoAt:now, intentos:(invoice.verifactu.intentos || 0) + 1 };
+        updated[`inv:${invoice.numSerie}`] = invoice;
+      }
+      const done = new Set(Object.values(updated).map(inv => inv.numSerie));
+      this.state.vfQueue = this.state.vfQueue.filter(id => !done.has(id));
+      this.state.invoices = (this.state.invoices || []).map(inv => updated[`inv:${inv.numSerie}`] || inv);
+    }
+    await this.ctx.storage.put({ state:this.state, ...updated });
+    this.broadcast();
+    await this.scheduleSubmission();
+    return { ok:!outcome.fault, sent:batch.length, accepted:Object.values(updated).filter(i => i.verifactu.estado !== 'rechazado').length, error:outcome.fault ? flow.lastError : '' };
+  }
+
+  // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
+  // Devuelve un mensaje de error si la facturación está activa pero no se puede
+  // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
+  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now }) {
+    const fiscal = this.state.fiscal;
+    if (!fiscal?.enabled) return null;
+    if (!(Number(total) > 0)) return null;
+    const problems = fiscalProblems(fiscal);
+    if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
+    const menuItems = this.state.menu.flatMap(cat => cat.items || []);
+    const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
+    const lines = buildInvoiceLines(orders, Number(total), vatRateFor);
+    const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
+    const counterKey = `${fiscal.series}${year}`;
+    const counters = this.state.invoiceCounters || (this.state.invoiceCounters = {});
+    const number = (Number(counters[counterKey]) || 0) + 1;
+    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast });
+    counters[counterKey] = number;
+    this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
+    this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
+    (this.newInvoices || (this.newInvoices = [])).push(invoice);
+    (this.state.vfQueue || (this.state.vfQueue = [])).push(invoice.numSerie);
     return null;
   }
 

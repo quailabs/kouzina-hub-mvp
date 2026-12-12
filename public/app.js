@@ -23,7 +23,7 @@
       { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
     ]},
     { id:'comidas', name:'Comidas', icon:'🍽️', items:[
-      { id:'menu-dia', name:'Menú del día', description:'Primer plato, segundo y bebida.', price:11.50, modifiers:[{id:'sinhielo',name:'Bebida sin hielo',price:0},{id:'conhielo',name:'Bebida con hielo',price:0}] },
+      { id:'menu-dia', name:'Menú del día', description:'Elige un primero, un segundo y un postre. Bebida incluida.', price:13.50, kind:'package', courses:[{id:'primero',name:'Primer plato',required:true,options:[{id:'sopa',name:'Sopa del día',supplement:0,available:true},{id:'ensalada',name:'Ensalada mixta',supplement:0,available:true},{id:'torreznos',name:'Torreznos',supplement:1.5,available:true}]},{id:'segundo',name:'Segundo plato',required:true,options:[{id:'cocido',name:'Cocido completo',supplement:0,available:true},{id:'pollo',name:'Pollo asado',supplement:0,available:true},{id:'merluza',name:'Merluza a la plancha',supplement:1.5,available:true}]},{id:'postre',name:'Postre',required:true,options:[{id:'fruta',name:'Fruta de temporada',supplement:0,available:true},{id:'flan',name:'Flan casero',supplement:0,available:true},{id:'tarta',name:'Tarta de la casa',supplement:1,available:true}]}] },
       { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
     ]},
     { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
@@ -56,16 +56,30 @@
   let activeCategory = state.menu[0]?.id || 'desayunos';
   let cart = [];
   let selectedMods = {};
+  let packageSelections = {};
+  let editingPackageId = null;
   let activeTable = tableParam || null;
   let socket = null;
   let kitchenFilter = 'all';
   let menuExpanded = false;
   let modalTable = null;
+  let staffTableMode = false;
   let syncBusy = false;
   let offline = !navigator.onLine;
 
   function defaultState() {
-    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), updatedAt: Date.now() };
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{ instantPaymentAll:true }, updatedAt: Date.now() };
+  }
+
+  // Instant payment: shared with src/worker.js's apply() so the offline mirror below never
+  // disagrees with the server about which orders skip the kitchen and go straight to "Listos para cobrar".
+  function isInstantMenuItem(itemId) {
+    if (state.settings?.instantPaymentAll === true) return true;
+    const item = findMenuItem(itemId);
+    return Boolean(item && item.instantPayment === true);
+  }
+  function allItemsInstant(items) {
+    return Array.isArray(items) && items.length > 0 && items.every(line => isInstantMenuItem(line.itemId));
   }
 
   function loadLocalState() {
@@ -116,7 +130,10 @@
 
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
-    { id: 'inventory', label: 'Inventario + IA' }
+    { id: 'inventory', label: 'Inventario + IA' },
+    { id: 'management', label: 'Informes' },
+    { id: 'hardware', label: 'Hardware e impresoras' },
+    { id: 'fiscal', label: 'Facturación' }
   ];
 
   const tabs = edition === 'owner'
@@ -155,7 +172,11 @@
     else if (view === 'menu') renderMenuAdmin();
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
+    else if (view === 'management' && edition === 'owner') renderManagement();
+    else if (view === 'hardware' && edition === 'owner') renderHardware();
+    else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
+    if (!customerMode) setTimeout(autoPrintKitchen, 0);
   }
 
   function renderSalon() {
@@ -200,26 +221,92 @@
     if (!category) { $('#main').innerHTML = '<div class="empty-state">Todavía no hay productos en la carta.</div>'; return; }
     const visibleItems = category.items || [];
     $('#main').innerHTML = `
-      <section class="customer-header"><div><div class="page-kicker">Carta digital · ${esc(shop)}</div><h1 class="page-title">¿Qué te apetece?</h1><p class="page-subtitle">Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.</p></div><div class="customer-table-label">${esc(title)}</div></section>
+      <section class="customer-header"><div><div class="page-kicker">${staffTableMode ? 'Nuevo pedido · Equipo' : 'Carta digital · '+esc(shop)}</div><h1 class="page-title">${staffTableMode ? 'Mesa '+esc(activeTable) : '¿Qué te apetece?'}</h1><p class="page-subtitle">${staffTableMode ? 'Selecciona los productos y confirma para enviarlos directamente a cocina.' : 'Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.'}</p></div><div class="customer-table-label">${esc(title)}</div></section>
       <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${categories.length} categorías</span></div>
       <div class="category-grid">${categories.map(cat => `<button type="button" class="category-tile ${cat.id === category.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.filter(item => item.available !== false).length} opciones</span></span></button>`).join('')}</div>
       <section><div class="menu-section-head"><h2>${esc(category.name)}</h2><span class="mod-label">${visibleItems.length} productos</span></div>
         <div class="menu-grid">${visibleItems.map(item => renderMenuItem(item, true)).join('') || '<div class="empty-state">No hay productos en esta categoría.</div>'}</div>
       </section>
-      <div class="inline-note">🔔 <span>¿Necesitas ayuda? Usa <strong>Llamar al equipo</strong>. Tu pedido no se enviará hasta que pulses confirmar.</span><button class="btn btn-small" data-action="call-waiter">Llamar al equipo</button></div>
-      ${cart.length ? `<div class="cart-dock"><div class="cart-dock-inner"><div class="cart-summary"><strong>${cart.reduce((sum,item)=>sum+item.qty,0)} artículos · ${money(cartTotal())}</strong><span>Revisa tu pedido antes de enviarlo</span></div><button class="btn btn-primary cart-open" data-action="open-cart">Ver pedido <span>→</span></button></div></div>` : ''}
+      ${staffTableMode ? '<div class="inline-note">El QR de captura sigue disponible para los clientes.</div>' : '<div class="inline-note">🔔 <span>¿Necesitas ayuda? Usa <strong>Llamar al equipo</strong>. Tu pedido no se enviará hasta que pulses confirmar.</span><button class="btn btn-small" data-action="call-waiter">Llamar al equipo</button></div>'}
+      ${cart.length ? `<div class="cart-dock"><div class="cart-dock-inner"><div class="cart-summary"><strong>${cart.reduce((sum,item)=>sum+item.qty,0)} artículos · ${money(cartTotal())}</strong><span>Revisa tu pedido antes de enviarlo</span></div><button class="btn btn-primary cart-open" data-action="${staffTableMode ? 'confirm-order' : 'open-cart'}">${staffTableMode ? 'Confirmar y enviar a cocina' : 'Ver pedido →'}</button></div></div>` : ''}
     `;
+  }
+
+  function recipeCost(recipe, inventory=state.inventory) {
+    return (recipe.ingredients||[]).reduce((sum,line)=>{
+      const item=inventory.find(i=>i.id===line.inventoryId);
+      if(!item) return sum;
+      const baseUnit=String(item.costUnit||item.unit||'g').toLowerCase();
+      const recipeUnit=String(line.unit||baseUnit).toLowerCase();
+      let factor=1;
+      if(['kg','kilogramo','kilogramos'].includes(baseUnit)&&['g','gramo','gramos'].includes(recipeUnit)) factor=0.001;
+      else if(['l','lt','litro','litros'].includes(baseUnit)&&['ml','mililitro','mililitros'].includes(recipeUnit)) factor=0.001;
+      else if(baseUnit!==recipeUnit) return sum;
+      const unitCost=Number(item.unitCost??item.costPerUnit??0);
+      const qty=Number(line.quantity||0);
+      return sum+qty*factor*unitCost;
+    },0);
+  }
+  function recipeAllergens(recipe) {
+    return [...new Set((recipe.ingredients||[]).flatMap(line=>{
+      const item=state.inventory.find(i=>i.id===line.inventoryId);
+      return item?.allergens?.map(a=>a.label||a.id)||[];
+    }))];
+  }
+  function openRecipeEditor(menuItemId) {
+    const menuItem=findMenuItem(menuItemId); if(!menuItem) return;
+    const recipe=state.recipes?.find(r=>r.menuItemId===menuItemId)||{id:`recipe-${menuItemId}`,menuItemId,name:menuItem.name,servings:1,preparationTime:0,instructions:'',ingredients:[],allergenVerified:false};
+    const rows=()=>recipe.ingredients.map((line,index)=>`<div class="form-row recipe-line"><select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}" ${line.inventoryId===i.id?'selected':''}>${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" value="${Number(line.quantity)||''}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g" ${line.unit==='g'?'selected':''}>g</option><option value="ml" ${line.unit==='ml'?'selected':''}>ml</option><option value="unidad" ${line.unit==='unidad'?'selected':''}>unidad</option><option value="kg" ${line.unit==='kg'?'selected':''}>kg</option><option value="l" ${line.unit==='l'?'selected':''}>L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button></div>`).join('');
+    showModal(`<div class="modal-head"><div><h2>Receta · ${esc(menuItem.name)}</h2><p>Define ingredientes y gramaje para una receta estándar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label>Raciones por receta</label><input id="recipeServings" type="number" min="1" value="${recipe.servings||1}"></div><div class="form-field"><label>Preparación (min)</label><input id="recipePrep" type="number" min="0" value="${recipe.preparationTime||0}"></div></div><div class="form-field"><label>Ingredientes y gramajes</label><div id="recipeLines">${rows()||'<div class="inline-note">Añade ingredientes desde el inventario.</div>'}</div><button class="btn btn-small" type="button" data-action="recipe-add-line">＋ Añadir ingrediente</button></div><div class="form-field"><label>Elaboración</label><textarea id="recipeInstructions" rows="3" placeholder="Pasos de preparación…">${esc(recipe.instructions||'')}</textarea></div><div class="inline-note" id="recipeAllergenPreview">Alérgenos vinculados: ${recipeAllergens(recipe).join(', ')||'pendiente de ingredientes'}</div><label class="check-row"><input id="recipeVerified" type="checkbox" ${recipe.allergenVerified?'checked':''}> He verificado receta, sustituciones y posible contaminación cruzada.</label><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="recipe-save" data-menu-id="${esc(menuItemId)}" data-recipe-id="${esc(recipe.id)}">Guardar receta</button></div></div>`);
+  }
+  function readRecipeLines() {
+    return [...document.querySelectorAll('[data-recipe-ingredient]')].map(select=>{
+      const index=Number(select.dataset.recipeIngredient);
+      return {inventoryId:select.value,quantity:Number(document.querySelector(`[data-recipe-quantity="${index}"]`)?.value||0),unit:document.querySelector(`[data-recipe-unit="${index}"]`)?.value||'g'};
+    }).filter(line=>line.inventoryId&&line.quantity>0);
+  }
+  function recipeActions(button) {
+    if(button.dataset.action==='recipe-add-line'){
+      const wrap=$('#recipeLines'); const index=wrap.querySelectorAll('.recipe-line').length;
+      const div=document.createElement('div'); div.className='form-row recipe-line';
+      div.innerHTML=`<select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g">g</option><option value="ml">ml</option><option value="unidad">unidad</option><option value="kg">kg</option><option value="l">L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button>`;
+      wrap.append(div); return true;
+    }
+    if(button.dataset.action==='recipe-remove-line'){button.closest('.recipe-line')?.remove();return true;}
+    if(button.dataset.action==='recipe-save'){
+      const menuItemId=button.dataset.menuId; const menuItem=findMenuItem(menuItemId);if(!menuItem)return true;
+      const lines=readRecipeLines();if(!lines.length){toast('Añade al menos un ingrediente y su cantidad.',true);return true;}
+      const recipe={id:button.dataset.recipeId,menuItemId,name:menuItem.name,servings:Math.max(1,Number($('#recipeServings').value||1)),preparationTime:Math.max(0,Number($('#recipePrep').value||0)),instructions:$('#recipeInstructions').value.trim(),ingredients:lines,allergenVerified:$('#recipeVerified').checked===true,updatedAt:Date.now()};
+      const recipes=[...(state.recipes||[]).filter(r=>r.menuItemId!==menuItemId),recipe];
+      commit({type:'recipes.update',recipes}).then(()=>{closeModal();toast('Receta guardada');});
+      return true;
+    }
+    return false;
+  }
+
+  function menuAllergenInfo(menuItemId) {
+    const recipe=(state.recipes||[]).find(r=>r.menuItemId===menuItemId);
+    if(!recipe) return {status:'missing',labels:[]};
+    const linked=(recipe.ingredients||[]).map(line=>state.inventory.find(i=>i.id===line.inventoryId)).filter(Boolean);
+    if(!linked.length||!recipe.allergenVerified||linked.some(i=>i.allergenVerified!==true)) return {status:'pending',labels:[]};
+    const labels=[...new Set(linked.flatMap(i=>allergenLabels(i.allergens||[])))];
+    return {status:'verified',labels};
+  }
+
+  function renderAllergenBadges(info) {
+    if(info.status!=='verified') return '<span class="allergen-status is-pending">Alérgenos por verificar</span>';
+    if(!info.labels.length) return '<span class="allergen-status is-clear">Sin alérgenos declarados</span>';
+    return '<div class="allergen-badges" aria-label="Alérgenos del plato">'+info.labels.map(label=>'<span class="allergen-badge">'+esc(label)+'</span>').join('')+'</div>';
   }
 
   function renderMenuItem(item, customer = false) {
     const unavailable = item.available === false;
     const selected = selectedMods[item.id] || [];
+    const allergenInfo=menuAllergenInfo(item.id);
+    const allergenMarkup='<div class="menu-allergen-block"><span class="mod-label">ALÉRGENOS</span>'+renderAllergenBadges(allergenInfo)+'</div>';
     const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
-    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}">
-      <div class="menu-item-top"><div><h3>${esc(item.name)}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>
-      ${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>` : ''}
-      <div class="menu-item-foot"><span class="mod-label">${unavailable ? 'No disponible hoy' : customer ? 'Preparado al momento' : 'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>` : ''}</div>
-    </article>`;
+    const courses=(item.kind==='package'?item.courses||[]:[]).map(course=>{const chosen=packageSelections[item.id]?.[course.id]||'';return `<div class="form-field"><label>${esc(course.name)} ${course.required===false?'(opcional)':''}</label><select data-package-course="${esc(course.id)}" data-package-item="${esc(item.id)}"><option value="">${course.required===false?'Sin seleccionar':'Selecciona una opción'}</option>${(course.options||[]).filter(o=>o.available!==false).map(o=>`<option value="${esc(o.id)}" ${chosen===o.id?'selected':''}>${esc(o.name)}${Number(o.supplement)>0?` (+${money(o.supplement)})`:''}</option>`).join('')}</select></div>`;}).join('');
+    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}"><div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
   }
 
   function renderMenuAdmin() {
@@ -228,7 +315,8 @@
       <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div>`).join('')}
+        ${state.settings?.instantPaymentAll ? '<div class="inline-note">⚡ <span><strong>Pago inmediato activado para toda la carta</strong> (desde Control básico). Los interruptores de abajo no hacen falta mientras esté activo.</span></div>' : ''}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -238,10 +326,423 @@
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Edición Owner</div><h1 class="page-title">Control sencillo del negocio</h1><p class="page-subtitle">Carta digital, inventario, caducidades y control de botellas, sin comandero ni cobro integrado.</p></div><div class="head-actions"><button class="btn btn-primary" data-view="inventory">Abrir inventario e Insights IA</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
-      <div class="owner-layout"><section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span></div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
+      <div class="owner-layout">
+      <section class="panel"><h2>⚡ Pago inmediato</h2><p class="panel-intro">Cuando un pedido es de pago inmediato, salta directo a "Listos para cobrar" sin pasar por cocina: pensado para barra, bebidas o un turno sin servicio de cocina.</p>
+        <div class="summary-card"><div><span>Ajuste general</span><strong>${state.settings?.instantPaymentAll ? 'Activado para TODA la carta' : 'Desactivado'}</strong></div><div class="summary-icon">⚡</div></div>
+        <div class="modal-actions"><button class="btn ${state.settings?.instantPaymentAll ? 'btn-primary' : ''}" data-settings-toggle="instantPaymentAll">${state.settings?.instantPaymentAll ? 'Desactivar para toda la carta' : 'Activar para toda la carta'}</button></div>
+        <p class="panel-intro" style="margin-top:9px">También puedes marcarlo producto a producto (p. ej. solo bebidas o café) desde la pestaña <strong>Carta</strong>, sin tocar este ajuste general.</p>
+      </section>
+      <section class="panel"><h2>Disponibilidad de carta</h2><p class="panel-intro">La disponibilidad se refleja en la carta QR.</p>${state.menu.map(cat => `<div class="area-head" style="margin-top:13px"><div class="area-title">${esc(cat.name)}</div><span class="mod-label">${cat.items.length} productos</span></div>${cat.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)}</strong><span>${money(item.price)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Agotado' : 'Disponible'}</button></div>`).join('')}`).join('')}</section>
       <section class="panel"><h2>Inventario inteligente</h2><p class="panel-intro">Escanea facturas, etiquetas o productos; confirma siempre los datos detectados antes de guardarlos.</p><div class="summary-card"><div><span>Artículos registrados</span><strong>${state.inventory.length}</strong></div></div><div class="modal-actions"><button class="btn btn-primary" data-view="inventory">Gestionar inventario</button></div><div class="inline-note">La IA recomienda y estima; nunca modifica cantidades ni decide compras por su cuenta.</div></section></div>`;
   }
 
+  const HARDWARE_KEY = `kouzina:${shop}:hardware`;
+  const HARDWARE_STATIONS = [
+    { id:'bar', name:'Barra', purpose:'Bebidas y productos de barra' },
+    { id:'kitchen', name:'Cocina', purpose:'Comandas de comida y modificaciones' },
+    { id:'cash', name:'Caja', purpose:'Tickets y comprobantes' }
+  ];
+  function getHardwareConfig() {
+    const defaults = HARDWARE_STATIONS.map(station => ({...station, enabled:false, brand:'', model:'', connection:'network', address:'', port:'9100', protocol:'escpos', codepage:'cp858', width:32, baud:9600, drawer:false}));
+    try { const saved=JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
+    catch (_) { return defaults; }
+  }
+  function saveHardwareConfig() {
+    const config=HARDWARE_STATIONS.map(station=>{const p=`hw-${station.id}-`;return {...station,
+      enabled:document.getElementById(p+'enabled')?.checked||false,
+      brand:document.getElementById(p+'brand')?.value.trim()||'',
+      model:document.getElementById(p+'model')?.value.trim()||'',
+      connection:document.getElementById(p+'connection')?.value||'network',
+      address:document.getElementById(p+'address')?.value.trim()||'',
+      port:document.getElementById(p+'port')?.value.trim()||'9100',
+      protocol:document.getElementById(p+'protocol')?.value||'escpos',
+      codepage:document.getElementById(p+'codepage')?.value||'cp858',
+      width:Number(document.getElementById(p+'width')?.value||32),
+      baud:Number(document.getElementById(p+'baud')?.value||9600),
+      drawer:document.getElementById(p+'drawer')?.checked||false};});
+    localStorage.setItem(HARDWARE_KEY,JSON.stringify(config));
+    const previous=getDevicePrintSettings(), autoPrintKitchen=document.getElementById('dev-autoprint')?.checked||false;
+    saveDevicePrintSettings({
+      autoPrintKitchen,
+      // Al activarla no se imprime el histórico: solo pedidos a partir de ahora.
+      autoPrintSince: autoPrintKitchen && !previous.autoPrintKitchen ? Date.now() : previous.autoPrintSince,
+      bridgeUrl:document.getElementById('dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101',
+      bridgeToken:document.getElementById('dev-bridge-token')?.value.trim()||''
+    });
+    toast('Configuración guardada en este terminal'); renderHardware();
+  }
+  function renderHardware() {
+    const config=getHardwareConfig(), device=getDevicePrintSettings(), hwCash=config.find(item=>item.id==='cash');
+    $('#main').innerHTML=`
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
+      <div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>
+      <div class="management-grid hardware-grid">${config.map(item=>{
+        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network'].includes(item.connection);
+        return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
+          <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
+          <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-address">IP / identificador local</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
+          <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-width">Ancho de papel</label><select id="hw-${item.id}-width"><option value="32" ${Number(item.width)===32?'selected':''}>58 mm (32 caracteres)</option><option value="42" ${Number(item.width)===42?'selected':''}>80 mm (42 caracteres)</option><option value="48" ${Number(item.width)===48?'selected':''}>80 mm (48 caracteres)</option></select></div>
+          ${['usb','serial'].includes(item.connection)?`<div class="form-field"><label for="hw-${item.id}-baud">Velocidad (baudios)</label><select id="hw-${item.id}-baud">${[9600,19200,38400,115200].map(b=>`<option value="${b}" ${Number(item.baud)===b?'selected':''}>${b}</option>`).join('')}</select></div>`:''}
+          ${item.id==='cash'?`<label class="mod-label" style="margin-top:8px"><input id="hw-cash-drawer" type="checkbox" ${item.drawer?'checked':''}> Cajón portamonedas conectado a esta impresora (puerto DK)</label>`:''}
+          <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
+          ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
+        </section>`;}).join('')}</div>
+      <section class="panel"><div class="management-head"><div><h2>Cajón portamonedas</h2><p class="panel-intro">Se conecta al puerto DK (RJ11/RJ12) de la impresora de Caja. Kouzina lo abre automáticamente solo al confirmar un cobro en efectivo; no hay botón de apertura libre fuera de esta pantalla de pruebas.</p></div><span class="dev-pill">${hwCash?.drawer?'Conectado a Caja':'Sin configurar'}</span></div><p class="management-footnote">Marca "Cajón portamonedas conectado" en la estación Caja y guarda. La Caja debe ser una impresora ESC/POS (USB, serie o red).</p></section>
+      <section class="panel"><div class="management-head"><div><h2>Este dispositivo</h2><p class="panel-intro">Ajustes que solo afectan a este navegador.</p></div></div>
+        <label class="mod-label"><input id="dev-autoprint" type="checkbox" ${device.autoPrintKitchen?'checked':''}> Imprimir automáticamente las comandas de cocina desde este dispositivo</label>
+        <p class="management-footnote">Actívalo en un solo dispositivo del local (el que está junto a la impresora de cocina o tiene el Print Bridge). Se imprimen los pedidos QR al entrar y los del equipo al pulsar "Enviar a cocina". Los de pago inmediato no se imprimen. Debe quedarse esta pantalla abierta.</p>
+      </section>
+      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Se instala una vez en un ordenador del local con Node.js: <code>node bridge/kouzina-print-bridge.mjs</code>. Al arrancar muestra un código de vinculación.</p></div><span class="dev-pill">Red</span></div>
+        <div class="form-field"><label for="dev-bridge-url">Dirección del Print Bridge</label><input id="dev-bridge-url" value="${esc(device.bridgeUrl)}" placeholder="http://127.0.0.1:9101"></div>
+        <div class="form-field"><label for="dev-bridge-token">Código de vinculación</label><input id="dev-bridge-token" value="${esc(device.bridgeToken)}" placeholder="Lo muestra el Print Bridge al arrancar" autocomplete="off"></div>
+        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión con el Print Bridge</button></div>
+        <div class="inline-note">Usa Chrome o Edge. Safari no permite que una web hable con servicios locales.</div>
+      </section>`;
+  }
+
+  // --- Impresión ESC/POS: cable (Web Serial) y red (Kouzina Print Bridge) ---
+  // Muchas impresoras de tique "por cable" (Premier/Rongta/Epson-compatibles)
+  // se presentan como puerto serie, así que Web Serial basta para imprimir sin
+  // instalar nada. Las impresoras de red (Ethernet/Wi-Fi, puerto 9100) reciben
+  // el trabajo a través de Kouzina Print Bridge, un pequeño servicio local
+  // (carpeta bridge/ del repositorio) porque el navegador no puede abrir
+  // sockets TCP directos.
+  const SERIAL_PORT_KEY = stationId => `kouzina:${shop}:serialport:${stationId}`;
+  const DEVICE_PRINT_KEY = `kouzina:${shop}:device-print`;
+  const PRINTED_KEY = `kouzina:${shop}:printed-orders`;
+  const ESC = 0x1b, GS = 0x1d;
+
+  function getDevicePrintSettings() {
+    const defaults = { autoPrintKitchen:false, autoPrintSince:0, bridgeUrl:'http://127.0.0.1:9101', bridgeToken:'' };
+    try { return { ...defaults, ...(JSON.parse(localStorage.getItem(DEVICE_PRINT_KEY) || 'null') || {}) }; }
+    catch (_) { return defaults; }
+  }
+  function saveDevicePrintSettings(patch) {
+    const next = { ...getDevicePrintSettings(), ...patch };
+    localStorage.setItem(DEVICE_PRINT_KEY, JSON.stringify(next));
+    return next;
+  }
+
+  // Tablas de caracteres: CP858 (Epson y la mayoría de clones: ESC t 19, igual
+  // que CP850 pero con € en 0xD5) y WPC1252 (ESC t 16, € en 0x80). "ascii"
+  // queda como último recurso para impresoras sin página de códigos fiable.
+  const CODEPAGES = {
+    cp858: { select:19, map:{ 'Ç':0x80,'ü':0x81,'é':0x82,'â':0x83,'ä':0x84,'à':0x85,'ç':0x87,'ê':0x88,'ë':0x89,'è':0x8a,'ï':0x8b,'î':0x8c,'Ä':0x8e,'É':0x90,'ô':0x93,'ö':0x94,'ò':0x95,'û':0x96,'ù':0x97,'Ö':0x99,'Ü':0x9a,'×':0x9e,'á':0xa0,'í':0xa1,'ó':0xa2,'ú':0xa3,'ñ':0xa4,'Ñ':0xa5,'ª':0xa6,'º':0xa7,'¿':0xa8,'¡':0xad,'Á':0xb5,'Â':0xb6,'À':0xb7,'€':0xd5,'Í':0xd6,'Ó':0xe0,'Ú':0xe9,'°':0xf8,'·':0xfa } },
+    wpc1252: { select:16, map:{ '€':0x80 } }
+  };
+  function foldAscii(text) {
+    return String(text || '')
+      .normalize('NFD').replace(/[̀-ͯ]/g, '')
+      .replace(/€/g, 'EUR').replace(/[·•]/g, '-').replace(/[×]/g, 'x')
+      .replace(/[^\x00-\x7E]/g, '?');
+  }
+  function encodeText(text, codepage) {
+    const clean = String(text || '').replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/•/g, '·');
+    const table = CODEPAGES[codepage];
+    if (!table) return [...new TextEncoder().encode(foldAscii(clean))];
+    const out = [];
+    for (const ch of clean.normalize('NFC')) {
+      const code = ch.codePointAt(0);
+      if (code < 0x80) out.push(code);
+      else if (table.map[ch] != null) out.push(table.map[ch]);
+      else if (codepage === 'wpc1252' && code <= 0xff) out.push(code);
+      else out.push(...new TextEncoder().encode(foldAscii(ch)));
+    }
+    return out;
+  }
+  function selectCodepage(codepage) {
+    const table = CODEPAGES[codepage];
+    return table ? [ESC, 0x74, table.select] : [];
+  }
+  // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
+  // con la página de códigos y el ancho de la estación de destino.
+  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr }, options = {}) {
+    const codepage = options.codepage || 'cp858';
+    const width = Number(options.width) || 32;
+    const line = text => [...encodeText(text, codepage), 0x0a];
+    const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
+    bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
+    bytes.push(...line(header));
+    bytes.push(ESC, 0x45, 0x00);
+    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
+    bytes.push(ESC, 0x61, 0x00);
+    for (const pre of preLines || []) bytes.push(...line(pre));
+    bytes.push(...line('-'.repeat(width)));
+    for (const item of lines || []) bytes.push(...line(item));
+    bytes.push(...line('-'.repeat(width)));
+    if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
+    if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
+    if (footer) for (const foot of [].concat(footer)) bytes.push(...line(foot));
+    bytes.push(0x0a, 0x0a, 0x0a);
+    bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
+    return new Uint8Array(bytes);
+  }
+  // Código QR nativo ESC/POS (GS ( k, modelo 2), soportado por Epson TM y la
+  // mayoría de clones. Tamaño de módulo 5 ≈ 30-40 mm, dentro del rango que
+  // exige la AEAT para el QR de VERI*FACTU.
+  function qrBytes(text, moduleSize = 5) {
+    const data = [...new TextEncoder().encode(String(text))];
+    const len = data.length + 3;
+    return [
+      GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
+      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize,
+      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31, // corrección de errores M
+      GS, 0x28, 0x6b, len & 0xff, (len >> 8) & 0xff, 0x31, 0x50, 0x30, ...data,
+      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30
+    ];
+  }
+  // ESC p 0 25 250: pulso de ~50 ms en el pin 2 del conector DK (RJ11/RJ12)
+  // de la impresora, que es como se abre casi cualquier cajón portamonedas.
+  function drawerKickBytes() { return new Uint8Array([ESC, 0x40, ESC, 0x70, 0x00, 0x19, 0xfa]); }
+
+  function kitchenTicketBytes(order) {
+    return {
+      header: order.tableId || 'Para recoger',
+      subheader: `Comanda ${order.id.slice(-6).toUpperCase()} · ${new Date(order.createdAt || Date.now()).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`,
+      lines: (order.items || []).map(item => `${item.qty} x ${item.name}${item.modifiers?.length ? '  (' + item.modifiers.join(', ') + ')' : ''}`),
+      total: null,
+      footer: order.pickupCode ? `Recogida · código ${order.pickupCode}` : ''
+    };
+  }
+  function accountReceiptBytes(tableId, orders, total) {
+    return {
+      header: state.fiscal?.tradeName || 'Kouzina Hub',
+      subheader: `Mesa ${tableId} · ${new Date().toLocaleString('es-ES')}`,
+      lines: orders.flatMap(order => (order.items || []).map(item => `${item.qty} x ${item.name}  ${money(item.lineTotal || 0)}`)),
+      total,
+      footer: ['Cuenta provisional · no válida como factura', 'Gracias por su visita']
+    };
+  }
+
+  async function getSerialPort(stationId) {
+    if (!('serial' in navigator)) return null;
+    try {
+      const remembered = JSON.parse(localStorage.getItem(SERIAL_PORT_KEY(stationId)) || 'null');
+      if (remembered) {
+        const known = await navigator.serial.getPorts();
+        const match = known.find(port => { const info = port.getInfo(); return info.usbVendorId === remembered.vendorId && info.usbProductId === remembered.productId; });
+        if (match) return match;
+      }
+    } catch (_) {}
+    const port = await navigator.serial.requestPort();
+    try { const info = port.getInfo(); localStorage.setItem(SERIAL_PORT_KEY(stationId), JSON.stringify({ vendorId:info.usbVendorId, productId:info.usbProductId })); } catch (_) {}
+    return port;
+  }
+  async function writeSerial(config, bytes, { interactive }) {
+    if (!('serial' in navigator)) throw new Error('este navegador no soporta impresión por cable (usa Chrome o Edge de escritorio en el ordenador conectado a la impresora)');
+    let port;
+    if (interactive) port = await getSerialPort(config.id);
+    else {
+      // Sin gesto del usuario no se puede pedir permiso: solo puertos ya autorizados.
+      const remembered = JSON.parse(localStorage.getItem(SERIAL_PORT_KEY(config.id)) || 'null');
+      const known = await navigator.serial.getPorts();
+      port = known.find(p => { const info = p.getInfo(); return remembered && info.usbVendorId === remembered.vendorId && info.usbProductId === remembered.productId; });
+      if (!port) throw new Error(`la impresora de ${config.name} aún no está autorizada en este navegador; pulsa "Probar impresión" una vez`);
+    }
+    if (!port.readable && !port.writable) await port.open({ baudRate:Number(config.baud) || 9600 });
+    const writer = port.writable.getWriter();
+    try { await writer.write(bytes); } finally { writer.releaseLock(); }
+  }
+  function bytesToBase64(bytes) {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(binary);
+  }
+  async function writeBridge(config, bytes) {
+    const device = getDevicePrintSettings();
+    if (!config.address) throw new Error(`falta la IP de la impresora de ${config.name}`);
+    if (!device.bridgeToken) throw new Error('falta el código de vinculación del Print Bridge (Hardware e impresoras)');
+    let response;
+    try {
+      response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}/print`, {
+        method:'POST',
+        headers:{ 'content-type':'application/json', 'x-kouzina-token':device.bridgeToken },
+        body:JSON.stringify({ host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
+      });
+    } catch (_) {
+      throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está arrancado?)');
+    }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+  }
+  // Una cola por estación: dos tiques seguidos nunca se mezclan en el puerto.
+  const stationQueues = new Map();
+  function sendToStation(stationId, payload, { interactive = true, silent = false } = {}) {
+    const previous = stationQueues.get(stationId) || Promise.resolve();
+    const job = previous.catch(() => {}).then(() => sendNow(stationId, payload, { interactive, silent }));
+    stationQueues.set(stationId, job);
+    return job;
+  }
+  async function sendNow(stationId, payload, { interactive, silent }) {
+    const config = getHardwareConfig().find(item => item.id === stationId);
+    const fail = message => { if (!silent || interactive) toast(`No se pudo imprimir: ${message}.`, true); return false; };
+    if (!config || !config.enabled) return fail(`activa y configura la estación "${stationId}" en Hardware e impresoras`);
+    if (config.protocol !== 'escpos') return fail('esta estación no usa ESC/POS; solo se admite impresión ESC/POS directa');
+    const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width });
+    try {
+      if (['usb','serial'].includes(config.connection)) await writeSerial(config, bytes, { interactive });
+      else if (config.connection === 'network') await writeBridge(config, bytes);
+      else return fail('Bluetooth todavía no está soportado; usa USB o red');
+      if (!silent) toast('Ticket enviado a la impresora.');
+      return true;
+    } catch (error) {
+      return fail(error?.message || 'no se pudo conectar con la impresora');
+    }
+  }
+  async function printEscPos(stationId, payload) { return sendToStation(stationId, payload, { interactive:true }); }
+
+  // Cajón: solo tras un cobro en efectivo confirmado por el servidor (o
+  // guardado offline), y solo si la estación de Caja lo tiene conectado.
+  function isCashMethod(method) { return /efectivo/i.test(String(method || '')); }
+  async function openCashDrawer({ reason = 'cobro' } = {}) {
+    const config = getHardwareConfig().find(item => item.id === 'cash');
+    if (!config?.enabled || !config.drawer) return false;
+    const ok = await sendToStation('cash', drawerKickBytes(), { interactive:true, silent:true });
+    if (!ok) toast(`No se pudo abrir el cajón (${reason}). Revisa la impresora de Caja.`, true);
+    return ok;
+  }
+
+  // Impresión automática de comandas: un único dispositivo del local (el que
+  // tiene la impresora de cocina o el Print Bridge) la activa. Se imprime al
+  // entrar un pedido QR en cocina o cuando el equipo lo envía a cocina; los
+  // pedidos de pago inmediato no pasan por cocina y no se imprimen.
+  function getPrintedOrders() { try { return new Set(JSON.parse(localStorage.getItem(PRINTED_KEY) || '[]')); } catch (_) { return new Set(); } }
+  function markPrinted(set) { localStorage.setItem(PRINTED_KEY, JSON.stringify([...set].slice(-400))); }
+  function orderNeedsKitchenTicket(order) {
+    if (!order || order.instant) return false;
+    return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
+  }
+  let autoPrintBusy = false;
+  async function autoPrintKitchen() {
+    const device = getDevicePrintSettings();
+    if (!device.autoPrintKitchen || autoPrintBusy) return;
+    const printed = getPrintedOrders();
+    const pending = (state.orders || []).filter(order => orderNeedsKitchenTicket(order) && !printed.has(order.id) && Number(order.createdAt || 0) >= Number(device.autoPrintSince || 0));
+    if (!pending.length) return;
+    autoPrintBusy = true;
+    try {
+      for (const order of pending.reverse()) {
+        printed.add(order.id); markPrinted(printed); // nunca dos veces, aunque falle
+        const ok = await sendToStation('kitchen', kitchenTicketBytes(order), { interactive:false, silent:true });
+        if (!ok) { toast(`Comanda ${order.id.slice(-6).toUpperCase()} no impresa: revisa la impresora de cocina e imprímela a mano.`, true); }
+      }
+    } finally { autoPrintBusy = false; }
+  }
+
+  // --- Facturación VERI*FACTU (vista Owner) --------------------------------
+  // La factura se emite siempre en el servidor (Durable Object), que numera y
+  // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
+  const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)' };
+  function invoiceTicket(invoice) {
+    const e = invoice.emisor || {};
+    const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
+    return {
+      header: e.tradeName || e.legalName,
+      subheader: [e.legalName, `NIF ${e.nif}`, e.address].filter(Boolean),
+      preLines: ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`, `Fecha: ${issued}`, invoice.tableId && invoice.tableId !== 'Para recoger' ? `Mesa ${invoice.tableId}` : 'Para recoger'],
+      lines: [
+        ...invoice.lines.map(l => `${l.qty} x ${l.name}  ${money(l.total)}`),
+        ...(invoice.discountPercent ? [`Descuento aplicado: ${invoice.discountPercent} %`] : []),
+        '',
+        ...invoice.desglose.map(d => `IVA ${d.vatRate}%  Base ${money(d.base)}  Cuota ${money(d.cuota)}`),
+        `Forma de pago: ${invoice.method || '-'}`
+      ],
+      total: invoice.importeTotal,
+      qr: invoice.verifactu?.qr,
+      footer: ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []), 'IVA incluido · Gracias por su visita']
+    };
+  }
+  function printInvoice(invoice, { interactive = true } = {}) {
+    return sendToStation('cash', invoiceTicket(invoice), { interactive, silent:!interactive });
+  }
+  // Tras un cobro: imprime la factura emitida si la Caja está configurada.
+  function printIssuedInvoices(numSeries) {
+    if (!numSeries?.length) return;
+    const cash = getHardwareConfig().find(item => item.id === 'cash');
+    for (const numSerie of numSeries) {
+      const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
+      if (!invoice) continue;
+      if (cash?.enabled) printInvoice(invoice);
+      else toast(`Factura ${numSerie} emitida. Configura la impresora de Caja para imprimirla.`);
+    }
+  }
+  function renderFiscal() {
+    const f = state.fiscal || {};
+    const invoices = state.invoices || [];
+    const locked = Boolean(state.vfLast);
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Fiscal</div><h1 class="page-title">Facturación VERI*FACTU</h1><p class="page-subtitle">Factura simplificada con huella encadenada y QR tributario en cada cobro.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-fiscal">Guardar datos fiscales</button></div></div>
+      ${f.entorno === 'produccion' ? '' : '<div class="inline-note">⚠️ <span><strong>Entorno de pruebas.</strong> Los tiques llevan el QR del entorno de pruebas de la AEAT y la marca "ENTORNO DE PRUEBAS". No uses este modo con clientes reales.</span></div>'}
+      ${renderAeatStatus()}
+      <div class="owner-layout">
+        <section class="panel"><h2>Datos del emisor</h2>
+          <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
+          <div class="form-field"><label for="fiscalNif">NIF</label><input id="fiscalNif" value="${esc(f.nif||'')}" ${locked?'disabled':''} placeholder="B12345678">${locked?'<span class="mod-label">Bloqueado: ya hay facturas emitidas con este NIF.</span>':''}</div>
+          <div class="form-field"><label for="fiscalLegal">Razón social</label><input id="fiscalLegal" value="${esc(f.legalName||'')}" placeholder="Restaurante Ejemplo, S.L."></div>
+          <div class="form-field"><label for="fiscalTrade">Nombre comercial</label><input id="fiscalTrade" value="${esc(f.tradeName||'')}" placeholder="El Rincón"></div>
+          <div class="form-field"><label for="fiscalAddress">Dirección</label><input id="fiscalAddress" value="${esc(f.address||'')}" placeholder="Calle, número, CP, localidad"></div>
+          <div class="form-row"><div class="form-field"><label for="fiscalSeries">Serie</label><input id="fiscalSeries" value="${esc(f.series||'T')}" maxlength="10"></div>
+          <div class="form-field"><label for="fiscalVat">IVA por defecto</label><select id="fiscalVat">${[10,21,4,5,0].map(r=>`<option value="${r}" ${Number(f.defaultVatRate??10)===r?'selected':''}>${r} %${r===10?' · hostelería':''}</option>`).join('')}</select></div></div>
+          <div class="form-field"><label for="fiscalEnv">Entorno</label><select id="fiscalEnv"><option value="pruebas" ${f.entorno!=='produccion'?'selected':''}>Pruebas (AEAT preproducción)</option><option value="produccion" ${f.entorno==='produccion'?'selected':''}>Producción</option></select></div>
+          <p class="management-footnote">El IVA se aplica con precios IVA incluido. Si un producto lleva otro tipo, indícalo en su ficha de carta (campo IVA).</p>
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Últimas facturas</h2><p class="panel-intro">${invoices.length ? `Última: ${esc(invoices[0].numSerie)}` : 'Todavía no hay facturas.'}</p></div><button class="btn btn-small" data-action="verify-chain">Verificar cadena</button></div>
+          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}${inv.verifactu?.codigoError?` · error ${esc(inv.verifactu.codigoError)}: ${esc(inv.verifactu.descripcionError||'')}`:''}${inv.verifactu?.csv?` · CSV ${esc(inv.verifactu.csv)}`:''}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
+          <div class="modal-actions"><a class="btn btn-small" href="/api/invoices?shop=${encodeURIComponent(shop)}" target="_blank" rel="noopener">Exportar registro completo (JSON)</a></div>
+        </section>
+      </div>`;
+  }
+  function renderAeatStatus() {
+    const flow = state.vfFlow || {}, queue = state.vfQueue || [];
+    const next = Number(flow.nextAt || 0) > Date.now() ? new Date(flow.nextAt).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit', second:'2-digit' }) : 'en cuanto haya registros';
+    const tone = flow.paused || flow.lastError ? 'background:#fdecea' : '';
+    return `<div class="inline-note" style="${tone}"><span><strong>Remisión a la AEAT:</strong> ${queue.length} registro(s) pendiente(s).
+      ${flow.lastSentAt ? `Último envío ${esc(new Date(flow.lastSentAt).toLocaleString('es-ES'))}${flow.lastCsv ? ` (CSV ${esc(flow.lastCsv)})` : ''}.` : 'Aún no se ha enviado nada.'}
+      ${flow.paused ? '<strong>En pausa por un error en el mensaje; revísalo y pulsa "Enviar ahora".</strong>' : `Próximo envío: ${esc(next)} (la AEAT fija la espera entre envíos).`}
+      ${flow.lastError ? `<br>Último error: ${esc(flow.lastError)}` : ''}</span>
+      ${queue.length ? '<button class="btn btn-small" data-action="aeat-flush">Enviar ahora</button>' : ''}</div>`;
+  }
+  async function saveFiscal() {
+    const patch = {
+      enabled: $('#fiscalEnabled')?.checked === true,
+      legalName: $('#fiscalLegal')?.value || '', tradeName: $('#fiscalTrade')?.value || '', address: $('#fiscalAddress')?.value || '',
+      series: $('#fiscalSeries')?.value || 'T', defaultVatRate: Number($('#fiscalVat')?.value || 10), entorno: $('#fiscalEnv')?.value || 'pruebas'
+    };
+    if (!state.vfLast) patch.nif = $('#fiscalNif')?.value || '';
+    if (patch.entorno === 'produccion' && state.fiscal?.entorno !== 'produccion' && !confirm('Vas a pasar a PRODUCCIÓN: las facturas tendrán validez fiscal y no se podrá volver a pruebas. ¿Continuar?')) return;
+    if (offline) { toast('Los datos fiscales solo se pueden cambiar con conexión.', true); return; }
+    const result = await commit({ type:'fiscal.update', patch });
+    if (result.error) { toast(`No se guardó: ${result.serverError || result.error.message}`, true); return; }
+    toast('Datos fiscales guardados');
+  }
+
+  function renderManagement() {
+    const expenses=state.expenses||[], inventory=state.inventory||[];
+    const today=new Date(), monthKey=today.toISOString().slice(0,7);
+    const monthExpenses=expenses.filter(e=>(e.date||'').slice(0,7)===monthKey);
+    const monthTotal=monthExpenses.reduce((s,e)=>s+Number(e.amount||0),0);
+    const cashOut=monthExpenses.filter(e=>e.method==='cash').reduce((s,e)=>s+Number(e.amount||0),0);
+    const supplierTotals={}; expenses.forEach(e=>{const n=e.supplier||e.payee||'Sin proveedor';supplierTotals[n]=(supplierTotals[n]||0)+Number(e.amount||0);});
+    const coverage=inventory.map(item=>{const daily=Number(item.avgWeeklyUse||0)/7,qty=Number(item.quantity||0),days=daily>0?qty/daily:null,lead=Number(item.deliveryDays??7),buffer=Number(item.alertDays??2);return {...item,daily,days,suggested:Math.max(0,Math.ceil(daily*(lead+buffer)-qty)),needs:daily>0&&days<=lead+buffer};});
+    const alerts=coverage.filter(i=>i.needs);
+    $('#main').innerHTML=`
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Finanzas y operaciones</div><h1 class="page-title">Informes</h1><p class="page-subtitle">Gastos, salidas de caja, pagos a proveedores y previsión de reposición.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button></div></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>Gastos del mes</span><strong>${money(monthTotal)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Salidas en efectivo</span><strong>${money(cashOut)}</strong></div><div class="summary-icon">↘</div></div><div class="summary-card"><div><span>Proveedores / destinatarios</span><strong>${Object.keys(supplierTotals).length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Alertas de reposición</span><strong>${alerts.length}</strong></div><div class="summary-icon">◷</div></div></div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Registrar una salida de caja o gasto</h2><p class="panel-intro">Compras, ingredientes, publicidad, patrocinios y pagos sin factura.</p></div></div>
+        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="15.00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today.toISOString().slice(0,10)}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
+        <div class="head-actions"><button class="btn btn-primary" data-action="expense-create">Registrar gasto y salida</button></div></section>
+      <div class="management-grid"><section class="panel"><div class="management-head"><div><h2>Gastos por proveedor</h2><p class="panel-intro">Acumulado según los movimientos registrados.</p></div></div>${Object.entries(supplierTotals).length?Object.entries(supplierTotals).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`<div class="demo-line"><span>${esc(n)}</span><strong>${money(v)}</strong></div>`).join(''):'<div class="empty-state">Todavía no hay gastos registrados.</div>'}</section>
+      <section class="panel"><div class="management-head"><div><h2>Últimos movimientos</h2><p class="panel-intro">Incluye facturas, tickets, notas y gastos sin justificante.</p></div></div>${expenses.length?expenses.slice(0,12).map(e=>`<div class="supplier-demo"><div><strong>${esc(e.concept)}</strong><small>${esc(e.supplier||e.category)} · ${esc(e.date||'')}</small><small>${esc(e.receiptLabel||'Sin justificante')} · ${esc(e.note||'')}</small></div><div class="supplier-meta"><strong>${money(e.amount)}</strong><small>${e.method==='cash'?'Caja':e.method==='card'?'Tarjeta':e.method==='transfer'?'Transferencia':'Otro'}</small></div></div>`).join(''):'<div class="empty-state">No hay movimientos todavía.</div>'}</section></div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Alertas inteligentes de reposición</h2><p class="panel-intro">Define consumo semanal, plazo de entrega y días de seguridad por ingrediente.</p></div></div>
+      ${coverage.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Consumo semanal</th><th>Entrega (días)</th><th>Seguridad</th><th>Cobertura</th><th>Reponer</th></tr></thead><tbody>${coverage.map(item=>`<tr><td><strong>${esc(item.name)}</strong><input style="width:130px" placeholder="Proveedor habitual" data-stock-field="supplier" data-id="${esc(item.id)}" value="${esc(item.supplier||'')}"></td><td>${Number(item.quantity||0)} ${esc(item.unit||'uds.')}</td><td><input style="width:76px" type="number" min="0" step="0.1" data-stock-field="avgWeeklyUse" data-id="${esc(item.id)}" value="${Number(item.avgWeeklyUse||0)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="deliveryDays" data-id="${esc(item.id)}" value="${Number(item.deliveryDays??7)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="alertDays" data-id="${esc(item.id)}" value="${Number(item.alertDays??2)}"></td><td><span class="management-status ${item.needs?'is-alert':'is-ok'}">${item.days==null?'Configura consumo':item.days.toFixed(1)+' días'}</span></td><td><strong>${item.needs?item.suggested+' '+esc(item.unit||'uds.'):'—'}</strong></td></tr>`).join('')}</tbody></table></div><div class="head-actions"><button class="btn btn-primary" data-action="save-replenishment">Guardar alertas y previsión</button></div>`:'<div class="empty-state">Añade ingredientes en Inventario + IA para configurar alertas.</div>'}
+      ${alerts.length?`<div class="inline-note"><strong>Necesitan revisión:</strong> ${alerts.map(i=>esc(i.name)+' ('+(i.days.toFixed(1)+' días')+')').join(' · ')}</div>`:'<div class="inline-note">No hay alertas de reposición con los parámetros configurados.</div>'}</section>
+      <div class="inline-note"><strong>Nota:</strong> el registro interno de un gasto sin factura no sustituye la documentación fiscal exigible. Conserva el justificante disponible y consulta a tu gestoría sobre su tratamiento.</div>`;
+  }
   function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
   function daysUntil(date) { if (!date) return 9999; return Math.ceil((new Date(date+'T23:59:59').getTime()-Date.now())/86400000); }
 
@@ -251,7 +752,7 @@
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
-      <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Para estimar el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div id="scanResult" class="scan-result" hidden></div></section>
+      <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="inline-note"><span><strong>Guía rápida:</strong> 1) fotografía la etiqueta o factura; 2) revisa nombre, lote, cantidad y caducidad; 3) confirma antes de guardar. La lectura automática es una propuesta, no un registro definitivo.</span></div><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>Cámara del móvil o archivo · JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Cámara del móvil o archivo · estima el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div class="form-field"><label for="barcodeInput">Código de barras (EAN/UPC) ⓘ</label><div class="form-row"><input id="barcodeInput" inputmode="numeric" autocomplete="off" placeholder="Introduce o pega el código"><button class="btn" type="button" data-action="barcode-add">Añadir código</button></div><small class="mod-label">Se guarda como referencia; no consulta aún un catálogo externo.</small></div><div id="scanResult" class="scan-result" hidden></div></section>
       <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${esc(i.unit||'unidades')} · ${Number(i.quantity||0)} ${esc(i.unit||'')}</small>${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
       <section class="panel"><div class="menu-section-head"><h2>Insights IA</h2><span class="mod-label">Recomendaciones, no decisiones automáticas</span></div><p class="panel-intro">Cruza caducidades, frescura relativa, existencias y ventas para sugerir qué promocionar o comprar menos.</p><button class="btn btn-primary" data-action="generate-insights">✦ Generar recomendaciones</button><div id="insightsResult" class="insights-result"></div></section>`;
   }
@@ -260,8 +761,7 @@
     const calls = state.calls || [];
     const orders = state.orders || [];
     const groups = [
-      { id:'new', title:'Nuevos', statuses:['new'] },
-      { id:'preparing', title:'En preparación', statuses:['preparing'] },
+      { id:'preparing', title:'En cocina', statuses:['new','preparing'] },
       { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
     ];
     $('#main').innerHTML = `
@@ -277,12 +777,17 @@
     `;
   }
 
+  function courseDetailsMarkup(item){
+    if(Array.isArray(item.courses)&&item.courses.length)return item.courses.map(course=>`<small class="ticket-mods"><strong>${esc(course.courseName)}:</strong> ${esc(course.optionName)}${Number(course.supplement)>0?` (+${money(course.supplement)})`:''}</small>`).join('');
+    return item.modifiers?.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:'';
+  }
+
   function renderTicket(order) {
     const canCancel = order.status === 'new' && Date.now() < Number(order.cancelUntil || 0);
     const label = order.tableId || 'Para recoger';
-    return `<article class="ticket"><div class="ticket-head"><div><div class="ticket-id">${esc(label)}</div><div class="ticket-time">${esc(order.id.slice(-6).toUpperCase())} · ${timeAgo(order.createdAt)}</div></div><span class="ticket-type">${order.source === 'qr' ? 'QR' : 'Equipo'}</span></div>
-      <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''} ${order.status === 'new' ? 'disabled' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${item.modifiers?.length ? `<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>` : ''}</span></label>`).join('')}</div>
-      <div class="ticket-foot"><span class="ticket-total">${money(order.remainingTotal ?? order.total)}</span>${order.status === 'new' ? `<button class="btn btn-primary btn-small" data-order-status="${esc(order.id)}">Aceptar pedido</button>` : order.status === 'preparing' ? '<span class="ticket-type">Marca los platos al terminar</span>' : `<button class="btn btn-primary btn-small" data-pay-order="${esc(order.id)}">Cobrar</button>`}</div>
+    return `<article class="ticket"><div class="ticket-head"><div><div class="ticket-id">${esc(label)}</div><div class="ticket-time">${esc(order.id.slice(-6).toUpperCase())} · ${timeAgo(order.createdAt)}</div></div><span class="ticket-type">${order.instant ? '⚡ Pago inmediato' : order.source === 'qr' ? 'QR' : 'Equipo'}</span></div>
+      <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${courseDetailsMarkup(item)}</span></label>`).join('')}</div>
+      <div class="ticket-foot"><span class="ticket-total">${money(order.remainingTotal ?? order.total)}</span><button class="btn btn-small" data-action="print-order" data-id="${esc(order.id)}">🖶 Imprimir</button>${order.status === 'preparing' ? '<span class="ticket-type">Marca los platos al terminar</span>' : `<button class="btn btn-primary btn-small" data-pay-order="${esc(order.id)}">Cobrar</button>`}</div>
       ${order.pickupCode ? `<div class="ticket-note">Recogida · código ${esc(order.pickupCode)}${order.pickupArrived ? ' · cliente en el local' : ''}</div>` : ''}
       ${canCancel ? '<div class="ticket-note">El cliente puede corregir o cancelar durante los primeros 45 segundos.</div>' : ''}
     </article>`;
@@ -294,17 +799,19 @@
   function addItem(itemId) {
     const item = findMenuItem(itemId);
     if (!item || item.available === false) return;
-    const chosen = (selectedMods[itemId] || []).map(modId => item.modifiers.find(mod => mod.id === modId)).filter(Boolean);
-    const baseTotal = Number(item.price) + chosen.reduce((sum, mod) => sum + Number(mod.price || 0), 0);
-    const modLabels = chosen.map(mod => mod.name);
-    const key = `${item.id}:${[...modLabels].sort().join('|')}`;
-    const existing = cart.find(line => line.key === key);
-    if (existing) existing.qty += 1;
-    else cart.push({ key, itemId:item.id, name:item.name, unit:Number(item.price), modifiers:modLabels, modifierTotal:chosen.reduce((sum,mod)=>sum+Number(mod.price||0),0), total:baseTotal, qty:1 });
-    renderCustomerOrder();
+    const chosen=(selectedMods[itemId]||[]).map(id=>(item.modifiers||[]).find(m=>m.id===id)).filter(Boolean);
+    const courses=(item.courses||[]).map(course=>{const option=(course.options||[]).find(o=>o.id===packageSelections[itemId]?.[course.id]&&o.available!==false);if(course.required!==false&&!option)return {missing:course.name};return option?{courseId:course.id,courseName:course.name,optionId:option.id,optionName:option.name,supplement:Number(option.supplement)||0}:null;}).filter(Boolean);
+    const missing=courses.find(x=>x.missing);if(missing){toast(`Selecciona: ${missing.missing}`,true);return;}
+    const extra=courses.reduce((sum,x)=>sum+x.supplement,0),baseTotal=Number(item.price)+chosen.reduce((sum,m)=>sum+Number(m.price||0),0)+extra;
+    const labels=[...courses.map(x=>`${x.courseName}: ${x.optionName}${x.supplement>0?` (+${money(x.supplement)})`:''}`),...chosen.map(m=>m.name)],key=`${item.id}:${labels.slice().sort().join('|')}`;
+    const existing=cart.find(line=>line.key===key);if(existing)existing.qty+=1;else cart.push({key,itemId:item.id,name:item.name,unit:Number(item.price),modifiers:labels,courses,modifierTotal:extra+chosen.reduce((sum,m)=>sum+Number(m.price||0),0),total:baseTotal,qty:1});
+    if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder();
     toast(`${item.name} añadido al pedido`);
   }
 
+  function openPackageEditor(itemId){const item=findMenuItem(itemId);if(!item)return;editingPackageId=itemId;const courses=item.courses?.length?item.courses:[{name:'Primer plato',required:true,options:[]},{name:'Segundo plato',required:true,options:[]},{name:'Postre',required:true,options:[]}];const fields=courses.map((c,i)=>`<section class="panel" style="padding:12px;margin:10px 0"><div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="${esc(c.name)}"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" ${c.required!==false?'checked':''}> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="4" data-course-options="${i}">${esc((c.options||[]).map(o=>o.name+' | '+(Number(o.supplement)||0)).join('\n'))}</textarea></div></section>`).join('');showModal(`<div class="modal-head"><div><h2>Configurar menú · ${esc(item.name)}</h2><p>Precio base más suplementos según la opción elegida.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Precio base (€)</label><input id="packageBasePrice" type="number" min="0" step="0.01" value="${Number(item.price)||0}"></div><div id="packageCourseFields">${fields}</div><button class="btn btn-small" data-action="package-add-course">＋ Añadir tiempo</button><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="package-save">Guardar menú</button></div>`,true);}
+  function addPackageCourseField(){const wrap=$('#packageCourseFields'),i=wrap.querySelectorAll('[data-course-name]').length,section=document.createElement('section');section.className='panel';section.style.padding='12px';section.innerHTML=`<div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="Nuevo tiempo"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" checked> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="3" data-course-options="${i}"></textarea></div>`;wrap.append(section);}
+  async function savePackageEditor(){const courses=[...document.querySelectorAll('[data-course-name]')].map((input,i)=>{const name=input.value.trim(),raw=document.querySelector(`[data-course-options="${i}"]`)?.value||'',options=raw.split('\n').map(x=>x.trim()).filter(Boolean).map((line,j)=>{const p=line.split('|');return {id:`opt-${i}-${j}`,name:p[0].trim(),supplement:Math.max(0,Number((p[1]||'0').trim().replace(',','.'))||0),available:true};}).filter(o=>o.name);return {id:`course-${i}`,name,required:document.querySelector(`[data-course-required="${i}"]`)?.checked!==false,options};}).filter(c=>c.name);if(!courses.length||courses.some(c=>c.required&&!c.options.length)){toast('Cada tiempo obligatorio necesita opciones.',true);return;}const result=await commit({type:'menu.package.update',itemId:editingPackageId,price:Math.max(0,Number($('#packageBasePrice').value)||0),courses});closeModal();toast(result.offline?'Guardado localmente; pendiente de sincronizar.':'Menú configurado y guardado.');}
   function showModal(content, wide = false) {
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
@@ -332,18 +839,43 @@
     showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qr}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">Este QR abre la carta con la mesa ya seleccionada. Puedes copiar el enlace o imprimir esta ficha.</p><div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
   }
 
-  function openTable(tableId) {
-    const table = state.tables.find(item => item.id === tableId);
-    if (!table) return;
+  function openTableAccount(tableId) {
     const orders = getOrdersForTable(tableId);
-    const total = tableTotal(tableId);
-    modalTable = tableId;
-    showModal(`<div class="modal-head"><div><h2>${esc(table.id)}</h2><p>${esc(table.area || 'Sala')} · ${orders.length ? `${orders.length} comandas activas` : 'Mesa libre'}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      ${orders.length ? orders.map(order => `<div class="detail-row"><span>${esc(order.id.slice(-6).toUpperCase())} · ${esc(order.status === 'new' ? 'Nuevo' : order.status === 'ready' ? 'Listo' : 'En preparación')}</span><strong>${money(order.total)}</strong></div>`).join('') : '<div class="empty-state"><strong>Mesa libre</strong>Aún no hay pedidos registrados.</div>'}
-      <div class="cart-total"><span>Total abierto</span><span>${money(total)}</span></div>
-      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(tableId)}">▦ Ver QR</button><button class="btn" data-action="open-customer" data-table="${esc(tableId)}">Abrir carta</button>${orders.some(order => order.status === 'ready') ? `<button class="btn btn-primary" data-action="go-kitchen">Ir a caja</button>` : ''}</div>`, true);
+    if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
+    const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+    showModal(`<div class="modal-head"><div><h2>Cuenta · Mesa ${esc(tableId)}</h2><p>${orders.length} comandas incluidas</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      ${orders.map(o=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(o.id.slice(-6).toUpperCase())}</strong><span>${o.instant?'⚡ Pago inmediato':o.status==='ready'?'Lista':o.status==='preparing'?'En cocina':'Pendiente'}</span></div>${(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)}${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(o.remainingTotal ?? o.total)}</strong></div></section>`).join('')}
+      <div class="cart-total"><span>Total antes de descuento</span><strong>${money(gross)}</strong></div>
+      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Solicitar / registrar factura</label></div></div>
+      <p class="panel-intro">La factura queda marcada para gestión; esta demo no emite una factura fiscal.</p>
+      <div class="modal-actions"><button class="btn" data-action="print-account" data-table="${esc(tableId)}">🖶 Imprimir cuenta</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar al cliente · cortesía 100%</button></div>`, true);
   }
 
+  function openTable(tableId) {
+    const table=state.tables.find(item=>item.id===tableId); if(!table)return;
+    activeTable=tableId; staffTableMode=true; cart=[]; selectedMods={};
+    activeCategory=state.menu[0]?.id||activeCategory;
+    renderTableOrderModal();
+  }
+
+  function renderTableOrderModal() {
+    const table=state.tables.find(item=>item.id===activeTable); if(!table)return;
+    const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0];
+    const existing=getOrdersForTable(activeTable);
+    const total=tableTotal(activeTable);
+    const categoryTabs=state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category?.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('');
+    const products=category?category.items.map(item=>renderMenuItem(item,true)).join(''):'<div class="empty-state">No hay productos en la carta.</div>';
+    const saved=existing.length?existing.map(order=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(order.id.slice(-6).toUpperCase())}</strong><span class="ticket-type">${order.instant?'⚡ Pago inmediato':order.status==='ready'?'Lista para cobrar':order.status==='preparing'?'En cocina':'Guardada · pendiente de cocina'}</span></div>${(order.items||[]).map(item=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers?.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}</span><strong>${money(item.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(order.remainingTotal??order.total)}</strong></div></section>`).join(''):'<div class="empty-state">Todavía no hay pedidos guardados en esta mesa.</div>';
+    const hasKitchenPending=existing.some(order=>order.status==='new');
+    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)}</h2><p>${esc(table.area||'Sala')} · carta y cuenta de la mesa</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Selecciona directamente de la carta</span></div>
+      <div class="category-grid">${categoryTabs}</div>
+      ${category?`<div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${category.items.length} productos</span></div>`:''}
+      <div class="menu-grid">${products}</div>
+      <section class="panel" style="margin-top:16px;padding:14px"><h3>Pedido que vas a guardar</h3>${cart.length?cart.map((item,index)=>`<div class="ticket-line"><span><strong>${item.qty} × ${esc(item.name)}</strong>${item.modifiers.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}<small><button class="stock-toggle" data-cart-remove="${index}">Quitar</button></small></span><strong>${money(item.total*item.qty)}</strong></div>`).join(''):'<div class="empty-state">Selecciona productos arriba para crear una nueva comanda.</div>'}<div class="cart-total"><span>Total de esta comanda</span><strong>${money(cartTotal())}</strong></div></section>
+      <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Comandas guardadas</h3><strong>${existing.length}</strong></div>${saved}<div class="cart-total"><span>Total pendiente de la mesa</span><strong>${money(total)}</strong></div></section>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar</button>${cart.length?'<button class="btn btn-primary" data-action="confirm-order">Guardar pedido</button>':''}${hasKitchenPending?'<button class="btn" data-action="send-kitchen" data-table="'+esc(activeTable)+'">Enviar pendientes a cocina</button>':''}${(existing.length||cart.length)?'<button class="btn btn-primary" data-action="table-account" data-table="'+esc(activeTable)+'">Cobrar mesa</button>':''}</div>`,true);
+  }
   function openAddTable(area = 'Sala') {
     showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
   }
@@ -359,7 +891,17 @@
     switch (action.type) {
       case 'order.create': {
         const exists = state.orders.some(order => order.id === action.order.id);
-        if (!exists) state.orders.unshift(action.order);
+        if (!exists) {
+          const order = action.order;
+          if (allItemsInstant(order.items)) {
+            order.instant = true;
+            order.status = 'ready';
+            order.items = order.items.map(item => ({ ...item, done:true }));
+          } else {
+            order.instant = false;
+          }
+          state.orders.unshift(order);
+        }
         break;
       }
       case 'order.cancel':
@@ -379,6 +921,20 @@
         break;
       }
       case 'order.pay.partial': { const order=state.orders.find(o=>o.id===action.id); if(order){ const amount=Math.min(Number(order.remainingTotal ?? order.total),Number(action.amount)||0); order.remainingTotal=Math.max(0,Math.round(((order.remainingTotal ?? order.total)-amount)*100)/100); order.splitPaidCount=Number(order.splitPaidCount||0)+1; state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:action.method,paidAt:Date.now(),partial:true}); if(order.remainingTotal<=0.009) { consumeLocalInventory(order); state.orders=state.orders.filter(o=>o.id!==order.id); } } break; }
+      case 'table.account.close': {
+        const ids=Array.isArray(action.orderIds)?action.orderIds:[];
+        const orders=state.orders.filter(o=>o.tableId===action.tableId && ids.includes(o.id));
+        if(orders.length){
+          const gross=orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+          const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
+          const courtesy=Boolean(action.courtesy);
+          const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
+          state.paid.unshift({id:crypto.randomUUID?crypto.randomUUID():`acct-${Date.now()}`,tableId:action.tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':action.method,paidAt:Date.now(),orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
+          orders.forEach(consumeLocalInventory);
+          state.orders=state.orders.filter(o=>!ids.includes(o.id));
+        }
+        break;
+      }
       case 'order.pay': {
         const index = state.orders.findIndex(item => item.id === action.id);
         if (index >= 0) {
@@ -402,7 +958,17 @@
         if (item) item.available = item.available === false ? true : false;
         break;
       }
+      case 'menu.package.update': {const item=findMenuItem(action.itemId);if(item){item.kind='package';item.price=Number(action.price)||0;item.courses=action.courses||[];}break;}
+      case 'menu.instant.toggle': { const item = findMenuItem(action.id); if (item) item.instantPayment = item.instantPayment !== true; break; }
+      case 'settings.update': {
+        state.settings = state.settings || { instantPaymentAll:true };
+        const patch = action.patch || {};
+        if ('instantPaymentAll' in patch) state.settings.instantPaymentAll = patch.instantPaymentAll === true;
+        break;
+      }
       case 'inventory.update': state.inventory = action.inventory; break;
+      case 'expense.create': state.expenses.unshift(action.expense); break;
+      case 'recipes.update': state.recipes = action.recipes; break;
       default: break;
     }
     saveLocalState();
@@ -419,14 +985,24 @@
       const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, {
         method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action)
       });
-      if (!response.ok) throw new Error(`API ${response.status}`);
+      if (!response.ok) {
+        const failure = await response.json().catch(() => ({}));
+        const error = new Error(`API ${response.status}`);
+        return (setConnection(true), { offline:false, error, serverError:failure.error || '' });
+      }
       const payload = await response.json();
       if (payload.state) state = normalizeRemoteState(payload.state);
       else applyAction(action);
       saveLocalState();
       render();
-      return { offline:false };
+      if (payload.invoices?.length) printIssuedInvoices(payload.invoices);
+      return { offline:false, invoices:payload.invoices || [] };
     } catch (error) {
+      // An HTTP rejection is not an offline event: never fake a successful local payment.
+      if (/^API \d+/.test(String(error?.message||''))) {
+        setConnection(true);
+        return { offline:false, error };
+      }
       applyAction(action);
       const queue = getQueue(); queue.push(action); setQueue(queue);
       saveLocalState();
@@ -437,7 +1013,7 @@
   }
 
   function normalizeRemoteState(remote) {
-    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY) };
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], expenses:Array.isArray(remote.expenses) ? remote.expenses : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [], settings:{ instantPaymentAll:true, ...(remote.settings && typeof remote.settings === 'object' ? remote.settings : {}) } };
   }
 
   async function loadRemoteState() {
@@ -502,18 +1078,19 @@
     if (!cart.length) return;
     const order = {
       id:crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
-      tableId:activeTable || 'Para recoger', source:'qr', status:'new',
+      tableId:activeTable || 'Para recoger', source:staffTableMode ? 'staff' : 'qr', status:staffTableMode ? 'new' : 'preparing',
       pickupCode:activeTable ? null : String(Math.floor(1000 + Math.random() * 9000)), pickupArrived:false,
       createdAt:Date.now(), cancelUntil:Date.now()+45000,
-      items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, lineTotal:item.total*item.qty, done:false })),
+      items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, courses:item.courses||[], lineTotal:item.total*item.qty, done:false })),
       total:cartTotal()
     };
-    closeModal();
-    cart = [];
-    selectedMods = {};
+    const wasStaffOrder=staffTableMode, tableId=activeTable, wasInstant=allItemsInstant(order.items);
     const result = await commit({ type:'order.create', order });
-    toast(result.offline ? 'Pedido guardado. Se enviará al recuperar conexión.' : 'Pedido enviado a cocina');
-    $('#main').innerHTML = `<div class="customer-header"><div><div class="page-kicker">Pedido confirmado</div><h1 class="page-title">¡Gracias!</h1><p class="page-subtitle">${result.offline ? 'Tu pedido está guardado en este dispositivo y se enviará al recuperar la conexión.' : 'Tu pedido ya está en cocina. Puedes avisar al equipo si necesitas algo.'}</p></div><div class="customer-table-label">${esc(order.tableId)}</div></div><div class="panel" style="margin-top:16px">${order.pickupCode ? `<div class="detail-row"><span>Tu código de recogida</span><strong style="font-size:24px;letter-spacing:.12em">${esc(order.pickupCode)}</strong></div><p class="panel-intro">Cuando llegues al local, introduce este código en el tótem de recogida.</p>` : ''}<div class="detail-row"><span>Referencia</span><strong>${esc(order.id.slice(-6).toUpperCase())}</strong></div><div class="detail-row"><span>Tiempo para corregir</span><strong id="cancelCountdown">45 s</strong></div><div class="cart-total"><span>Total</span><span>${money(order.total)}</span></div><div class="modal-actions"><button class="btn" data-action="cancel-order" data-id="${esc(order.id)}">Cancelar pedido</button><button class="btn btn-primary" data-action="new-order">Seguir consultando</button></div></div>`;
+    cart = []; selectedMods = {};
+    if (wasStaffOrder) { toast(result.offline ? 'Pedido guardado en este dispositivo.' : (wasInstant ? 'Pago inmediato: listo para cobrar, no pasa por cocina.' : 'Pedido guardado en la mesa. Puedes enviarlo a cocina o cobrarlo.')); renderTableOrderModal(); return; }
+    closeModal();
+    toast(result.offline ? 'Pedido guardado. Se enviará al recuperar conexión.' : (wasInstant ? 'Pago inmediato: tu pedido ya está listo, pasa por caja a cobrarlo.' : 'Pedido enviado directamente a cocina'));
+    $('#main').innerHTML = `<div class="customer-header"><div><div class="page-kicker">Pedido confirmado</div><h1 class="page-title">¡Gracias!</h1><p class="page-subtitle">${result.offline ? 'Tu pedido está guardado en este dispositivo y se enviará al recuperar la conexión.' : (wasInstant ? 'Tu pedido es de pago inmediato: pasa por caja a cobrarlo, no necesita cocina.' : 'Tu pedido ya está en cocina. Puedes avisar al equipo si necesitas algo.')}</p></div><div class="customer-table-label">${esc(order.tableId)}</div></div><div class="panel" style="margin-top:16px">${order.pickupCode ? `<div class="detail-row"><span>Tu código de recogida</span><strong style="font-size:24px;letter-spacing:.12em">${esc(order.pickupCode)}</strong></div><p class="panel-intro">Cuando llegues al local, introduce este código en el tótem de recogida.</p>` : ''}<div class="detail-row"><span>Referencia</span><strong>${esc(order.id.slice(-6).toUpperCase())}</strong></div><div class="detail-row"><span>Tiempo para corregir</span><strong id="cancelCountdown">45 s</strong></div><div class="cart-total"><span>Total</span><span>${money(order.total)}</span></div><div class="modal-actions"><button class="btn" data-action="cancel-order" data-id="${esc(order.id)}">Cancelar pedido</button><button class="btn btn-primary" data-action="new-order">Seguir consultando</button></div></div>`;
     startCancelCountdown(order.id);
   }
 
@@ -547,7 +1124,43 @@
 
   async function handleAction(button) {
     const action = button.dataset.action;
-    if (action === 'close-modal') closeModal();
+    if (action === 'close-modal') { closeModal(); if(staffTableMode){staffTableMode=false;activeTable=null;cart=[];view='salon';updateHeader();render();} }
+    else if (action === 'save-hardware') saveHardwareConfig();
+    else if (action === 'save-fiscal') await saveFiscal();
+    else if (action === 'print-invoice') { const inv=(state.invoices||[]).find(i=>i.numSerie===button.dataset.invoice); if(inv) await printInvoice(inv); }
+    else if (action === 'aeat-flush') {
+      try {
+        const r=await fetch(`/api/verifactu/flush?shop=${encodeURIComponent(shop)}`,{method:'POST'}); const j=await r.json();
+        if (j.state) { state=normalizeRemoteState(j.state); saveLocalState(); render(); }
+        if (j.waitUntil) toast(`La AEAT pide esperar hasta las ${new Date(j.waitUntil).toLocaleTimeString('es-ES')}. Se enviará automáticamente.`);
+        else toast(j.ok?`Enviados ${j.sent||0} registro(s) a la AEAT.`:`No se pudo enviar: ${j.error||'error'}`, !j.ok);
+      } catch (_) { toast('Sin conexión: se enviará automáticamente más tarde.', true); }
+    }
+    else if (action === 'verify-chain') {
+      try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
+      catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }
+    }
+    else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
+    else if (action === 'bridge-test') {
+      const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
+      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); toast(`Print Bridge conectado (v${j.version||'?'}). Guarda la configuración.`); }
+      catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
+    }
+    else if (action === 'print-test') {
+      await printEscPos(button.dataset.station, buildTicketBytes({ header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') }));
+    }
+    else if (action === 'print-order') {
+      const order = state.orders.find(item => item.id === button.dataset.id);
+      if (!order) { toast('No se encontró la comanda.', true); return; }
+      await printEscPos('kitchen', kitchenTicketBytes(order));
+    }
+    else if (action === 'print-account') {
+      const tableId = button.dataset.table;
+      const orders = getOrdersForTable(tableId);
+      if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
+      const total = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+      await printEscPos('cash', accountReceiptBytes(tableId, orders, total));
+    }
     else if (action === 'add-table') openAddTable(button.dataset.area || 'Sala');
     else if (action === 'save-new-table') await createTable({ id:$('#newTableId')?.value, area:$('#newTableArea')?.value });
     else if (action === 'pickup-kiosk') showModal(`<div class="modal-head"><div><h2>Tótem de recogida</h2><p>El cliente introduce el código corto de su pedido al llegar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label for="pickupCodeInput">Código de recogida</label><input id="pickupCodeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Ej. 4821" required></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="confirm-pickup">Confirmar llegada</button></div>`);
@@ -567,8 +1180,47 @@
     }
     else if (action === 'copy-qr') { try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); } catch (_) { toast(button.dataset.url, true); } }
     else if (action === 'print-qr') window.print();
-    else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; location.href = target.toString(); }
-    else if (action === 'go-kitchen') { closeModal(); setView('kitchen'); }
+    else if (action === 'table-add-order') { staffTableMode=true; activeTable=button.dataset.table; cart=[]; selectedMods={}; activeCategory=state.menu[0]?.id || activeCategory; renderTableOrderModal(); }
+    else if (action === 'send-kitchen') { const pending=getOrdersForTable(button.dataset.table||activeTable).filter(order=>order.status==='new'); for(const order of pending) await commit({type:'order.status',id:order.id}); toast(pending.length?'Comandas enviadas a cocina':'No hay comandas pendientes'); renderTableOrderModal(); }
+    else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
+    else if (action === 'table-account') {
+      const tableId=button.dataset.table;
+      if(cart.length){
+        const order={id:crypto.randomUUID?crypto.randomUUID():`o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,tableId,source:'staff',status:'new',pickupCode:null,pickupArrived:false,createdAt:Date.now(),cancelUntil:Date.now(),items:cart.map(item=>({itemId:item.itemId,name:item.name,qty:item.qty,modifiers:item.modifiers,courses:item.courses||[],lineTotal:item.total*item.qty,done:false})),total:cartTotal()};
+        const result=await commit({type:'order.create',order});
+        if (result.error) {
+          toast(`No se pudo guardar el pedido de la mesa: ${result.serverError||result.error.message||'error del servidor'}. Vuelve a intentarlo antes de cobrar.`, true);
+          return;
+        }
+        cart=[];selectedMods={};
+      }
+      openTableAccount(tableId);
+    }
+    else if (action === 'table-account-close') {
+      const tableId = button.dataset.table;
+      const orders = getOrdersForTable(tableId);
+      if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
+      const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
+      const discount = Math.max(0,Math.min(100,Number($('#tableDiscount')?.value||0)));
+      const total = Math.round(gross*(1-discount/100)*100)/100;
+      const courtesy = button.dataset.kind === 'courtesy';
+      const method = courtesy ? 'Invitación / cortesía' : button.dataset.method;
+      const invoiceRequested = Boolean($('#tableInvoice')?.checked);
+      const result=await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested});
+      if (result.error) {
+        toast(`No se pudo cerrar la cuenta: ${result.serverError||result.error.message||'error del servidor'}. La mesa sigue abierta.`, true);
+        return;
+      }
+      const remaining=getOrdersForTable(tableId);
+      if (remaining.length) {
+        toast('El servidor no confirmó la liberación de la mesa. No se ha dado por cerrado el cobro.', true);
+        return;
+      }
+      if (!courtesy && isCashMethod(method)) openCashDrawer({reason:`mesa ${tableId}`});
+      closeModal(); staffTableMode=false; activeTable=null; cart=[]; selectedMods={}; render();
+      toast(result.offline?'Cobro guardado en este dispositivo; pendiente de sincronizar.':(courtesy ? `Mesa ${tableId}: cortesía registrada` : `Cuenta de mesa ${tableId} cobrada · ${money(total)}`));
+    }
+    else if (action === 'go-kitchen') { closeModal(); staffTableMode=false; activeTable=null; setView('kitchen'); }
     else if (action === 'open-cart') openCart();
     else if (action === 'confirm-order') await confirmOrder();
     else if (action === 'call-waiter') {
@@ -587,23 +1239,71 @@
       const inventory = state.inventory.map(item => { const field = $(`[data-inventory-date="${item.id}"]`); return { ...item, expiry:field ? field.value : item.expiry }; });
       await commit({ type:'inventory.update', inventory }); toast('Fechas guardadas');
     }
-    else if (action === 'inventory-add') openInventoryEditor();
+    else if (action === 'expense-create') {
+      const amount=Number($('#expenseAmount')?.value||0),concept=$('#expenseConcept')?.value.trim();
+      if(!concept||!Number.isFinite(amount)||amount<=0){toast('Indica un concepto y un importe válido.',true);return;}
+      const receipt=$('#expenseReceipt').value,labels={invoice:'Factura',receipt:'Ticket / recibo',note:'Nota / comprobante simple',none:'Sin justificante'};
+      const expense={id:crypto.randomUUID?crypto.randomUUID():`exp-${Date.now()}`,concept,amount:Math.round(amount*100)/100,date:$('#expenseDate').value||new Date().toISOString().slice(0,10),category:$('#expenseCategory').value,supplier:$('#expenseSupplier').value.trim(),method:$('#expenseMethod').value,receipt,receiptLabel:labels[receipt],note:$('#expenseNote').value.trim(),createdAt:Date.now()};
+      await commit({type:'expense.create',expense});toast('Gasto registrado'+(expense.method==='cash'?' · salida de caja contabilizada':''));
+    }
+    else if (action === 'save-replenishment') {
+      const inventory=state.inventory.map(item=>({...item,avgWeeklyUse:Number($(`[data-stock-field="avgWeeklyUse"][data-id="${item.id}"]`)?.value||0),supplier:$(`[data-stock-field="supplier"][data-id="${item.id}"]`)?.value.trim()||'',deliveryDays:Number($(`[data-stock-field="deliveryDays"][data-id="${item.id}"]`)?.value??7),alertDays:Number($(`[data-stock-field="alertDays"][data-id="${item.id}"]`)?.value??2)}));
+      await commit({type:'inventory.update',inventory});toast('Alertas y parámetros de reposición guardados');
+    }
+        else if (action === 'inventory-add') openInventoryEditor();
     else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
-    else if (action === 'save-inventory-item') { const item={id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
+    else if (action === 'recipe-edit') openRecipeEditor(button.dataset.menuId);
+    else if (action === 'save-inventory-item') { const previous=state.inventory.find(i=>i.id===button.dataset.id)||{}; const item={...previous,id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
     else if (action === 'inventory-scan') { $('#inventoryImage')?.click(); }
+    else if (action === 'barcode-add') { const code=$('#barcodeInput')?.value.trim(); if(!code){toast('Introduce un código de barras.',true);return;} openInventoryEditor(null,{id:'barcode-'+Date.now(),name:'',kind:'food',unit:'unidades',quantity:1,expiry:'',lot:'',barcode:code}); }
     else if (action === 'generate-insights') await generateInsights();
     else if (action === 'split-pay') {
       const order = state.orders.find(o=>o.id===button.dataset.id); if (!order) return;
       const count = Number($('#splitCount')?.value || 2); const pending = Number(order.remainingTotal ?? order.total);
       const already=Number(order.splitPaidCount||0); const amount = Math.round((pending/Math.max(1,count-already))*100)/100;
-      await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count});
+      const result=await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count});
+      if (result.error) { toast(`No se pudo registrar el pago: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
+      if (isCashMethod(button.dataset.method)) openCashDrawer({reason:'pago parcial'});
       closeModal(); toast(`Pago parcial de ${money(amount)} registrado`);
     }
   }
 
+  const EU_ALLERGENS = [
+    ['gluten','Cereales con gluten',['trigo','cebada','centeno','avena','espelta','kamut','gluten']],
+    ['crustaceans','Crustáceos',['crustáceo','gamba','langostino','cangrejo','bogavante','camarón']],
+    ['eggs','Huevos',['huevo','clara de huevo','yema']],
+    ['fish','Pescado',['pescado','anchoa','atún','bacalao','salmón','merluza']],
+    ['peanuts','Cacahuetes',['cacahuete','maní']],
+    ['soy','Soja',['soja','soya','lecitina de soja']],
+    ['milk','Leche y derivados (incluida lactosa)',['leche','lactosa','suero lácteo','caseína','mantequilla','nata','queso','yogur']],
+    ['nuts','Frutos de cáscara',['almendra','avellana','nuez','anacardo','pistacho','nuez de macadamia','pacana','coquito']],
+    ['celery','Apio',['apio']],
+    ['mustard','Mostaza',['mostaza']],
+    ['sesame','Sésamo',['sésamo','ajonjolí']],
+    ['sulphites','Dióxido de azufre y sulfitos',['sulfito','dióxido de azufre','e220','e221','e222','e223','e224','e225','e226','e227','e228']],
+    ['lupin','Altramuces',['altramuz','altramuces']],
+    ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira']]
+  ];
+  function detectAllergens(ingredients='') {
+    const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[̀-ͯ]/g,'');
+    return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[̀-ͯ]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
+  }
+  function allergenLabels(items=[]) { return items.map(a=>typeof a==='string'?a:(a.label||a.id)).filter(Boolean); }
+
   function openInventoryEditor(id=null, draft=null) {
     const item = draft || state.inventory.find(i=>i.id===id) || {id:`inv-${Date.now()}`,name:'',kind:'food',unit:'unidades',quantity:0,expiry:'',opened:'',postOpenDays:0,avgPerDay:0};
-    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${Number(item.quantity||0)}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit||'unidades')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${Number(item.totalMl||700)}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${Number(item.servingMl||50)}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${Number(item.remainingMl||item.totalMl||700)}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${item.quantity??''}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${item.totalMl??''}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${item.servingMl??''}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${item.remainingMl??item.totalMl??''}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" type="number" min="0" step="0.0001" value="${item.costPerUnit??''}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(esc).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+  }
+
+  async function readBarcodeFromImage(file) {
+    if (!('BarcodeDetector' in window) || !window.createImageBitmap) return '';
+    try {
+      const detector = new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e']});
+      const bitmap = await createImageBitmap(file);
+      const codes = await detector.detect(bitmap);
+      bitmap.close?.();
+      return codes[0]?.rawValue || '';
+    } catch (_) { return ''; }
   }
 
   async function scanInventoryImage(file, task) {
@@ -614,8 +1314,10 @@
       const response=await fetch(`/api/ai/inventory?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({image:base64,mimeType:file.type||'image/jpeg',task})});
       const data=await response.json(); if(!response.ok) throw new Error(data.error||'No se pudo analizar la imagen');
       const d=data.result||{};
-      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'Producto detectado',kind:task==='bottle'?'bottle':'food',unit:d.unit||'unidades',quantity:Number(d.quantity||1),expiry:d.expiry||'',totalMl:Number(d.totalMl||700),servingMl:Number(d.servingMl||50),remainingMl:Number(d.remainingMl||d.estimatedRemainingMl||d.totalMl||700),postOpenDays:Number(d.postOpenDays||0)});
-      toast('Lectura completada. Revisa los campos antes de guardar.');
+      if(d.confidence==='needs_review' && result){result.innerHTML=`<div class="inline-note">La IA no pudo separar todos los campos. Revisa la lectura antes de guardar: ${esc(d.notes||'No se obtuvo texto legible.')}</div>`;}
+      const barcode=d.barcode||await readBarcodeFromImage(file);
+      openInventoryEditor(null,{id:`scan-${Date.now()}`,name:d.name||d.product||'',kind:task==='bottle'?'bottle':'food',unit:d.unit||'',quantity:d.quantity??'',expiry:d.expiry||'',totalMl:d.totalMl??'',servingMl:'',remainingMl:d.remainingMl??d.estimatedRemainingMl??'',postOpenDays:d.postOpenDays??'',lot:d.lot||'',ingredients:d.ingredients||'',allergens:detectAllergens(d.ingredients||''),rawText:d.rawText||d.notes||'',barcode});
+      toast('Lectura recibida. Revisa los campos y el texto original antes de guardar.');
     } catch(e){if(result)result.innerHTML=`<div class="inline-note">${esc(e.message)}. Comprueba la configuración de Workers AI y vuelve a intentarlo.</div>`;toast(e.message,true);}
   }
 
@@ -630,17 +1332,21 @@
       if (event.target.classList.contains('modal-backdrop')) closeModal();
       return;
     }
+    if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
-    if (target.dataset.category) { activeCategory = target.dataset.category; render(); return; }
+    if (target.dataset.category) { activeCategory = target.dataset.category; if(staffTableMode) renderTableOrderModal(); else render(); return; }
+    if(target.dataset.action==='package-edit'){openPackageEditor(target.dataset.menuId);return;}
     if (target.dataset.modifier) {
       const list = selectedMods[target.dataset.item] || [];
       selectedMods[target.dataset.item] = list.includes(target.dataset.modifier) ? list.filter(id => id !== target.dataset.modifier) : [...list, target.dataset.modifier];
-      renderCustomerOrder(); return;
+      if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder(); return;
     }
     if (target.dataset.addItem) { addItem(target.dataset.addItem); return; }
     if (target.dataset.table && !target.dataset.action) { openTable(target.dataset.table); return; }
     if (target.dataset.menuToggle) { await commit({ type:'menu.toggle', id:target.dataset.menuToggle }); toast('Disponibilidad actualizada'); return; }
+    if (target.dataset.menuInstantToggle) { await commit({ type:'menu.instant.toggle', id:target.dataset.menuInstantToggle }); toast('Pago inmediato actualizado'); return; }
+    if (target.dataset.settingsToggle) { const key=target.dataset.settingsToggle; await commit({ type:'settings.update', patch:{ [key]: !(state.settings?.[key]) } }); toast('Ajuste guardado'); return; }
     if (target.dataset.orderStatus) { await commit({ type:'order.status', id:target.dataset.orderStatus }); toast('Comanda aceptada'); return; }
     if (target.dataset.payOrder) { payOrder(target.dataset.payOrder); return; }
     if (target.dataset.orderItem !== undefined) {
@@ -649,15 +1355,19 @@
       return;
     }
     if (target.dataset.dismissCall) { await commit({ type:'call.dismiss', id:target.dataset.dismissCall }); return; }
-    if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); closeModal(); renderCustomerOrder(); if (cart.length) openCart(); return; }
+    if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); if(staffTableMode) renderTableOrderModal(); else { closeModal(); renderCustomerOrder(); if(cart.length) openCart(); } return; }
     if (target.dataset.method && target.dataset.action !== 'split-pay') {
-      await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
+      const result=await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
+      if (result.error) { toast(`No se pudo registrar el cobro: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
+      if (isCashMethod(target.dataset.method)) openCashDrawer({reason:'cobro'});
       closeModal(); toast('Cobro registrado'); return;
     }
+    if(target.dataset.action==='package-add-course'){addPackageCourseField();return;}
+    if(target.dataset.action==='package-save'){await savePackageEditor();return;}
     if (target.dataset.action) { await handleAction(target); return; }
   });
 
-  document.addEventListener('change', async event => {
+  document.addEventListener('change', async event => {const sel=event.target.closest('[data-package-course]');if(sel){const itemId=sel.dataset.packageItem,courseId=sel.dataset.packageCourse;packageSelections[itemId]=packageSelections[itemId]||{};if(sel.value)packageSelections[itemId][courseId]=sel.value;else delete packageSelections[itemId][courseId];if(staffTableMode)renderTableOrderModal();else renderCustomerOrder();return;}
     const input = event.target;
     if (input.id === 'splitCount') { const order = state.orders.find(o=>o.id===modalOrderId); if(order) $('#splitAmount').value=money((Number(order.remainingTotal ?? order.total))/Math.max(1,Number(input.value)-Number(order.splitPaidCount||0))); }
     if (input.id === 'inventoryImage' || input.id === 'bottleImage') { if(input.files?.[0]) await scanInventoryImage(input.files[0], input.id==='bottleImage'?'bottle':'invoice'); }
@@ -672,7 +1382,57 @@
   window.addEventListener('offline', () => { setConnection(false); toast('Trabajando sin conexión', true); });
   window.addEventListener('focus', () => { if (navigator.onLine) loadRemoteState(); });
 
-  updateHeader();
-  render();
-  loadRemoteState();
+  // Demo-only visual login for the protected staging Worker. This is NOT real authentication.
+  const demoLoginRequired = location.hostname.startsWith('kouzina-hub-mvp-staging.')
+    && sessionStorage.getItem('kouzina-demo-admin') !== '1';
+
+  function renderDemoLogin() {
+    $('#topbar').hidden = true;
+    $('#appFooter').hidden = true;
+    $('#main').innerHTML = `
+      <section style="min-height:72vh;display:grid;place-items:center;padding:28px 16px">
+        <form id="demoAdminLogin" style="width:min(100%,420px);background:var(--panel,#fff);border:1px solid var(--line,#e5e7eb);border-radius:22px;padding:32px;box-shadow:0 18px 60px rgba(0,0,0,.10)">
+          <div style="font-size:12px;font-weight:800;letter-spacing:.16em;color:var(--muted);margin-bottom:12px">KOUZINA HUB · STAGING DEMO</div>
+          <h1 style="margin:0 0 8px;font-size:28px">Bienvenida</h1>
+          <p style="color:var(--muted);margin:0 0 24px">Accede al panel de administración para la demostración.</p>
+          <label for="demoUsername" style="display:block;font-weight:650;margin:0 0 7px">Usuario</label>
+          <input id="demoUsername" name="username" autocomplete="username" required value="admin" style="width:100%;box-sizing:border-box;margin-bottom:16px">
+          <label for="demoPassword" style="display:block;font-weight:650;margin:0 0 7px">Contraseña</label>
+          <input id="demoPassword" name="password" type="password" autocomplete="current-password" required placeholder="Introduce la contraseña" style="width:100%;box-sizing:border-box;margin-bottom:18px">
+          <p id="demoLoginError" role="alert" style="color:#b42318;min-height:20px;margin:0 0 12px"></p>
+          <button class="btn btn-primary" type="submit" style="width:100%">Entrar al panel</button>
+          <p style="font-size:12px;color:var(--muted);margin:18px 0 0">Acceso temporal de demostración. No utilizar con datos reales.</p>
+        </form>
+      </section>`;
+  }
+
+  document.addEventListener('submit', event => {
+    if (event.target.id !== 'demoAdminLogin') return;
+    event.preventDefault();
+    const username = $('#demoUsername').value.trim();
+    const password = $('#demoPassword').value;
+    if (username !== 'admin' || password !== 'admin123') {
+      $('#demoLoginError').textContent = 'Usuario o contraseña incorrectos.';
+      return;
+    }
+    sessionStorage.setItem('kouzina-demo-admin', '1');
+    $('#topbar').hidden = false;
+    $('#appFooter').hidden = false;
+    edition = 'owner';
+    view = 'owner';
+    updateHeader();
+    render();
+    loadRemoteState();
+  });
+
+  if (demoLoginRequired) renderDemoLogin();
+  else {
+    if (location.hostname.startsWith('kouzina-hub-mvp-staging.')) {
+      edition = 'owner';
+      view = 'owner';
+    }
+    updateHeader();
+    render();
+    loadRemoteState();
+  }
 })();

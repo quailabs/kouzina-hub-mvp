@@ -1,3 +1,10 @@
+# Hardware de sala (impresoras y cajón)
+- Cajón portamonedas: pulso ESC p por el puerto DK de la impresora de Caja tras cada cobro en efectivo confirmado (total, por mesa o parcial). Botón de prueba en Hardware.
+- Tildes, ñ, ¿¡ y € en los tiques: páginas de códigos CP858 (por defecto) y WPC1252, con modo "sin tildes" de respaldo. Ancho 58/80 mm y baudios configurables.
+- Impresión automática de comandas de cocina desde un dispositivo designado (pedidos QR al entrar, pedidos del equipo al enviarlos a cocina), sin duplicados.
+- Kouzina Print Bridge (`bridge/`): servicio local Node sin dependencias para impresoras de red (RAW 9100) con código de vinculación, solo IP privadas, cola y reintentos.
+- La cuenta impresa indica "Cuenta provisional · no válida como factura".
+
 # Kouzina Hub MVP — actualización de módulos
 
 ## Extensiones incorporadas
