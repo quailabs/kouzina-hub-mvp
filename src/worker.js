@@ -28,7 +28,18 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:false}, updatedAt:Date.now() };
+}
+// Instant payment: a menu item (or the whole menu, via settings.instantPaymentAll) can skip the
+// kitchen entirely and go straight to the "Listos para cobrar" list. Shared logic so the server
+// (here) and the client's offline mirror (public/app.js) never disagree on which orders qualify.
+function isInstantMenuItem(state, itemId) {
+  if (state.settings?.instantPaymentAll === true) return true;
+  for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found.instantPayment === true; }
+  return false;
+}
+function allItemsInstant(state, items) {
+  return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
@@ -167,6 +178,13 @@ export class RestaurantRoom {
         order.pickupCode = order.tableId === 'Para recoger' ? String(order.pickupCode || '').replace(/[^0-9]/g,'').slice(0,4) : null;
         order.pickupArrived = false;
         order.source = order.source === 'staff' ? 'staff' : 'qr';
+        if (allItemsInstant(this.state, order.items)) {
+          order.instant = true;
+          order.status = 'ready';
+          order.items = order.items.map(item => ({ ...item, done:true }));
+        } else {
+          order.instant = false;
+        }
         this.state.orders.unshift(order);
         break;
       }
@@ -262,6 +280,20 @@ export class RestaurantRoom {
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
         if (!selected) return 'Menu item not found';
         selected.available = selected.available === false;
+        break;
+      }
+      case 'menu.instant.toggle': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
+        if (!selected) return 'Menu item not found';
+        selected.instantPayment = selected.instantPayment !== true;
+        break;
+      }
+      case 'settings.update': {
+        const patch = action.patch;
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return 'Invalid settings';
+        this.state.settings = this.state.settings || { instantPaymentAll:false };
+        if ('instantPaymentAll' in patch) this.state.settings.instantPaymentAll = patch.instantPaymentAll === true;
         break;
       }
       case 'recipes.update':

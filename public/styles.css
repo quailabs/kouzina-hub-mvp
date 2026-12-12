@@ -142,6 +142,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 .admin-menu-main span{color:var(--muted);font-size:10px}
 .stock-toggle{border:1px solid var(--line);background:var(--paper-2);color:var(--muted);border-radius:9px;padding:7px 9px;font-size:10px;font-weight:800;white-space:nowrap}
 .stock-toggle.is-off{background:var(--red-soft);color:var(--red);border-color:transparent}
+.stock-toggle.is-on{background:var(--green-soft);color:var(--green-dark);border-color:transparent}
 .simple-stock{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
 .stock-card{border:1px solid var(--line);border-radius:12px;padding:11px;background:var(--paper-2)}
 .stock-card label{font-size:10px;color:var(--muted);display:block;margin-bottom:5px}
