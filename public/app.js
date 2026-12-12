@@ -68,7 +68,7 @@
   let offline = !navigator.onLine;
 
   function defaultState() {
-    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{ instantPaymentAll:false }, updatedAt: Date.now() };
+    return { menu: structuredClone(DEFAULT_MENU), tables: structuredClone(DEFAULT_TABLES), orders: [], paid: [], calls: [], inventory: structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{ instantPaymentAll:true }, updatedAt: Date.now() };
   }
 
   // Instant payment: shared with src/worker.js's apply() so the offline mirror below never
@@ -701,7 +701,7 @@
       case 'menu.package.update': {const item=findMenuItem(action.itemId);if(item){item.kind='package';item.price=Number(action.price)||0;item.courses=action.courses||[];}break;}
       case 'menu.instant.toggle': { const item = findMenuItem(action.id); if (item) item.instantPayment = item.instantPayment !== true; break; }
       case 'settings.update': {
-        state.settings = state.settings || { instantPaymentAll:false };
+        state.settings = state.settings || { instantPaymentAll:true };
         const patch = action.patch || {};
         if ('instantPaymentAll' in patch) state.settings.instantPaymentAll = patch.instantPaymentAll === true;
         break;
@@ -748,7 +748,7 @@
   }
 
   function normalizeRemoteState(remote) {
-    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], expenses:Array.isArray(remote.expenses) ? remote.expenses : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [], settings:{ instantPaymentAll:false, ...(remote.settings && typeof remote.settings === 'object' ? remote.settings : {}) } };
+    return { ...defaultState(), ...remote, menu:Array.isArray(remote.menu) ? remote.menu : structuredClone(DEFAULT_MENU), tables:Array.isArray(remote.tables) ? remote.tables : structuredClone(DEFAULT_TABLES), orders:Array.isArray(remote.orders) ? remote.orders : [], paid:Array.isArray(remote.paid) ? remote.paid : [], calls:Array.isArray(remote.calls) ? remote.calls : [], expenses:Array.isArray(remote.expenses) ? remote.expenses : [], inventory:Array.isArray(remote.inventory) ? remote.inventory : structuredClone(DEFAULT_INVENTORY), recipes:Array.isArray(remote.recipes) ? remote.recipes : [], settings:{ instantPaymentAll:true, ...(remote.settings && typeof remote.settings === 'object' ? remote.settings : {}) } };
   }
 
   async function loadRemoteState() {

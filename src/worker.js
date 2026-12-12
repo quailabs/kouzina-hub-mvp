@@ -28,7 +28,7 @@ const DEFAULT_INVENTORY = [
 ];
 
 function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:false}, updatedAt:Date.now() };
+  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:true}, updatedAt:Date.now() };
 }
 // Instant payment: a menu item (or the whole menu, via settings.instantPaymentAll) can skip the
 // kitchen entirely and go straight to the "Listos para cobrar" list. Shared logic so the server
@@ -135,6 +135,9 @@ export class RestaurantRoom {
       this.state = state;
       const dailyMenu=this.state.menu.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');
       if(dailyMenu&&!dailyMenu.kind){const seed=DEFAULT_MENU.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');if(seed)Object.assign(dailyMenu,structuredClone(seed));await ctx.storage.put('state',this.state);}
+      // One-time migration: shops seeded before Instant payment existed have no `settings` at
+      // all yet. Default it on, same as a brand-new shop now gets from initialState().
+      if (!this.state.settings) { this.state.settings = { instantPaymentAll:true }; await ctx.storage.put('state', this.state); }
     });
   }
 
