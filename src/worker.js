@@ -43,6 +43,8 @@ function isInstantMenuItem(state, itemId) {
 function allItemsInstant(state, items) {
   return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
+const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update']);
+function timingSafeEqualStr(a, b) { let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
 }
@@ -158,9 +160,15 @@ export class RestaurantRoom {
       return new Response(null, { status:101, webSocket:client });
     }
     if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
+    if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
     if (url.pathname === '/api/action' && request.method === 'POST') {
       let action;
       try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
+      // Local con servidor propio (Kouzina Local): la nube es una copia. Cobros y
+      // facturación solo se hacen en el local; lo demás se aplica aquí para que
+      // se vea al momento y se deja en el buzón para que el local lo recoja.
+      const hubManaged = this.state.hub?.managed === true;
+      if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
       this.newInvoices = [];
       const snapshot = structuredClone(this.state);
       const error = this.apply(action);
@@ -169,6 +177,11 @@ export class RestaurantRoom {
       // queda un cobro sin su registro de facturación ni al revés.
       const entries = { state:this.state };
       for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+      if (hubManaged) {
+        const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
+        inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
+        entries['hub:inbox'] = inbox.slice(-2000);
+      }
       await this.ctx.storage.put(entries);
       this.broadcast();
       if (this.newInvoices.length) await this.scheduleSubmission();
@@ -373,6 +386,42 @@ export class RestaurantRoom {
     return null;
   }
 
+  // --- Kouzina Local: sincronización con el servidor del local ------------
+  async handleHub(request, url) {
+    const secret = String(this.env?.KOUZINA_HUB_SECRET || '');
+    const given = String(request.headers.get('x-kouzina-hub') || '');
+    if (!secret) return json({error:'La nube no tiene configurado KOUZINA_HUB_SECRET'},503);
+    if (given.length !== secret.length || !timingSafeEqualStr(given, secret)) return json({error:'Clave del servidor local incorrecta'},401);
+    if (url.pathname === '/api/hub/adopt' && request.method === 'POST') {
+      // Alta del servidor local: se lleva el estado y el registro de facturas
+      // de la nube y, desde ese momento, la nube deja de cobrar y de remitir.
+      const invoices = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()];
+      this.state.hub = { managed:true, lastSnapshotAt:Date.now(), version:'' };
+      await this.ctx.storage.put({ state:this.state, 'hub:inbox':[] });
+      this.broadcast();
+      return json({ state:this.state, invoices });
+    }
+    if (url.pathname === '/api/hub/inbox' && request.method === 'GET') return json({ items:(await this.ctx.storage.get('hub:inbox')) || [] });
+    if (url.pathname === '/api/hub/snapshot' && request.method === 'PUT') {
+      let body; try { body = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
+      if (!body?.state || !Array.isArray(body.state.orders) || !Array.isArray(body.state.menu)) return json({error:'Estado no válido'},400);
+      const ack = new Set(Array.isArray(body.ack) ? body.ack : []);
+      let inbox = ((await this.ctx.storage.get('hub:inbox')) || []).filter(item => !ack.has(item.id));
+      this.state = { ...body.state, hub:{ managed:true, lastSnapshotAt:Date.now(), version:String(body.hub?.version || '') } };
+      // Lo que llegó a la nube después de que el local leyera el buzón sigue visible.
+      for (const item of inbox) { const copy = structuredClone(item.action); const snapshot = structuredClone(this.state); if (this.apply(copy)) this.state = snapshot; }
+      await this.ctx.storage.put({ state:this.state, 'hub:inbox':inbox });
+      this.broadcast();
+      return json({ ok:true, pending:inbox.length });
+    }
+    if (url.pathname === '/api/hub/snapshot' && request.method === 'DELETE') {
+      this.state.hub = { managed:false };
+      await this.ctx.storage.put('state', this.state);
+      return json({ ok:true });
+    }
+    return json({error:'Not found'},404);
+  }
+
   // --- Remisión a la AEAT -------------------------------------------------
   aeatConfigProblem() {
     if (!this.env?.AEAT_CERT?.fetch) return 'Certificado de la AEAT no configurado (binding AEAT_CERT)';
@@ -382,7 +431,8 @@ export class RestaurantRoom {
   }
   async scheduleSubmission() {
     const flow = this.state.vfFlow;
-    if (!this.state.vfQueue?.length || flow.paused) return;
+    // En la nube de un local con servidor propio, la remisión la hace el local.
+    if (!this.state.vfQueue?.length || flow?.paused || (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL)) return;
     // Control de flujo de la AEAT: enviar al cumplirse el tiempo de espera o al
     // acumular 1000 registros, lo que ocurra antes.
     const at = this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0));
@@ -394,7 +444,7 @@ export class RestaurantRoom {
     await this.submitPending();
   }
   async submitPending() {
-    if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused) return { ok:true, sent:0 };
+    if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused || (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL)) return { ok:true, sent:0 };
     const problem = this.aeatConfigProblem();
     if (problem) { this.state.vfFlow.lastError = problem; await this.ctx.storage.put('state', this.state); this.broadcast(); return { ok:false, error:problem }; }
     this.submitting = true;

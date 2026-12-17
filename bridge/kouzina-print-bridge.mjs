@@ -29,7 +29,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 
 export const VERSION = '1.1.0';
-const CONFIG_PATH = process.env.KOUZINA_BRIDGE_CONFIG || path.join(os.homedir(), '.kouzina-print-bridge.json');
+export const CONFIG_PATH = process.env.KOUZINA_BRIDGE_CONFIG || path.join(os.homedir(), '.kouzina-print-bridge.json');
 const MAX_JOB_BYTES = 512 * 1024;
 
 export function loadOrCreateConfig(file = CONFIG_PATH) {
