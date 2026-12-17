@@ -27,6 +27,10 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Worker API con Durable Object SQLite para estado persistente y difusión en tiempo real por WebSocket entre dispositivos.
 - Los QR se generan mediante un servicio externo de imágenes QR; sustituirlo por generación local o un proveedor propio antes de una operación con requisitos estrictos de privacidad/disponibilidad.
 
+- Compras y márgenes: margen por plato, alertas de subida de precio, proveedores, pedidos y recepción con foto del albarán comparada con el pedido.
+- Asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
+- Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
+
 ## Fuera del MVP
 
 Cobro online y facturación electrónica (VeriFactu en preparación). El OCR/VLM, inventario, cálculo de raciones, Insights IA y división sencilla de cuenta ya están incorporados en esta ampliación. El pago con tarjeta se registra aquí después de cobrarlo en el terminal habitual; este proyecto no procesa tarjetas.
@@ -53,6 +57,17 @@ Para desarrollo con emulación local: `npx wrangler@latest dev`.
 - Cliente en mesa: `/?shop=el-rincon&pedido=1&mesa=B1`.
 - Recogida: `/?shop=el-rincon&pedido=1&llevar=1`.
 - Para cada mesa, usa `Ver QR de carta` en Salón y genera un enlace con la mesa preseleccionada.
+
+## Carta en vídeo
+
+1. No hay que crear nada a mano: `wrangler.jsonc` declara el binding R2 `MEDIA` sin nombre de bucket y Wrangler (4.45 o posterior, el `npx wrangler@latest` de abajo) lo crea y enlaza en el primer `deploy`, uno para producción y otro para staging. Si algún día se quiere un nombre fijo, añade `"bucket_name"` al binding.
+2. Opcional, para generar vídeos con IA: crea una clave en fal.ai y guárdala como secreto:
+   `npx wrangler secret put FAL_KEY` (y `--env staging`). Sin la clave, la subida de fotos y vídeos funciona igual y el botón de IA avisa de que no está configurado.
+   - Modelo por defecto: `fal-ai/kling-video/v3/turbo/standard/image-to-video`. Se puede cambiar con la variable `FAL_VIDEO_MODEL` (cualquier modelo image-to-video de fal que acepte `prompt`, `image_url` y `duration`) y la duración con `FAL_VIDEO_SECONDS`.
+   - Cupo: 10 vídeos IA por restaurante y día (`settings.aiVideoDailyLimit`).
+3. En la vista Carta, pulsa **🎬 Foto y vídeo** en cada producto.
+
+Recomendaciones de vídeo: vertical 9:16, 5–15 s, MP4 H.264. En iPhone, Ajustes › Cámara › Formatos › Más compatible (los .mov HEVC no se ven en muchos Android). El vídeo no se transcodifica; si se necesitan vídeos largos o calidades adaptativas, cambiar R2 por Cloudflare Stream.
 
 ## OCR/VLM e Insights IA
 
