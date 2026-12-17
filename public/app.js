@@ -377,12 +377,12 @@
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
       <div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>
       <div class="management-grid hardware-grid">${config.map(item=>{
-        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network'].includes(item.connection);
+        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network','system'].includes(item.connection);
         return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
           <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
           <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
-          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option></select></div>
-          <div class="form-field"><label for="hw-${item.id}-address">IP / identificador local</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="system" ${item.connection==='system'?'selected':''}>USB con driver de Windows/Mac (vía Print Bridge)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
           <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
           <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
@@ -397,10 +397,10 @@
         <label class="mod-label"><input id="dev-autoprint" type="checkbox" ${device.autoPrintKitchen?'checked':''}> Imprimir automáticamente las comandas de cocina desde este dispositivo</label>
         <p class="management-footnote">Actívalo en un solo dispositivo del local (el que está junto a la impresora de cocina o tiene el Print Bridge). Se imprimen los pedidos QR al entrar y los del equipo al pulsar "Enviar a cocina". Los de pago inmediato no se imprimen. Debe quedarse esta pantalla abierta.</p>
       </section>
-      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Se instala una vez en un ordenador del local con Node.js: <code>node bridge/kouzina-print-bridge.mjs</code>. Al arrancar muestra un código de vinculación.</p></div><span class="dev-pill">Red</span></div>
+      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Imprime en impresoras de red y en impresoras USB instaladas en el ordenador (Windows o Mac). En Windows se instala con doble clic en <code>INSTALAR.cmd</code> y arranca solo al encender; el instalador muestra el código de vinculación.</p></div><span class="dev-pill">Red</span></div>
         <div class="form-field"><label for="dev-bridge-url">Dirección del Print Bridge</label><input id="dev-bridge-url" value="${esc(device.bridgeUrl)}" placeholder="http://127.0.0.1:9101"></div>
         <div class="form-field"><label for="dev-bridge-token">Código de vinculación</label><input id="dev-bridge-token" value="${esc(device.bridgeToken)}" placeholder="Lo muestra el Print Bridge al arrancar" autocomplete="off"></div>
-        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión con el Print Bridge</button></div>
+        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button></div>
         <div class="inline-note">Usa Chrome o Edge. Safari no permite que una web hable con servicios locales.</div>
       </section>`;
   }
@@ -555,20 +555,55 @@
   }
   async function writeBridge(config, bytes) {
     const device = getDevicePrintSettings();
-    if (!config.address) throw new Error(`falta la IP de la impresora de ${config.name}`);
+    const system = config.connection === 'system';
+    if (!config.address) throw new Error(system ? `elige la impresora del ordenador para ${config.name}` : `falta la IP de la impresora de ${config.name}`);
     if (!device.bridgeToken) throw new Error('falta el código de vinculación del Print Bridge (Hardware e impresoras)');
     let response;
     try {
       response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}/print`, {
         method:'POST',
         headers:{ 'content-type':'application/json', 'x-kouzina-token':device.bridgeToken },
-        body:JSON.stringify({ host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
+        body:JSON.stringify(system ? { printer:config.address, data:bytesToBase64(bytes), station:config.id } : { host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
       });
     } catch (_) {
       throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está arrancado?)');
     }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+  }
+  async function bridgeGet(pathname) {
+    const device = { ...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim() || getDevicePrintSettings().bridgeUrl, bridgeToken:$('#dev-bridge-token')?.value.trim() || getDevicePrintSettings().bridgeToken };
+    if (!device.bridgeToken) throw new Error('pon primero el código de vinculación del Print Bridge');
+    let response;
+    try { response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}${pathname}`, { headers:{ 'x-kouzina-token':device.bridgeToken } }); }
+    catch (_) { throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está instalado y arrancado?)'); }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+    return result;
+  }
+  // Asigna una impresora encontrada a una estación y guarda.
+  function assignPrinter(stationId, patch) {
+    const config = getHardwareConfig().map(item => item.id === stationId ? { ...item, ...patch, enabled:true, protocol:'escpos' } : item);
+    localStorage.setItem(HARDWARE_KEY, JSON.stringify(config));
+    closeModal(); renderHardware();
+    toast(`Impresora asignada a ${HARDWARE_STATIONS.find(s => s.id === stationId)?.name}. Pulsa "Probar impresión".`);
+  }
+  async function openPrinterFinder(kind) {
+    showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Buscando impresoras de red…' : 'Impresoras de este ordenador'}</h2><p>${kind === 'scan' ? 'Puede tardar unos segundos.' : 'Leyendo las impresoras instaladas…'}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="loader"></div>`);
+    try {
+      const { printers = [] } = await bridgeGet(kind === 'scan' ? '/scan' : '/printers');
+      const stations = HARDWARE_STATIONS.map(st => st);
+      const rows = printers.map((p, i) => {
+        const label = kind === 'scan' ? `${p.host}:${p.port}` : p.name;
+        const detail = kind === 'scan' ? 'Impresora de red (puerto 9100 abierto)' : [p.driver, p.port].filter(Boolean).join(' · ');
+        return `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(label)}</strong><span>${esc(detail)}</span></div><div class="modal-actions">${stations.map(st => `<button class="btn btn-small" data-action="assign-printer" data-kind="${kind}" data-index="${i}" data-station="${st.id}">${esc(st.name)}</button>`).join('')}</div></div>`;
+      }).join('');
+      window.__kzFound = printers;
+      showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Impresoras de red encontradas' : 'Impresoras de este ordenador'}</h2><p>Elige a qué estación asignar cada una.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red. Comprueba que está encendida y conectada al mismo router, o escribe su IP a mano.' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
+    } catch (error) {
+      showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
+    }
   }
   // Una cola por estación: dos tiques seguidos nunca se mezclan en el puerto.
   const stationQueues = new Map();
@@ -586,7 +621,7 @@
     const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width });
     try {
       if (['usb','serial'].includes(config.connection)) await writeSerial(config, bytes, { interactive });
-      else if (config.connection === 'network') await writeBridge(config, bytes);
+      else if (['network','system'].includes(config.connection)) await writeBridge(config, bytes);
       else return fail('Bluetooth todavía no está soportado; usa USB o red');
       if (!silent) toast('Ticket enviado a la impresora.');
       return true;
@@ -1066,6 +1101,8 @@
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
+          // En Hardware no se repinta: borraría lo que se está escribiendo.
+          if (view === 'hardware') { setTimeout(autoPrintKitchen, 0); return; }
           render();
         }
       } catch (_) {}
@@ -1140,10 +1177,15 @@
       try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
       catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }
     }
+    else if (action === 'find-printers') { saveDevicePrintSettings({ bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||'' }); await openPrinterFinder(button.dataset.kind); }
+    else if (action === 'assign-printer') {
+      const found = (window.__kzFound || [])[Number(button.dataset.index)]; if (!found) return;
+      assignPrinter(button.dataset.station, button.dataset.kind === 'scan' ? { connection:'network', address:found.host, port:String(found.port||9100) } : { connection:'system', address:found.name, model:found.driver||'' });
+    }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
-      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); toast(`Print Bridge conectado (v${j.version||'?'}). Guarda la configuración.`); }
+      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); saveDevicePrintSettings({ bridgeUrl:device.bridgeUrl, bridgeToken:device.bridgeToken }); toast(`Print Bridge conectado (v${j.version||'?'}${j.features?.includes('system')?'':' · actualízalo para usar impresoras USB'}).`); }
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
     else if (action === 'print-test') {

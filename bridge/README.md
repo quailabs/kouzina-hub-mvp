@@ -1,38 +1,56 @@
 # Kouzina Print Bridge
 
-Servicio local para que Kouzina Hub imprima en **impresoras de red** (Ethernet/Wi-Fi, ESC/POS RAW en el puerto 9100). Las impresoras USB/serie no lo necesitan: imprimen directamente desde Chrome/Edge con Web Serial.
+Programa pequeño que se instala **una vez** en el ordenador de la barra o la caja. Recibe los tiques de Kouzina Hub y los manda a:
 
-## Instalación (una vez por local)
+- **Impresoras de red** (cable al router o wifi, puerto 9100).
+- **Impresoras USB instaladas en el ordenador** (Windows o Mac, con su driver). Es lo más habitual con Epson, Star, Bixolon o las chinas de 80 mm.
+- **Cajón portamonedas** enchufado a la impresora de tickets (conector tipo teléfono, RJ11/RJ12). Se abre con el mismo canal que la impresora.
 
-1. Instala Node.js 18 o superior en un ordenador del local que esté siempre encendido durante el servicio (puede ser el mismo de la caja).
-2. Copia esta carpeta y arranca:
-   ```
-   node kouzina-print-bridge.mjs
-   ```
-3. Copia el **código de vinculación** que aparece en pantalla.
-4. En Kouzina Hub → Owner → *Hardware e impresoras*:
-   - En cada estación de red: conexión "Ethernet / Wi-Fi", IP de la impresora (fíjala por DHCP en el router) y puerto 9100.
-   - En *Kouzina Print Bridge*: dirección `http://127.0.0.1:9101` y el código. Pulsa *Comprobar conexión* y *Guardar configuración*.
-   - Chrome puede pedir permiso para "acceder a dispositivos de la red local": acéptalo.
-5. Pulsa *Probar impresión* en cada estación.
+## Instalación en Windows (5 minutos)
 
-Para que arranque solo: en Windows, crea una tarea programada "Al iniciar sesión" con `node C:\ruta\kouzina-print-bridge.mjs`; en macOS/Linux, un servicio launchd/systemd.
+1. Instala la impresora en Windows con su driver, como cualquier impresora, e imprime una página de prueba desde Windows.
+2. Copia esta carpeta `bridge` al ordenador y haz **doble clic en `windows\INSTALAR.cmd`**.
+   - Si falta Node.js, lo instala solo (o abre la web para descargarlo).
+   - Deja el Bridge arrancado y configurado para que se inicie solo al encender el ordenador.
+   - Muestra el **código de vinculación** y la lista de impresoras instaladas.
+3. En ese mismo ordenador, abre Kouzina Hub en **Chrome o Edge** → Owner → **Hardware e impresoras**:
+   1. En *Kouzina Print Bridge*, pega el código y pulsa **Comprobar conexión**. Si Chrome pide permiso para "acceder a dispositivos de tu red local", acéptalo.
+   2. Pulsa **🖨 Impresoras de este ordenador (USB)** o **🔎 Buscar impresoras de red** y asigna cada impresora a Caja, Cocina o Barra con un clic.
+   3. En Caja, marca **Cajón portamonedas conectado** y pulsa **Guardar configuración**.
+   4. Pulsa **Probar impresión** en cada estación y **Probar cajón**.
+   5. Si los tiques salen con símbolos raros en lugar de tildes, cambia *Caracteres* a WPC1252, o a "Sin tildes" si sigue igual.
+4. En el dispositivo que debe imprimir las comandas, marca **Imprimir automáticamente las comandas de cocina desde este dispositivo**.
+
+Para desinstalarlo: `windows\DESINSTALAR.cmd`.
+
+### Si algo no imprime
+
+| Síntoma | Solución |
+|---|---|
+| "No se encuentra Kouzina Print Bridge" | El Bridge no está arrancado: vuelve a ejecutar `INSTALAR.cmd`. Chrome debe estar en el **mismo ordenador** que el Bridge. |
+| "La cola no acepta trabajos RAW" | Reinstala la impresora con el driver del fabricante o con "Generic / Text Only" (Panel de control → Impresoras → Agregar → Puerto USB001). |
+| Sale el tique pero no abre el cajón | El cajón debe ir enchufado a la impresora de **Caja**, en el conector DK. Revisa que el cable sea el del cajón y no un cable de teléfono. |
+| No encuentra impresoras de red | La impresora debe estar en el mismo router. Imprime su hoja de configuración (normalmente se mantiene pulsado FEED al encenderla) para ver su IP y escríbela a mano. |
+
+## macOS / Linux
+
+`node kouzina-print-bridge.mjs` (Node 18+). Las impresoras USB se usan a través de CUPS (`lp -o raw`).
 
 ## Variables opcionales
 
 | Variable | Por defecto | Uso |
 |---|---|---|
 | `KOUZINA_BRIDGE_PORT` | `9101` | Puerto local |
-| `KOUZINA_BRIDGE_HOST` | `127.0.0.1` | Solo cambia si las tablets deben imprimir a través de este ordenador (entonces usa `0.0.0.0` y pon su IP en las tablets) |
-| `KOUZINA_ALLOWED_ORIGINS` | (todas) | Lista separada por comas de webs autorizadas, p. ej. `https://kouzina-hub-mvp.example.workers.dev` |
-| `KOUZINA_BRIDGE_CONFIG` | `~/.kouzina-print-bridge.json` | Dónde se guarda el código |
+| `KOUZINA_BRIDGE_HOST` | `127.0.0.1` | Usa `0.0.0.0` solo si las tablets deben imprimir a través de este ordenador; en ese caso pon su IP en las tablets |
+| `KOUZINA_ALLOWED_ORIGINS` | (todas) | Webs autorizadas, separadas por comas |
+| `KOUZINA_BRIDGE_CONFIG` | `~/.kouzina-print-bridge.json` | Dónde se guarda el código de vinculación, que se mantiene entre reinicios |
 
 ## Seguridad
 
-- Exige el código de vinculación en cada petición.
-- Solo envía a IP privadas (10.x, 172.16–31.x, 192.168.x): no sirve como pasarela hacia Internet.
-- Cola por impresora y 3 reintentos con espera creciente (impresora sin papel o reiniciándose).
+- Exige el código de vinculación en cada petición y solo escucha en el propio ordenador.
+- Solo imprime en IP privadas o en impresoras que estén instaladas en el ordenador.
+- Tiene una cola por impresora y reintenta los envíos fallidos.
 
 ## Pruebas
 
-`node test-bridge.mjs` simula una impresora TCP y comprueba autenticación, CORS/Private Network Access, envío, bloqueo de IP públicas y reintentos.
+`node test-bridge.mjs`
