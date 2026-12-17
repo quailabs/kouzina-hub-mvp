@@ -1,4 +1,5 @@
 import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
+import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
 import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
@@ -61,11 +62,15 @@ export default {
         });
       }
     }
+    if (url.pathname.startsWith('/media/')) return serveMedia(request, env);
     if (url.pathname.startsWith('/api/')) {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
       const room = env.RESTAURANT_ROOM.get(id);
       if (url.pathname === '/api/ai/inventory' && request.method === 'POST') return handleInventoryVision(request, env);
+      if (url.pathname === '/api/media') return handleMedia(request, env, room, shop);
+      if (url.pathname === '/api/ai/video' && request.method === 'POST') return startVideoJob(request, env, room, shop);
+      if (url.pathname === '/api/ai/video/status' && request.method === 'GET') return pollVideoJob(request, env, room, shop);
       if (url.pathname === '/api/ai/insights' && request.method === 'POST') {
         if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
         const body = await request.json().catch(()=>({}));
@@ -343,11 +348,30 @@ export class RestaurantRoom {
         selected.instantPayment = selected.instantPayment !== true;
         break;
       }
+      case 'menu.media.update': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.itemId);
+        if (!selected) return 'Menu item not found';
+        const patch = sanitizeMediaPatch(action.patch);
+        if (!patch) return 'Invalid media';
+        for (const [key, value] of Object.entries(patch)) { if (value === null) delete selected[key]; else selected[key] = value; }
+        break;
+      }
+      case 'ai.video.reserve': {
+        // Cupo diario de vídeos con IA por restaurante (servicio de pago).
+        const day = new Date(now).toISOString().slice(0, 10);
+        const limit = Math.max(0, Number(this.state.settings?.aiVideoDailyLimit ?? DEFAULT_DAILY_AI_VIDEOS));
+        const usage = this.state.aiVideoUsage?.day === day ? this.state.aiVideoUsage : { day, count:0 };
+        if (usage.count >= limit) return `Se ha alcanzado el límite diario de ${limit} vídeos con IA.`;
+        this.state.aiVideoUsage = { day, count: usage.count + 1 };
+        break;
+      }
       case 'settings.update': {
         const patch = action.patch;
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return 'Invalid settings';
         this.state.settings = this.state.settings || { instantPaymentAll:false };
         if ('instantPaymentAll' in patch) this.state.settings.instantPaymentAll = patch.instantPaymentAll === true;
+        if ('aiVideoDailyLimit' in patch) this.state.settings.aiVideoDailyLimit = Math.max(0, Math.min(200, Math.round(Number(patch.aiVideoDailyLimit) || 0)));
         break;
       }
       case 'recipes.update':

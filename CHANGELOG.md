@@ -1,3 +1,9 @@
+# Carta en vídeo
+- Foto y vídeo por producto, guardados en Cloudflare R2 (binding `MEDIA`) y servidos desde `/media/…` con soporte de Range (necesario para reproducir vídeo en Safari/iPhone).
+- Vista Carta (Owner/Team): botón "🎬 Foto y vídeo" por producto para subir foto (se reduce y convierte a JPG en el móvil) o vídeo (MP4/WebM/MOV, hasta 80 MB), cambiarlos o quitarlos.
+- "✨ Generar vídeo con IA desde la foto": clip de 5 s con Kling (fal.ai) a partir de la foto del plato. El trabajo queda guardado en el estado del restaurante y el vídeo se descarga a R2 al terminar. Cupo diario configurable (10 por defecto) para no disparar el gasto.
+- Carta del cliente: foto del plato en cada tarjeta y botón "Carta en vídeo", un visor vertical a pantalla completa (tipo reels) que reproduce el plato visible, con precio, alérgenos y botón "Añadir +" o "Elegir opciones" para los menús por tiempos.
+
 # Hardware de sala (impresoras y cajón)
 - Cajón portamonedas: pulso ESC p por el puerto DK de la impresora de Caja tras cada cobro en efectivo confirmado (total, por mesa o parcial). Botón de prueba en Hardware.
 - Tildes, ñ, ¿¡ y € en los tiques: páginas de códigos CP858 (por defecto) y WPC1252, con modo "sin tildes" de respaldo. Ancho 58/80 mm y baudios configurables.
