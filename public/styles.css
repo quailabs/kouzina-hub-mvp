@@ -273,3 +273,12 @@ body.reels-open{overflow:hidden}
 .media-preview img,.media-preview video{width:100%;height:100%;object-fit:cover}
 .media-ai-btn[disabled]{opacity:.5;cursor:not-allowed}
 .inline-note.is-warn{background:var(--red-soft);color:var(--red)}
+/* Compras y márgenes */
+.allergen-status.buy-bad{background:var(--red-soft);color:var(--red)}
+.buy-bad-text{color:var(--red)}
+.buy-row-bad td{background:#fdf3f2}
+.buy-order .row-actions{flex-wrap:wrap;justify-content:flex-end}
+.buy-order a.btn{text-decoration:none}
+.assistant-test{display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto;margin:12px 0;padding:10px;border-radius:12px;background:#ece5dd}
+.assistant-msg{align-self:flex-start;max-width:85%;padding:8px 10px;border-radius:10px;background:#fff;font-size:12px;white-space:pre-wrap;box-shadow:0 1px 1px rgba(0,0,0,.06)}
+.assistant-msg.is-me{align-self:flex-end;background:#d9fdd3}

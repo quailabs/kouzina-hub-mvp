@@ -27,6 +27,8 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Worker API con Durable Object SQLite para estado persistente y difusión en tiempo real por WebSocket entre dispositivos.
 - Los QR se generan mediante un servicio externo de imágenes QR; sustituirlo por generación local o un proveedor propio antes de una operación con requisitos estrictos de privacidad/disponibilidad.
 
+- Compras y márgenes: margen por plato, alertas de subida de precio, proveedores, pedidos y recepción con foto del albarán comparada con el pedido.
+- Asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
 - Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
 
 ## Fuera del MVP
@@ -58,9 +60,7 @@ Para desarrollo con emulación local: `npx wrangler@latest dev`.
 
 ## Carta en vídeo
 
-1. Crea el bucket de medios una vez por entorno (antes del primer `deploy`, o fallará):
-   - `npx wrangler r2 bucket create kouzina-hub-media`
-   - `npx wrangler r2 bucket create kouzina-hub-media-staging`
+1. No hay que crear nada a mano: `wrangler.jsonc` declara el binding R2 `MEDIA` sin nombre de bucket y Wrangler (4.45 o posterior, el `npx wrangler@latest` de abajo) lo crea y enlaza en el primer `deploy`, uno para producción y otro para staging. Si algún día se quiere un nombre fijo, añade `"bucket_name"` al binding.
 2. Opcional, para generar vídeos con IA: crea una clave en fal.ai y guárdala como secreto:
    `npx wrangler secret put FAL_KEY` (y `--env staging`). Sin la clave, la subida de fotos y vídeos funciona igual y el botón de IA avisa de que no está configurado.
    - Modelo por defecto: `fal-ai/kling-video/v3/turbo/standard/image-to-video`. Se puede cambiar con la variable `FAL_VIDEO_MODEL` (cualquier modelo image-to-video de fal que acepte `prompt`, `image_url` y `duration`) y la duración con `FAL_VIDEO_SECONDS`.

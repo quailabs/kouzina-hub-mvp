@@ -1,5 +1,12 @@
+# Compras y márgenes (funciones tipo haddock)
+- Nueva pestaña Owner **Compras y márgenes**: margen y food cost por plato (receta × último coste, sobre el precio sin IVA) con objetivo configurable.
+- Alertas de subida de precio (≥ 3 %) al editar un coste o al recibir un albarán, con los platos afectados.
+- Proveedores con WhatsApp y email; pedidos sugeridos por stock mínimo, consumo y plazo de entrega; pedidos en borrador y envío por WhatsApp (`wa.me`) o email.
+- Recepción con foto del albarán: Workers AI lee las líneas (también notas a mano), se comparan con el pedido (faltas, sobras, precio distinto del pactado, productos de más), se suman existencias, se actualizan costes y se genera el texto de reclamación.
+- Asistente por WhatsApp (Cloud API de Meta) con herramientas sobre los datos del restaurante y confirmación «SÍ» para las acciones. Workers AI por defecto, Muse Spark opcional. Ver docs/ASISTENTE.md.
+
 # Carta en vídeo
-- Foto y vídeo por producto, guardados en Cloudflare R2 (binding `MEDIA`) y servidos desde `/media/…` con soporte de Range (necesario para reproducir vídeo en Safari/iPhone).
+- Foto y vídeo por producto, guardados en Cloudflare R2 (binding `MEDIA`, que Wrangler crea solo en el primer deploy) y servidos desde `/media/…` con soporte de Range (necesario para reproducir vídeo en Safari/iPhone).
 - Vista Carta (Owner/Team): botón "🎬 Foto y vídeo" por producto para subir foto (se reduce y convierte a JPG en el móvil) o vídeo (MP4/WebM/MOV, hasta 80 MB), cambiarlos o quitarlos.
 - "✨ Generar vídeo con IA desde la foto": clip de 5 s con Kling (fal.ai) a partir de la foto del plato. El trabajo queda guardado en el estado del restaurante y el vídeo se descarga a R2 al terminar. Cupo diario configurable (10 por defecto) para no disparar el gasto.
 - Carta del cliente: foto del plato en cada tarjeta y botón "Carta en vídeo", un visor vertical a pantalla completa (tipo reels) que reproduce el plato visible, con precio, alérgenos y botón "Añadir +" o "Elegir opciones" para los menús por tiempos.

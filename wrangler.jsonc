@@ -14,11 +14,11 @@
       "/media/*"
     ]
   },
-  // Carta en vídeo: fotos y vídeos de los platos. Crear una vez con
-  //   npx wrangler r2 bucket create kouzina-hub-media
+  // Carta en vídeo: fotos y vídeos de los platos en R2. Sin bucket_name, Wrangler ≥ 4.45
+  // crea el bucket solo en el primer deploy y lo enlaza (aprovisionamiento automático).
   // Vídeo con IA (opcional): npx wrangler secret put FAL_KEY
   "r2_buckets": [
-    { "binding": "MEDIA", "bucket_name": "kouzina-hub-media" }
+    { "binding": "MEDIA" }
   ],
   // VERI*FACTU · remisión directa a la AEAT (ver docs/VERIFACTU.md):
   // 1) npx wrangler mtls-certificate upload --cert cert.pem --key key.pem --name aeat-presentador
@@ -61,10 +61,10 @@
           "/media/*"
         ]
       },
-      // npx wrangler r2 bucket create kouzina-hub-media-staging
-      // npx wrangler secret put FAL_KEY --env staging
+      // Bucket propio de staging, creado también en el primer deploy.
+      // IA opcional: npx wrangler secret put FAL_KEY --env staging
       "r2_buckets": [
-        { "binding": "MEDIA", "bucket_name": "kouzina-hub-media-staging" }
+        { "binding": "MEDIA" }
       ],
       "durable_objects": {
         "bindings": [

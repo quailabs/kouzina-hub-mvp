@@ -132,6 +132,7 @@
     { id: 'owner', label: 'Control básico' },
     { id: 'inventory', label: 'Inventario + IA' },
     { id: 'management', label: 'Informes' },
+    { id: 'purchasing', label: 'Compras y márgenes' },
     { id: 'hardware', label: 'Hardware e impresoras' },
     { id: 'fiscal', label: 'Facturación' }
   ];
@@ -173,6 +174,7 @@
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
+    else if (view === 'purchasing' && edition === 'owner') renderPurchasing();
     else if (view === 'hardware' && edition === 'owner') renderHardware();
     else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
@@ -1008,6 +1010,229 @@
   });
   document.addEventListener('keydown', event => { if (event.key === 'Escape' && $('#reelsRoot .reels')) closeReels(); });
 
+  // ── Compras y márgenes ────────────────────────────────────────────────────
+  // Margen por plato, alertas de precio, proveedores, pedidos, recepción con albarán
+  // y el asistente de WhatsApp. La lógica de servidor está en src/purchasing.js y src/assistant.js.
+  let receiving = null; // { orderId, rows, extras, claim, noteNumber, reading }
+  let assistantLog = [];
+  const STATUS_LABEL = { draft:'Borrador', sent:'Enviado', received:'Recibido', partial:'Recibido con incidencias', cancelled:'Cancelado' };
+  const pct = n => n === null || n === undefined ? '—' : `${String(n).replace('.', ',')} %`;
+
+  function dishMarginsClient() {
+    const target = Number(state.settings?.targetFoodCostPct ?? 30);
+    const vatDefault = Number(state.fiscal?.defaultVatRate ?? 10);
+    const rows = [];
+    for (const cat of state.menu) for (const item of cat.items || []) {
+      const recipe = (state.recipes || []).find(r => r.menuItemId === item.id);
+      const price = Number(item.price) || 0;
+      if (!recipe) { rows.push({ item, cat, price, status:'sin-receta' }); continue; }
+      const missing = (recipe.ingredients || []).filter(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); return !inv || !(Number(inv.unitCost ?? inv.costPerUnit) > 0); }).map(l => state.inventory.find(i => i.id === l.inventoryId)?.name || l.inventoryId);
+      const cost = recipeCost(recipe) / Math.max(1, Number(recipe.servings) || 1);
+      const net = price / (1 + Number(item.vatRate ?? vatDefault) / 100);
+      const fc = net > 0 ? Math.round(cost / net * 1000) / 10 : null;
+      rows.push({ item, cat, price, net, cost, margin:net - cost, fc, missing, status: missing.length ? 'faltan-costes' : fc > target ? 'alto' : 'ok' });
+    }
+    return { target, rows };
+  }
+  function reorderClient() {
+    const groups = {};
+    for (const item of state.inventory || []) {
+      const qty = Number(item.quantity) || 0, daily = (Number(item.avgWeeklyUse) || 0) / 7, min = Number(item.minStock) || 0;
+      const suggested = Math.max(daily > 0 ? Math.ceil(daily * (Number(item.deliveryDays ?? 7) + Number(item.alertDays ?? 2)) - qty) : 0, min > 0 && qty <= min ? Math.ceil(min * 2 - qty) : 0);
+      if (suggested > 0) (groups[item.supplier || 'Sin proveedor'] ||= []).push({ inventoryId:item.id, name:item.name, qty:suggested, unit:item.unit || 'unidades', unitPrice:Number(item.costPerUnit) || 0, stock:qty });
+    }
+    return Object.entries(groups).map(([supplier, lines]) => ({ supplier, lines }));
+  }
+  const supplierByName = name => (state.suppliers || []).find(s => s.name.toLowerCase() === String(name || '').toLowerCase());
+  function orderText(order) {
+    return `Hola ${order.supplier}, os hacemos el siguiente pedido:\n\n${order.lines.map(l => `• ${l.qty} ${l.unit} de ${l.name}`).join('\n')}${order.deliveryDate ? `\n\nEntrega: ${order.deliveryDate}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\nGracias.`;
+  }
+  const waLink = (phone, text) => `https://wa.me/${String(phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+  const mailLink = (email, subject, text) => `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+
+  function renderPurchasing() {
+    const { target, rows } = dishMarginsClient();
+    const costed = rows.filter(r => r.status === 'ok' || r.status === 'alto');
+    const avgFc = costed.length ? Math.round(costed.reduce((s, r) => s + r.fc, 0) / costed.length * 10) / 10 : null;
+    const alerts = state.priceAlerts || [];
+    const orders = state.purchaseOrders || [];
+    const open = orders.filter(o => ['draft', 'sent'].includes(o.status));
+    const suggestions = reorderClient();
+    const suppliers = state.suppliers || [];
+    const knownNames = [...new Set([...suppliers.map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    const statusCell = r => r.status === 'sin-receta' ? '<span class="allergen-status is-pending">Sin receta</span>' : r.status === 'faltan-costes' ? `<span class="allergen-status is-pending" title="${esc(r.missing.join(', '))}">Faltan costes</span>` : r.status === 'alto' ? '<span class="allergen-status buy-bad">Por encima del objetivo</span>' : '<span class="allergen-status is-clear">OK</span>';
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Compras</div><h1 class="page-title">Compras y márgenes</h1><p class="page-subtitle">Margen real de cada plato, subidas de precio, pedidos a proveedores y recepción con foto del albarán.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button><button class="btn" data-view="menu">Recetas en Carta</button></div></div>
+      <div class="summary-strip">
+        <div class="summary-card"><div><span>Food cost medio</span><strong>${pct(avgFc)}</strong></div><div class="summary-icon">%</div></div>
+        <div class="summary-card"><div><span>Platos por encima del ${target} %</span><strong>${rows.filter(r => r.status === 'alto').length}</strong></div><div class="summary-icon">!</div></div>
+        <div class="summary-card"><div><span>Subidas de precio</span><strong>${alerts.length}</strong></div><div class="summary-icon">↗</div></div>
+        <div class="summary-card"><div><span>Pedidos abiertos</span><strong>${open.length}</strong></div><div class="summary-icon">▤</div></div>
+      </div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Margen por plato</h2><p class="panel-intro">Coste de la receta con el último precio de compra, sobre el precio sin IVA. Se actualiza solo cuando cambia un coste o llega un albarán.</p></div><div class="form-row" style="align-items:end"><div class="form-field"><label>Objetivo food cost (%)</label><input id="targetFoodCost" type="number" min="5" max="90" value="${target}" style="width:90px"></div><button class="btn btn-small" data-action="buy-target-save">Guardar</button></div></div>
+        <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Plato</th><th>PVP</th><th>Sin IVA</th><th>Coste</th><th>Margen</th><th>Food cost</th><th>Estado</th><th></th></tr></thead><tbody>
+        ${rows.map(r => `<tr><td><strong>${esc(r.item.name)}</strong><br><small class="mod-label">${esc(r.cat.name)}</small></td><td>${money(r.price)}</td><td>${r.net !== undefined ? money(r.net) : '—'}</td><td>${r.cost !== undefined ? money(r.cost) : '—'}</td><td>${r.margin !== undefined ? money(r.margin) : '—'}</td><td>${pct(r.fc)}</td><td>${statusCell(r)}</td><td><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(r.item.id)}">${r.status === 'sin-receta' ? 'Crear receta' : 'Receta'}</button></td></tr>`).join('')}
+        </tbody></table></div></section>
+      <div class="management-grid">
+        <section class="panel"><div class="management-head"><div><h2>Subidas de precio</h2><p class="panel-intro">Cuando un ingrediente sube un 3 % o más (al editarlo o al recibir un albarán).</p></div></div>
+          ${alerts.length ? alerts.slice(0, 20).map(a => { const dishes = (state.recipes || []).filter(r => (r.ingredients || []).some(l => l.inventoryId === a.inventoryId)).map(r => findMenuItem(r.menuItemId)?.name).filter(Boolean); return `<div class="supplier-demo"><div><strong>${esc(a.name)} +${String(a.pct).replace('.', ',')} %</strong><small>${money(a.oldCost)} → ${money(a.newCost)} /${esc(a.unit)} · ${esc(a.source || '')} · ${new Date(a.at).toLocaleDateString('es-ES')}</small><small>${dishes.length ? 'Afecta a: ' + esc(dishes.join(', ')) : 'No se usa en ninguna receta'}</small></div><div class="supplier-meta"><button class="btn btn-small" data-action="buy-alert-dismiss" data-id="${esc(a.id)}">Visto</button></div></div>`; }).join('') : '<div class="empty-state">Sin subidas de precio registradas.</div>'}
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Pedidos sugeridos</h2><p class="panel-intro">Según stock mínimo, consumo semanal y plazo de entrega (configúralos en Informes).</p></div></div>
+          ${suggestions.length ? suggestions.map((g, i) => `<div class="supplier-demo"><div><strong>${esc(g.supplier)}</strong><small>${g.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small></div><div class="supplier-meta"><button class="btn btn-small btn-primary" data-action="buy-order-suggested" data-index="${i}">Crear pedido</button></div></div>`).join('') : '<div class="empty-state">Nada por pedir ahora mismo.</div>'}
+          <button class="btn btn-small" data-action="buy-order-new" style="margin-top:10px">＋ Pedido manual</button>
+        </section>
+      </div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Pedidos a proveedores</h2><p class="panel-intro">Envíalo por WhatsApp o email y, al llegar, compáralo con el albarán haciéndole una foto.</p></div></div>
+        ${orders.length ? orders.slice(0, 30).map(o => { const sup = supplierByName(o.supplier); return `<div class="supplier-demo buy-order"><div><strong>${esc(o.supplier || 'Sin proveedor')} · ${money(o.total)}</strong><small>${esc(STATUS_LABEL[o.status] || o.status)} · ${new Date(o.createdAt).toLocaleDateString('es-ES')}${o.source === 'assistant' ? ' · creado por WhatsApp' : ''}</small><small>${o.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small>${(o.incidents || []).length ? `<small class="buy-bad-text">⚠️ ${esc(o.incidents.join(' · '))}</small>` : ''}</div><div class="row-actions">
+          ${['draft', 'sent'].includes(o.status) ? `${sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="whatsapp">WhatsApp</a>` : ''}${sup?.email ? `<a class="btn btn-small" href="${esc(mailLink(sup.email, 'Pedido', orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="email">Email</a>` : ''}<button class="btn btn-small" data-action="buy-copy" data-id="${esc(o.id)}">Copiar texto</button>${o.status === 'draft' ? `<button class="btn btn-small" data-action="buy-mark-sent" data-id="${esc(o.id)}">Marcar enviado</button>` : ''}<button class="btn btn-small btn-primary" data-action="buy-receive" data-id="${esc(o.id)}">Recibir</button><button class="btn btn-small" data-action="buy-cancel" data-id="${esc(o.id)}">Cancelar</button>` : ''}
+          ${o.status === 'partial' && sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, o.claim || ('Hola ' + o.supplier + ', en el último pedido hemos encontrado estas diferencias:\n' + (o.incidents || []).map(t => '• ' + t).join('\n'))))}">Reclamar</a>` : ''}
+        </div></div>`; }).join('') : '<div class="empty-state">Todavía no hay pedidos.</div>'}
+      </section>
+      <div class="management-grid">
+        <section class="panel"><div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">El WhatsApp y el email se usan para enviar pedidos y reclamaciones.</p></div></div>
+          <div class="management-table-wrap"><table class="management-table" style="min-width:520px"><thead><tr><th>Nombre</th><th>WhatsApp</th><th>Email</th></tr></thead><tbody>
+          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td></tr>`).join('')}
+          </tbody></table></div><button class="btn btn-small btn-primary" data-action="buy-suppliers-save" style="margin-top:10px">Guardar proveedores</button>
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Asistente por WhatsApp</h2><p class="panel-intro">Pregúntale por ventas, márgenes, stock o pídele que prepare un pedido. Solo responde a estos números.</p></div></div>
+          <div class="form-field"><label>Números autorizados (con prefijo, separados por coma)</label><input id="assistantPhones" value="${esc((state.settings?.assistantPhones || []).join(', '))}" placeholder="34600111222, 34600333444"></div>
+          <button class="btn btn-small" data-action="buy-phones-save">Guardar números</button>
+          <div class="assistant-test">${assistantLog.map(m => `<div class="assistant-msg ${m.me ? 'is-me' : ''}">${esc(m.text)}</div>`).join('') || '<div class="mod-label">Pruébalo aquí: «¿cuánto vendimos ayer?», «¿qué plato tiene peor margen?», «prepara el pedido de la frutería».</div>'}</div>
+          <div class="form-row"><input id="assistantInput" placeholder="Escribe como si fuera WhatsApp…" style="flex:1"><button class="btn btn-primary btn-small" data-action="buy-assistant-send">Enviar</button></div>
+        </section>
+      </div>`;
+  }
+
+  function openOrderEditor(draft) {
+    const lines = draft.lines?.length ? draft.lines : [{ inventoryId:'', name:'', qty:1, unit:'unidades', unitPrice:0 }];
+    const names = [...new Set([...(state.suppliers || []).map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    showModal(`<div class="modal-head"><div><h2>Pedido a proveedor</h2><p>Revisa cantidades antes de guardarlo. Se guarda como borrador.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-row"><div class="form-field"><label>Proveedor</label><input id="poSupplier" list="poSupplierList" value="${esc(draft.supplier || '')}"><datalist id="poSupplierList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Entrega</label><input id="poDelivery" type="date"></div></div>
+      <div id="poLines">${lines.map((l, i) => `<div class="form-row po-line"><select data-po="inventoryId"><option value="">— Producto —</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === l.inventoryId ? 'selected' : ''}>${esc(inv.name)}</option>`).join('')}</select><input data-po="qty" type="number" min="0" step="0.1" value="${Number(l.qty) || ''}" placeholder="Cant." style="width:80px"><input data-po="unit" value="${esc(l.unit || 'unidades')}" style="width:90px"><input data-po="unitPrice" type="number" min="0" step="0.0001" value="${Number(l.unitPrice) || ''}" placeholder="€ pactado" style="width:100px"></div>`).join('')}</div>
+      <button class="btn btn-small" data-action="buy-line-add">＋ Línea</button>
+      <div class="form-field"><label>Nota para el proveedor</label><input id="poNote" placeholder="Ej. entregar antes de las 10:00"></div>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-order-save">Guardar pedido</button></div>`, true);
+  }
+  function readOrderLines() {
+    return $$('#poLines .po-line').map(row => { const id = $('[data-po="inventoryId"]', row).value; const inv = state.inventory.find(i => i.id === id); return { inventoryId:id, name:inv?.name || '', qty:Number($('[data-po="qty"]', row).value) || 0, unit:$('[data-po="unit"]', row).value.trim() || inv?.unit || 'unidades', unitPrice:Number($('[data-po="unitPrice"]', row).value) || 0 }; }).filter(l => l.name && l.qty > 0);
+  }
+
+  function receiveIssues(row) {
+    const issues = [];
+    if (row.missing && !row.receivedQty) return ['No aparece en el albarán'];
+    if (Math.abs(row.receivedQty - row.orderedQty) > row.orderedQty * 0.01) issues.push(row.receivedQty < row.orderedQty ? `Faltan ${Math.round((row.orderedQty - row.receivedQty) * 100) / 100} ${row.unit}` : `Sobran ${Math.round((row.receivedQty - row.orderedQty) * 100) / 100} ${row.unit}`);
+    if (row.agreedPrice > 0 && row.notePrice > row.agreedPrice * 1.01) issues.push(`Precio ${row.notePrice} € en vez de ${row.agreedPrice} € pactado`);
+    return issues;
+  }
+  function openReceive(orderId) {
+    const order = (state.purchaseOrders || []).find(o => o.id === orderId); if (!order) return;
+    if (!receiving || receiving.orderId !== orderId) receiving = { orderId, rows:order.lines.map(l => ({ inventoryId:l.inventoryId, name:l.name, unit:l.unit, orderedQty:l.qty, agreedPrice:l.unitPrice, receivedQty:l.qty, notePrice:l.unitPrice, noteName:'' })), extras:[], noteNumber:'', fromPhoto:false, reading:false };
+    const r = receiving;
+    r.rows.forEach(row => { row.issues = receiveIssues(row); });
+    showModal(`<div class="modal-head"><div><h2>Recibir pedido · ${esc(order.supplier)}</h2><p>Haz una foto del albarán y compararemos lo pedido con lo que llega. Revisa y corrige antes de confirmar.</p></div><button class="icon-close" data-action="buy-receive-close">×</button></div>
+      <div class="form-row"><label class="upload-card" style="min-height:70px">📷 <strong>${r.fromPhoto ? 'Repetir foto del albarán' : 'Foto del albarán'}</strong><small>Se lee con IA · revisa el resultado</small><input type="file" accept="image/*" capture="environment" data-albaran-upload hidden></label><div class="form-field"><label>Nº de albarán</label><input id="rcvNumber" value="${esc(r.noteNumber)}"></div></div>
+      ${r.reading ? '<div class="inline-note">⏳ <span>Leyendo el albarán…</span></div>' : ''}
+      <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Producto</th><th>Pedido</th><th>Recibido</th><th>€ pactado</th><th>€ albarán</th><th>Diferencias</th></tr></thead><tbody>
+      ${r.rows.map((row, i) => `<tr class="${row.issues.length ? 'buy-row-bad' : ''}"><td><strong>${esc(row.name)}</strong>${row.noteName && row.noteName !== row.name ? `<br><small class="mod-label">Albarán: ${esc(row.noteName)}</small>` : ''}</td><td>${row.orderedQty} ${esc(row.unit)}</td><td><input type="number" step="0.01" min="0" data-rcv="receivedQty" data-i="${i}" value="${row.receivedQty}" style="width:80px"></td><td>${row.agreedPrice ? money(row.agreedPrice) : '—'}</td><td><input type="number" step="0.0001" min="0" data-rcv="notePrice" data-i="${i}" value="${row.notePrice || ''}" style="width:90px"></td><td>${row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓'}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${r.extras.length ? `<div class="inline-note is-warn"><span><strong>En el albarán pero no en el pedido:</strong> ${esc(r.extras.map(e => `${e.name}${e.quantity ? ' (' + e.quantity + ')' : ''}`).join(', '))}</span></div>` : ''}
+      <div id="rcvSummary">${receiveSummary()}</div>
+      <label class="check-row"><input id="rcvUpdateCosts" type="checkbox" checked> Actualizar el coste de los ingredientes con el precio del albarán (recalcula márgenes y avisa de subidas)</label>
+      <div class="modal-actions"><button class="btn" data-action="buy-receive-close">Cancelar</button><button class="btn" data-action="buy-claim-copy">Copiar reclamación</button><button class="btn btn-primary" data-action="buy-receive-confirm">Confirmar recepción</button></div>`, true);
+  }
+  function receiveIncidents() { const r = receiving; return [...r.rows.filter(x => x.issues?.length).map(x => `${x.name}: ${x.issues.join('; ')}`), ...r.extras.map(e => `${e.name}: no estaba en el pedido`)]; }
+  function receiveSummary() {
+    const n = receiveIncidents().length;
+    return n ? `<div class="inline-note is-warn"><span><strong>${n} incidencia${n > 1 ? 's' : ''}.</strong> Se guardarán en el pedido y podrás reclamar al proveedor.</span></div>` : '<div class="inline-note">✓ <span>Todo cuadra con el pedido.</span></div>';
+  }
+  function claimText(order) {
+    const r = receiving; const lines = [...r.rows.filter(x => x.issues.length).map(x => `• ${x.name}: ${x.issues.join('; ')}`), ...r.extras.map(e => `• ${e.name}: no estaba en el pedido`)];
+    return `Hola ${order.supplier}, en el pedido del ${new Date(order.createdAt).toLocaleDateString('es-ES')}${r.noteNumber ? ` (albarán ${r.noteNumber})` : ''} hemos encontrado estas diferencias:\n\n${lines.join('\n')}\n\n¿Nos enviáis el abono o la reposición, por favor? Gracias.`;
+  }
+  async function readDeliveryNote(file) {
+    const r = receiving; if (!r || !file) return;
+    const order = (state.purchaseOrders || []).find(o => o.id === r.orderId);
+    r.reading = true; openReceive(r.orderId);
+    try {
+      const blob = await prepareMenuPhoto(file);
+      const base64 = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result).split(',')[1]); fr.onerror = reject; fr.readAsDataURL(blob); });
+      const res = await fetch(`/api/ai/albaran?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ image:base64, mimeType:blob.type || 'image/jpeg', order:{ supplier:order.supplier, createdAt:order.createdAt, lines:order.lines } }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+      r.fromPhoto = true; r.noteNumber = data.result?.number || r.noteNumber;
+      r.rows = data.comparison.rows.map(x => ({ ...x, missing:!x.noteName }));
+      r.extras = data.comparison.extras || [];
+      if (data.result?.confidence === 'low') toast('El albarán se ha leído con poca seguridad: revisa las cantidades.', true);
+      else toast('Albarán leído');
+    } catch (e) { toast(`No se pudo leer el albarán: ${e.message}`, true); }
+    r.reading = false; openReceive(r.orderId);
+  }
+
+  async function buyActions(button) {
+    const a = button.dataset.action;
+    if (a === 'buy-target-save') { await commit({ type:'settings.update', patch:{ targetFoodCostPct:Number($('#targetFoodCost').value) || 30 } }); toast('Objetivo guardado'); return true; }
+    if (a === 'buy-alert-dismiss') { await commit({ type:'priceAlert.dismiss', id:button.dataset.id }); return true; }
+    if (a === 'buy-order-suggested') { const g = reorderClient()[Number(button.dataset.index)]; if (g) openOrderEditor({ supplier:g.supplier === 'Sin proveedor' ? '' : g.supplier, lines:g.lines }); return true; }
+    if (a === 'buy-order-new') { openOrderEditor({ supplier:'', lines:[] }); return true; }
+    if (a === 'buy-line-add') { const first = $('#poLines .po-line'); if (first) { const row = first.cloneNode(true); $$('input', row).forEach(i => { i.value = i.dataset.po === 'unit' ? 'unidades' : ''; }); $('select', row).value = ''; $('#poLines').append(row); } return true; }
+    if (a === 'buy-order-save') {
+      const lines = readOrderLines(); const supplier = $('#poSupplier').value.trim();
+      if (!supplier) { toast('Indica el proveedor.', true); return true; }
+      if (!lines.length) { toast('Añade al menos un producto con cantidad.', true); return true; }
+      const res = await commit({ type:'purchase.create', order:{ id:`po-${Date.now()}`, supplier, lines, deliveryDate:$('#poDelivery').value, note:$('#poNote').value.trim() } });
+      if (!res?.error) { closeModal(); toast('Pedido guardado como borrador'); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-copy') { const o = state.purchaseOrders.find(x => x.id === button.dataset.id); try { await navigator.clipboard.writeText(orderText(o)); toast('Texto del pedido copiado'); } catch (_) { toast('No se pudo copiar', true); } return true; }
+    if (a === 'buy-mark-sent') { await commit({ type:'purchase.status', id:button.dataset.id, status:'sent', via:'manual' }); toast('Pedido marcado como enviado'); return true; }
+    if (a === 'buy-cancel') { if (confirm('¿Cancelar este pedido?')) await commit({ type:'purchase.status', id:button.dataset.id, status:'cancelled' }); return true; }
+    if (a === 'buy-receive') { receiving = null; openReceive(button.dataset.id); return true; }
+    if (a === 'buy-receive-close') { receiving = null; closeModal(); return true; }
+    if (a === 'buy-claim-copy') { if (!receiving || !receiveIncidents().length) { toast('No hay diferencias que reclamar.'); return true; } const o = state.purchaseOrders.find(x => x.id === receiving?.orderId); try { await navigator.clipboard.writeText(claimText(o)); toast('Reclamación copiada'); } catch (_) { toast('No se pudo copiar', true); } return true; }
+    if (a === 'buy-receive-confirm') {
+      const r = receiving; if (!r) return true;
+      const incidents = receiveIncidents();
+      const res = await commit({ type:'purchase.receive', id:r.orderId, deliveryNoteNumber:$('#rcvNumber').value.trim(), updateCosts:$('#rcvUpdateCosts').checked,
+        received:r.rows.filter(x => x.receivedQty > 0).map(x => ({ inventoryId:x.inventoryId, name:x.name, qty:x.receivedQty, unit:x.unit, unitPrice:x.notePrice || x.agreedPrice })), incidents });
+      if (!res?.error) { receiving = null; closeModal(); toast(incidents.length ? 'Recepción guardada con incidencias' : 'Recepción guardada · stock actualizado'); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-suppliers-save') {
+      const suppliers = $$('[data-supplier-row]').map(row => ({ name:$('[data-sup="name"]', row).value.trim(), phone:$('[data-sup="phone"]', row).value.trim(), email:$('[data-sup="email"]', row).value.trim() })).filter(s => s.name);
+      await commit({ type:'suppliers.update', suppliers }); toast('Proveedores guardados'); return true;
+    }
+    if (a === 'buy-phones-save') { await commit({ type:'settings.update', patch:{ assistantPhones:$('#assistantPhones').value.split(/[,;\s]+/).filter(Boolean) } }); toast('Números guardados'); return true; }
+    if (a === 'buy-assistant-send') {
+      const text = $('#assistantInput').value.trim(); if (!text) return true;
+      assistantLog.push({ me:true, text }); assistantLog.push({ text:'…' }); render();
+      try {
+        const res = await fetch(`/api/assistant/test?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ text }) });
+        const data = await res.json().catch(() => ({}));
+        assistantLog[assistantLog.length - 1] = { text: res.ok ? data.reply : `⚠️ ${data.error || 'Error ' + res.status}` };
+      } catch (e) { assistantLog[assistantLog.length - 1] = { text:`⚠️ ${e.message}` }; }
+      assistantLog = assistantLog.slice(-20); await loadRemoteState(); render(); return true;
+    }
+    return false;
+  }
+  document.addEventListener('change', event => {
+    const albaran = event.target.closest('[data-albaran-upload]');
+    if (albaran) { readDeliveryNote(albaran.files?.[0]); return; }
+    const rcv = event.target.closest('[data-rcv]');
+    if (rcv && receiving) {
+      // Actualización en el sitio: re-renderizar el modal aquí se come el clic del botón que provocó el blur.
+      const row = receiving.rows[Number(rcv.dataset.i)]; row[rcv.dataset.rcv] = Number(rcv.value) || 0; if (rcv.dataset.rcv === 'receivedQty') row.missing = false;
+      row.issues = receiveIssues(row);
+      const tr = rcv.closest('tr'); tr.classList.toggle('buy-row-bad', row.issues.length > 0);
+      tr.lastElementChild.innerHTML = row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓';
+      const summary = $('#rcvSummary'); if (summary) summary.innerHTML = receiveSummary();
+    }
+  });
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-sent-order]');
+    if (link) { const o = (state.purchaseOrders || []).find(x => x.id === link.dataset.sentOrder); if (o?.status === 'draft') commit({ type:'purchase.status', id:o.id, status:'sent', via:link.dataset.via }); }
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.id === 'assistantInput') $('[data-action="buy-assistant-send"]')?.click(); });
+
   function showModal(content, wide = false) {
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
@@ -1530,6 +1755,7 @@
       return;
     }
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
+    if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
     if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
