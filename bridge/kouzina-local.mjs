@@ -307,6 +307,13 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
         return res.end(Buffer.from(await r.arrayBuffer()));
       }
+      // Fotos y vídeos de la carta: viven en R2 en la nube. Con internet se redirige allí;
+      // sin internet la carta se muestra sin ellos.
+      if (url.pathname.startsWith('/media/')) {
+        const cloud = publicCloudUrl();
+        if (!cloud) { res.writeHead(404); return res.end('Sin nube configurada'); }
+        res.writeHead(302, { location: new URL(url.pathname, cloud).href, 'cache-control': 'no-store' }); return res.end();
+      }
       // Archivos de la app. Sin ?shop se abre siempre el local de este servidor.
       if (url.pathname === '/' && !url.searchParams.get('shop')) { res.writeHead(302, { location: `/?shop=${encodeURIComponent(config.shop)}` }); return res.end(); }
       let rel = decodeURIComponent(url.pathname); if (rel === '/' || !path.extname(rel)) rel = '/index.html';
