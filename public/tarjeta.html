@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#A8322A">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <title>Tarjeta de fidelidad</title>
+</head>
+<body class="customer-mode loy-public">
+  <!-- Página pública para los clientes: sin login ni contraseña (también en staging).
+       Solo usa las rutas públicas de la tarjeta; sellar, canjear y avisar siguen protegidos. -->
+  <main id="main" class="main-content"><section class="loading-state"><div class="loader"></div><p>Cargando tu tarjeta…</p></section></main>
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <div id="modalRoot"></div>
+  <script src="/loyalty.js"></script>
+  <script>
+  (async () => {
+    const params = new URLSearchParams(location.search);
+    const shop = (params.get('shop') || params.get('local') || 'el-rincon').trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || 'el-rincon';
+    const main = document.getElementById('main');
+    const toast = (message, warn = false) => {
+      const el = document.createElement('div'); el.className = `toast ${warn ? 'is-warn' : ''}`; el.textContent = message;
+      document.getElementById('toastRegion').append(el); setTimeout(() => el.remove(), 4200);
+    };
+    let config = {};
+    try {
+      const res = await fetch(`/api/loyalty/public?shop=${encodeURIComponent(shop)}`, { cache: 'no-store' });
+      const data = await res.json();
+      config = data.config || {};
+      if (config.businessName) document.title = `${config.programName} · ${config.businessName}`;
+      if (config.colors?.background) document.querySelector('meta[name=theme-color]').content = config.colors.background;
+    } catch (_) {}
+    KouzinaLoyalty.init({ shop, getState: () => ({ loyalty: config }), toast, showModal: html => { document.getElementById('modalRoot').innerHTML = html; }, closeModal: () => { document.getElementById('modalRoot').innerHTML = ''; }, base: () => location.origin });
+    if (!config.enabled && !localStorage.getItem(`kouzina:${shop}:loyalty-card`)) {
+      main.innerHTML = '<section class="loy-page"><div class="empty-state">La tarjeta de fidelidad de este local todavía no está activa.</div></section>';
+      return;
+    }
+    KouzinaLoyalty.renderCustomer(main);
+    document.addEventListener('click', event => { const b = event.target.closest('button'); if (b?.dataset.action?.startsWith('loy-')) KouzinaLoyalty.handle(b); });
+  })();
+  </script>
+</body>
+</html>

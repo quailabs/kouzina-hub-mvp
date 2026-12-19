@@ -2,7 +2,7 @@ import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS
 import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
-import { handleLoyalty } from './loyalty.js';
+import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
 import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
@@ -57,8 +57,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // El webhook de WhatsApp lo llama Meta (sin la contraseña de staging); va firmado y se verifica dentro.
-    // El servicio web de Apple Wallet (/wallet/) lo llaman los iPhones con el token de cada pase.
-    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !url.pathname.startsWith('/wallet/')) {
+    // La tarjeta de fidelidad es pública para los clientes (ver isPublicLoyaltyPath).
+    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !isPublicLoyaltyPath(url.pathname)) {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
       const expected = 'Basic ' + btoa((env.STAGING_USER || 'kouzina-staging') + ':' + password);
