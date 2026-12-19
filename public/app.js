@@ -340,7 +340,52 @@
     const allergenMarkup='<div class="menu-allergen-block"><span class="mod-label">ALÉRGENOS</span>'+renderAllergenBadges(allergenInfo)+'</div>';
     const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
     const courses=(item.kind==='package'?item.courses||[]:[]).map(course=>{const chosen=packageSelections[item.id]?.[course.id]||'';return `<div class="form-field"><label>${esc(course.name)} ${course.required===false?'(opcional)':''}</label><select data-package-course="${esc(course.id)}" data-package-item="${esc(item.id)}"><option value="">${course.required===false?'Sin seleccionar':'Selecciona una opción'}</option>${(course.options||[]).filter(o=>o.available!==false).map(o=>`<option value="${esc(o.id)}" ${chosen===o.id?'selected':''}>${esc(o.name)}${Number(o.supplement)>0?` (+${money(o.supplement)})`:''}</option>`).join('')}</select></div>`;}).join('');
-    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''} ${hasMedia(item) ? 'has-media' : ''}">${customer && !staffTableMode ? renderMenuMedia(item) : ''}<div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
+    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''} ${hasMedia(item) ? 'has-media' : ''}">${customer && !staffTableMode ? renderMenuMedia(item) : ''}<div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}${customer && staffTableMode && !unavailable ? renderSpecialExtra(item) : ''}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
+  }
+
+  // Extra especial al tomar nota: el camarero escribe qué es y cuánto cuesta
+  // («con 3 bogavantes», «doble huevo»…). Opcionalmente se guarda en la carta.
+  function renderSpecialExtra(item) {
+    return `<details class="special-extra" data-special-item="${esc(item.id)}"><summary>＋ Extra especial</summary>
+      <div class="special-extra-row"><input class="special-name" maxlength="60" placeholder="Ej.: con 3 bogavantes"><input class="special-price" inputmode="decimal" placeholder="€" aria-label="Precio del extra"><button type="button" class="btn btn-primary btn-small" data-action="special-extra-add" data-item="${esc(item.id)}">Añadir</button></div>
+      <label class="checkbox-line special-save"><input type="checkbox" class="special-keep"> Guardar este extra en la carta para este plato</label></details>`;
+  }
+  async function addSpecialExtra(button) {
+    const box = button.closest('[data-special-item]'); const itemId = button.dataset.item; const item = findMenuItem(itemId);
+    if (!box || !item) return;
+    const name = box.querySelector('.special-name').value.trim();
+    const price = Math.round(Math.max(0, Number(String(box.querySelector('.special-price').value).replace(',', '.')) || 0) * 100) / 100;
+    if (!name) { toast('Escribe qué lleva el extra', true); box.querySelector('.special-name').focus(); return; }
+    if (box.querySelector('.special-keep').checked) {
+      const mods = [...(item.modifiers || []).filter(m => m.name.toLowerCase() !== name.toLowerCase()), { name, price }];
+      const r = await commit({ type:'menu.modifiers.set', id:itemId, modifiers:mods });
+      if (r?.error) { toast('No se pudo guardar el extra en la carta', true); }
+    }
+    addItem(itemId, { name, price });
+  }
+  function openExtrasEditor(itemId) {
+    const item = findMenuItem(itemId); if (!item) return;
+    const rows = (item.modifiers || []).length ? item.modifiers : [{ name:'', price:0 }];
+    const row = m => `<div class="extras-row"><input class="extras-name" maxlength="60" value="${esc(m.name || '')}" placeholder="Ej.: Doble huevo" data-id="${esc(m.id || '')}"><input class="extras-price" inputmode="decimal" value="${Number(m.price) ? String(m.price).replace('.', ',') : ''}" placeholder="0,00 €"><button type="button" class="btn btn-small" data-action="extras-row-remove" title="Quitar">✕</button></div>`;
+    showModal(`<div class="modal-head"><div><h2>Extras · ${esc(item.name)}</h2><p>Lo que se puede añadir a este plato, con su precio. Aparecen al tomar nota y en la carta QR. Precio 0 para cambios sin coste («sin cebolla»).</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div id="extrasRows" data-item="${esc(itemId)}">${rows.map(row).join('')}</div>
+      <div class="modal-actions" style="justify-content:space-between"><button class="btn" data-action="extras-row-add">＋ Otro extra</button><button class="btn btn-primary" data-action="extras-save">Guardar extras</button></div>`);
+    openExtrasEditor.row = row;
+  }
+  async function extrasActions(button) {
+    const a = button.dataset.action;
+    if (a === 'menu-extras') { openExtrasEditor(button.dataset.menuId); return true; }
+    if (a === 'extras-row-add') { $('#extrasRows')?.insertAdjacentHTML('beforeend', openExtrasEditor.row({ name:'', price:0 })); $('#extrasRows .extras-row:last-child .extras-name')?.focus(); return true; }
+    if (a === 'extras-row-remove') { button.closest('.extras-row')?.remove(); return true; }
+    if (a === 'extras-save') {
+      const box = $('#extrasRows'); if (!box) return true;
+      const modifiers = [...box.querySelectorAll('.extras-row')].map(r => ({ id:r.querySelector('.extras-name').dataset.id || '', name:r.querySelector('.extras-name').value.trim(), price:Number(r.querySelector('.extras-price').value.replace(',', '.')) || 0 })).filter(m => m.name);
+      const r = await commit({ type:'menu.modifiers.set', id:box.dataset.item, modifiers });
+      if (r?.error) { toast(`No se pudieron guardar: ${r.serverError || 'error'}`, true); return true; }
+      closeModal(); toast('Extras guardados'); return true;
+    }
+    if (a === 'special-extra-add') { await addSpecialExtra(button); return true; }
+    return false;
   }
 
   function renderMenuAdmin() {
@@ -350,7 +395,7 @@
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
         ${state.settings?.instantPaymentAll ? '<div class="inline-note">⚡ <span><strong>Pago inmediato activado para toda la carta</strong> (desde Control básico). Los interruptores de abajo no hacen falta mientras esté activo.</span></div>' : ''}
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="menu-extras" data-menu-id="${esc(item.id)}">＋ Extras${(item.modifiers || []).length ? ` (${item.modifiers.length})` : ''}</button><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -850,12 +895,13 @@
   function cartTotal() { return cart.reduce((sum, item) => sum + item.total * item.qty, 0); }
   function findMenuItem(itemId) { for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found; } return null; }
 
-  function addItem(itemId) {
+  function addItem(itemId, special = null) {
     const item = findMenuItem(itemId);
     if (!item || item.available === false) return;
     const chosen=(selectedMods[itemId]||[]).map(id=>(item.modifiers||[]).find(m=>m.id===id)).filter(Boolean);
     const courses=(item.courses||[]).map(course=>{const option=(course.options||[]).find(o=>o.id===packageSelections[itemId]?.[course.id]&&o.available!==false);if(course.required!==false&&!option)return {missing:course.name};return option?{courseId:course.id,courseName:course.name,optionId:option.id,optionName:option.name,supplement:Number(option.supplement)||0}:null;}).filter(Boolean);
     const missing=courses.find(x=>x.missing);if(missing){toast(`Selecciona: ${missing.missing}`,true);return;}
+    if (special) chosen.push({ id:'especial', name:`${special.name}${special.price > 0 ? ` (+${money(special.price)})` : ''}`, price:special.price });
     const extra=courses.reduce((sum,x)=>sum+x.supplement,0),baseTotal=Number(item.price)+chosen.reduce((sum,m)=>sum+Number(m.price||0),0)+extra;
     const labels=[...courses.map(x=>`${x.courseName}: ${x.optionName}${x.supplement>0?` (+${money(x.supplement)})`:''}`),...chosen.map(m=>m.name)],key=`${item.id}:${labels.slice().sort().join('|')}`;
     if (staffTableMode && activeTable) {
@@ -1485,6 +1531,7 @@
         break;
       }
       case 'menu.package.update': {const item=findMenuItem(action.itemId);if(item){item.kind='package';item.price=Number(action.price)||0;item.courses=action.courses||[];}break;}
+      case 'menu.modifiers.set': { const item = findMenuItem(action.id); if (item) item.modifiers = (action.modifiers || []).filter(m => m && m.name).map(m => ({ id:String(m.id || m.name), name:String(m.name), price:Number(m.price) || 0 })); break; }
       case 'menu.instant.toggle': { const item = findMenuItem(action.id); if (item) item.instantPayment = item.instantPayment !== true; break; }
       case 'menu.media.update': { const item = findMenuItem(action.itemId); if (item && action.patch) for (const [key, value] of Object.entries(action.patch)) { if (value === null) delete item[key]; else item[key] = value; } break; }
       case 'settings.update': {
@@ -1889,6 +1936,7 @@
     if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
     if (target.dataset.action?.startsWith('loy-') && await window.KouzinaLoyalty?.handle(target)) return;
     if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
+    if (/^(menu-extras|extras-|special-extra)/.test(target.dataset.action || '') && await extrasActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; if(staffTableMode) renderTableOrderModal(); else render(); return; }

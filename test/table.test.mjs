@@ -73,5 +73,18 @@ await again.ready;
 assert.equal(again.state.paid[0].total, 16.2);
 assert.equal(again.state.voids[0].tableId, 'B1');
 
+// Extras de un plato: nombre y precio configurables, sin duplicados, y un extra especial en la mesa.
+{
+  let x = await act({ type: 'menu.modifiers.set', id: 'tostada', modifiers: [{ name: 'Doble huevo', price: '1.5' }, { name: 'doble huevo', price: 9 }, { name: '  ', price: 3 }, { name: 'Sin cebolla', price: -2 }] });
+  assert.equal(x.status, 200);
+  const mods = x.body.state.menu.flatMap(c => c.items).find(i => i.id === 'tostada').modifiers;
+  assert.deepEqual(mods.map(m => [m.name, m.price]), [['Doble huevo', 1.5], ['Sin cebolla', 0]]);
+  x = await act({ type: 'menu.modifiers.set', id: 'nope', modifiers: [] });
+  assert.equal(x.status, 400);
+  x = await act({ type: 'table.item.add', tableId: 'M1', orderId: 'o-extra', item: { ...tostada, modifiers: ['con 3 bogavantes (+18,00 €)'], lineTotal: 20.2 } });
+  const line = tableOrders(x.body.state, 'M1')[0].items[0];
+  assert.deepEqual(line.modifiers, ['con 3 bogavantes (+18,00 €)']); assert.equal(line.lineTotal, 20.2);
+}
+
 console.log('mesa: guardado al momento, quitar, cancelar y cobro con historial OK');
 process.exit(0);
