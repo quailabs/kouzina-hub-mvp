@@ -252,8 +252,9 @@ export async function signJwt(payload, privateKeyPem, header = { alg: 'RS256', t
   const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, enc.encode(data)));
   return `${data}.${b64url(sig)}`;
 }
-const gClassId = (env, shop) => `${env.GOOGLE_WALLET_ISSUER_ID}.kouzina-${shop}`;
-const gObjectId = (env, shop, serial) => `${env.GOOGLE_WALLET_ISSUER_ID}.${shop}-${serial.toLowerCase()}`;
+const gIssuer = env => String(env.GOOGLE_WALLET_ISSUER_ID || "").replace(/\D/g, "");
+const gClassId = (env, shop) => `${gIssuer(env)}.kouzina-${shop}`;
+const gObjectId = (env, shop, serial) => `${gIssuer(env)}.${shop}-${serial.toLowerCase()}`;
 const absolute = (origin, url) => (url ? (String(url).startsWith('http') ? url : origin + url) : null);
 export function googleClass({ cfg, shop, origin, env }) {
   // Google exige siempre un logo: si el local aún no ha generado sus imágenes, el de la app.
