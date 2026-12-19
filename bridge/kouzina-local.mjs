@@ -308,7 +308,10 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         if (!cloud) return jsonReply(res, 503, { error: 'La tarjeta de fidelidad necesita la nube configurada.' });
         let body; if (!['GET', 'HEAD'].includes(req.method)) { const parts = []; let size = 0; for await (const c of req) { size += c.length; if (size > 3e6) throw new Error('demasiado grande'); parts.push(c); } body = Buffer.concat(parts); }
         const headers = {}; for (const h of ['content-type', 'x-loyalty-pin']) if (req.headers[h]) headers[h] = req.headers[h];
-        const r = await fetch(new URL(url.pathname + url.search, cloud), { method: req.method, headers, body, signal: AbortSignal.timeout(20000) });
+        // Nube protegida con contraseña (staging): sellar, canjear y Marketing la necesitan.
+        try { const c = new URL(config.cloudUrl); if (c.username) headers.authorization = 'Basic ' + Buffer.from(`${decodeURIComponent(c.username)}:${decodeURIComponent(c.password)}`).toString('base64'); } catch (_) {}
+        const r = await cloudFetch(new URL(url.pathname + url.search, cloud).toString(), { method: req.method, headers, body, signal: AbortSignal.timeout(20000) });
+        if (r.status === 401 && r.headers.get('www-authenticate')) return jsonReply(res, 502, { error: headers.authorization ? 'La nube rechazó el usuario y la contraseña de staging. Revisa la dirección de la nube en Kouzina Local.' : 'La nube pide usuario y contraseña. En Kouzina Local pon la dirección de la nube como https://usuario:contraseña@…' });
         res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
         return res.end(Buffer.from(await r.arrayBuffer()));
       }
