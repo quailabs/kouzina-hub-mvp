@@ -710,7 +710,7 @@
       <div class="owner-layout">
         <section class="panel"><h2>Datos del emisor</h2>
           <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
-          <div class="form-field"><label for="fiscalNif">NIF</label><input id="fiscalNif" value="${esc(f.nif||'')}" ${locked?'disabled':''} placeholder="B12345678">${locked?'<span class="mod-label">Bloqueado: ya hay facturas emitidas con este NIF.</span>':''}</div>
+          <div class="form-field"><label for="fiscalNif">NIF</label><input id="fiscalNif" value="${esc(f.nif||'')}" ${locked?'disabled':''} placeholder="B12345674">${locked?'<span class="mod-label">Bloqueado: ya hay facturas emitidas con este NIF.</span>':''}</div>
           <div class="form-field"><label for="fiscalLegal">Razón social</label><input id="fiscalLegal" value="${esc(f.legalName||'')}" placeholder="Restaurante Ejemplo, S.L."></div>
           <div class="form-field"><label for="fiscalTrade">Nombre comercial</label><input id="fiscalTrade" value="${esc(f.tradeName||'')}" placeholder="El Rincón"></div>
           <div class="form-field"><label for="fiscalAddress">Dirección</label><input id="fiscalAddress" value="${esc(f.address||'')}" placeholder="Calle, número, CP, localidad"></div>
