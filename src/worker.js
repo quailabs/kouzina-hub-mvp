@@ -2,6 +2,7 @@ import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS
 import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
+import { handleLoyalty } from './loyalty.js';
 import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
@@ -56,7 +57,8 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // El webhook de WhatsApp lo llama Meta (sin la contraseña de staging); va firmado y se verifica dentro.
-    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook') {
+    // El servicio web de Apple Wallet (/wallet/) lo llaman los iPhones con el token de cada pase.
+    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !url.pathname.startsWith('/wallet/')) {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
       const expected = 'Basic ' + btoa('kouzina-staging:' + password);
@@ -68,6 +70,9 @@ export default {
       }
     }
     if (url.pathname.startsWith('/media/')) return serveMedia(request, env);
+    // Apple Wallet: webServiceURL = <origen>/wallet/<shop>/ → /wallet/<shop>/v1/...
+    const walletMatch = /^\/wallet\/([a-z0-9-]{1,60})\/v1\//.exec(url.pathname);
+    if (walletMatch) return env.RESTAURANT_ROOM.get(env.RESTAURANT_ROOM.idFromName(walletMatch[1])).fetch(request);
     if (url.pathname.startsWith('/api/')) {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
@@ -201,6 +206,10 @@ export class RestaurantRoom {
     }
     if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
     if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
+    if (url.pathname.startsWith('/api/loyalty/') || url.pathname.startsWith('/wallet/')) {
+      const shop = url.pathname.startsWith('/wallet/') ? url.pathname.split('/')[2] : (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
+      return handleLoyalty(this, request, url, shop);
+    }
     if (url.pathname === '/api/action' && request.method === 'POST') {
       let action;
       try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
