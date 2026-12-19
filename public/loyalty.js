@@ -6,7 +6,7 @@
 (() => {
   'use strict';
   const L = {};
-  let ctx = null;            // { shop, getState, toast, showModal, closeModal, esc, base }
+  let ctx = null;            // { shop, getState, toast, showModal, closeModal, esc, base }  base = URL pública (nube) para QR e imágenes
   let status = null;         // /api/loyalty/status
   let members = null;
   let lookup = null;         // tarjeta abierta en el modal de sellado
@@ -17,7 +17,7 @@
   const cfgOf = () => ({ stampsRequired:10, reward:'Un café gratis', stampLabel:'Sellos', programName:'Tarjeta de fidelidad', businessName:'', terms:'Un sello por consumición. Al completar la tarjeta, el premio se canjea en el local. No acumulable a otras ofertas.', colors:{ background:'#A8322A', foreground:'#FBF3E4', label:'#F2D7A6' }, assets:{}, stats:{}, messages:[], ...(ctx.getState().loyalty || {}) });
   const cardKey = () => `kouzina:${ctx.shop}:loyalty-card`;
   const pinKey = () => `kouzina:${ctx.shop}:loyalty-pin`;
-  const api = (p) => `${ctx.base()}/api/loyalty/${p}${p.includes('?') ? '&' : '?'}shop=${encodeURIComponent(ctx.shop)}`;
+  const api = (p) => `${location.origin}/api/loyalty/${p}${p.includes('?') ? '&' : '?'}shop=${encodeURIComponent(ctx.shop)}`;
   async function call(p, { method = 'GET', body, raw } = {}) {
     const headers = { 'x-loyalty-pin':localStorage.getItem(pinKey()) || '' };
     if (body && !raw) headers['content-type'] = 'application/json';
