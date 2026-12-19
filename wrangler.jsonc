@@ -11,7 +11,8 @@
     "binding": "ASSETS",
     "run_worker_first": [
       "/api/*",
-      "/media/*"
+      "/media/*",
+      "/wallet/*"
     ]
   },
   // Carta en vídeo: fotos y vídeos de los platos en R2. Sin bucket_name, Wrangler ≥ 4.45
@@ -27,6 +28,11 @@
   // "mtls_certificates": [ { "binding": "AEAT_CERT", "certificate_id": "<ID>" } ],
   // 3) añade en "vars": KOUZINA_PRODUCER_NIF, KOUZINA_PRODUCER_NAME y, si es certificado
   //    de sello de entidad, AEAT_CERT_TYPE = "sello".
+  // Tarjeta de fidelidad (ver docs/FIDELIDAD.md): secretos APPLE_PASS_CERT, APPLE_PASS_KEY,
+  // APPLE_WWDR_CERT, APPLE_PASS_TYPE_ID, APPLE_TEAM_ID, GOOGLE_WALLET_ISSUER_ID y
+  // GOOGLE_WALLET_SERVICE_ACCOUNT. Avisos a iPhone: sube el certificado del pase con
+  //   npx wrangler mtls-certificate upload --cert pass.pem --key pass.p8.pem --name kouzina-pass-apns
+  // y añádelo a "mtls_certificates": { "binding": "APNS_CERT", "certificate_id": "<ID>" }.
   // Servidor del local (modo sin internet, ver bridge/README.md):
   //   npx wrangler secret put KOUZINA_HUB_SECRET   (y también con --env staging)
   "durable_objects": {
@@ -60,7 +66,8 @@
         "binding": "ASSETS",
         "run_worker_first": [
           "/api/*",
-          "/media/*"
+          "/media/*",
+          "/wallet/*"
         ]
       },
       // Bucket propio de staging, creado también en el primer deploy.

@@ -6,7 +6,8 @@
   const params = new URLSearchParams(location.search);
   const shop = (params.get('shop') || 'el-rincon').trim().toLowerCase().replace(/[^a-z0-9-]/g, '') || 'el-rincon';
   const tableParam = params.get('mesa') || params.get('table');
-  const customerMode = params.get('pedido') === '1' || Boolean(tableParam) || params.get('llevar') === '1';
+  const loyaltyMode = params.get('fidelidad') === '1';
+  const customerMode = loyaltyMode || params.get('pedido') === '1' || Boolean(tableParam) || params.get('llevar') === '1';
   const currency = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
   const money = value => currency.format(Number(value || 0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
@@ -134,6 +135,7 @@
     { id: 'inventory', label: 'Inventario + IA' },
     { id: 'management', label: 'Informes' },
     { id: 'purchasing', label: 'Compras y márgenes' },
+    { id: 'marketing', label: 'Marketing' },
     { id: 'hardware', label: 'Hardware e impresoras' },
     { id: 'fiscal', label: 'Facturación' }
   ];
@@ -168,7 +170,8 @@
   function tableTotal(tableId) { return getOrdersForTable(tableId).reduce((sum, order) => sum + Number(order.remainingTotal ?? order.total ?? 0), 0); }
 
   function render() {
-    if (customerMode) renderCustomerOrder();
+    if (loyaltyMode) window.KouzinaLoyalty?.renderCustomer($('#main'));
+    else if (customerMode) renderCustomerOrder();
     else if (view === 'salon') renderSalon();
     else if (view === 'kitchen') renderKitchen();
     else if (view === 'menu') renderMenuAdmin();
@@ -176,6 +179,7 @@
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
     else if (view === 'purchasing' && edition === 'owner') renderPurchasing();
+    else if (view === 'marketing' && edition === 'owner') window.KouzinaLoyalty?.renderMarketing($('#main'));
     else if (view === 'hardware' && edition === 'owner') renderHardware();
     else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
@@ -789,7 +793,7 @@
       { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
     ];
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span><button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span><button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button><button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
       ${calls.length ? `<div class="call-list">${calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} pide ayuda <span>×</span></button>`).join('')}</div>` : ''}
       <div class="kitchen-columns">${groups.map(group => {
         const items = orders.filter(order => group.statuses.includes(order.status));
@@ -1789,6 +1793,7 @@
     }
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
+    if (target.dataset.action?.startsWith('loy-') && await window.KouzinaLoyalty?.handle(target)) return;
     if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
@@ -1882,6 +1887,7 @@
     loadRemoteState();
   });
 
+  window.KouzinaLoyalty?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, base:() => (hub?.cloudUrl || location.origin).replace(/\/$/, '') });
   if (demoLoginRequired) renderDemoLogin();
   else {
     if (location.hostname.startsWith('kouzina-hub-mvp-staging.')) {

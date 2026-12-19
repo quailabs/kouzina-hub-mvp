@@ -29,6 +29,7 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 
 - Compras y márgenes: margen por plato, alertas de subida de precio, proveedores, pedidos y recepción con foto del albarán comparada con el pedido.
 - Asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
+- Tarjeta de fidelidad (Marketing): tarjeta de sellos anónima en el móvil, Apple Wallet y Google Wallet, sellado en caja con QR o código, y avisos push de ofertas. Ver [docs/FIDELIDAD.md](docs/FIDELIDAD.md).
 - Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
 
 ## Fuera del MVP
