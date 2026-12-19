@@ -61,7 +61,7 @@ export default {
     if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !url.pathname.startsWith('/wallet/')) {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
-      const expected = 'Basic ' + btoa('kouzina-staging:' + password);
+      const expected = 'Basic ' + btoa((env.STAGING_USER || 'kouzina-staging') + ':' + password);
       if (request.headers.get('authorization') !== expected) {
         return new Response('Acceso restringido · Kouzina Hub Staging', {
           status:401,

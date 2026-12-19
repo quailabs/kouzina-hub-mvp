@@ -36,7 +36,7 @@ Para desinstalarlo: `windows\DESINSTALAR.cmd`. Los datos (pedidos y registro de 
 ### Enlazar con la nube
 
 1. En Cloudflare, añade al Worker el secreto `KOUZINA_HUB_SECRET` (una clave larga inventada): `wrangler secret put KOUZINA_HUB_SECRET`.
-2. En el servidor del local → **Conexión con la nube y AEAT**, pon la dirección de la nube y esa misma clave. Si la nube está protegida con contraseña (staging), usa `https://usuario:contraseña@dirección`.
+2. En el servidor del local → **Conexión con la nube y AEAT**, pon la dirección de la nube y esa misma clave. Si la nube está protegida con contraseña (staging), usa `https://usuario:contraseña@dirección` (usuario: variable `STAGING_USER`, por defecto `kouzina-staging`).
 3. Reinicia el servidor del local (o el ordenador).
 
 En la primera conexión, el local **se trae de la nube** la carta, las mesas, los pedidos abiertos y la numeración y huella de las facturas, para seguir la misma cadena. Desde ese momento:
