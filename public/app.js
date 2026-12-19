@@ -1593,8 +1593,8 @@
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
-          // En Hardware no se repinta: borraría lo que se está escribiendo.
-          if (view === 'hardware') { setTimeout(autoPrintKitchen, 0); return; }
+          // En Hardware y Marketing no se repinta: borraría lo que se está escribiendo o el archivo elegido.
+          if (view === 'hardware' || view === 'marketing') { setTimeout(autoPrintKitchen, 0); return; }
           render();
         }
       } catch (_) {}
