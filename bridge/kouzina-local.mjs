@@ -355,7 +355,9 @@ if (isMain && process.argv.includes('--show-token')) {
   console.log(loadOrCreateConfig().token);
 } else if (isMain && process.argv.includes('--show-urls')) {
   const c = loadOrCreateConfig(), port = Number(process.env.KOUZINA_BRIDGE_PORT || c.local?.port || c.port || 9101);
-  for (const ip of lanAddresses()) console.log(`   http://${ip}:${port}`);
+  const ips = lanAddresses();
+  for (const ip of ips) console.log(`   http://${ip}:${port}`);
+  if (!ips.length) console.log('   (no se detecta red local: conecta este ordenador al router o al wifi del local)');
 } else if (isMain) {
   const base = loadOrCreateConfig();
   const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
@@ -369,6 +371,6 @@ if (isMain && process.argv.includes('--show-token')) {
     console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
     for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
     console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
-    console.log(config.cloudUrl ? `  Sincroniza con: ${config.cloudUrl}` : '  Sin nube configurada: funciona solo en local.');
+    console.log(config.cloudUrl ? `  Sincroniza con: ${publicCloudUrlOf(config.cloudUrl)}` : '  Sin nube configurada: funciona solo en local.');
   });
 }
