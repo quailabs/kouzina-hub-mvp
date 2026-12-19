@@ -114,6 +114,7 @@
     if (!pill) return;
     pill.classList.toggle('is-offline', !online);
     pill.querySelector('span').textContent = online ? 'Conectado' : 'Sin conexión';
+    updateHubPill();
   }
 
   function updateHeader() {
@@ -132,6 +133,7 @@
     { id: 'owner', label: 'Control básico' },
     { id: 'inventory', label: 'Inventario + IA' },
     { id: 'management', label: 'Informes' },
+    { id: 'purchasing', label: 'Compras y márgenes' },
     { id: 'hardware', label: 'Hardware e impresoras' },
     { id: 'fiscal', label: 'Facturación' }
   ];
@@ -173,6 +175,7 @@
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
+    else if (view === 'purchasing' && edition === 'owner') renderPurchasing();
     else if (view === 'hardware' && edition === 'owner') renderHardware();
     else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
@@ -224,6 +227,7 @@
       <section class="customer-header"><div><div class="page-kicker">${staffTableMode ? 'Nuevo pedido · Equipo' : 'Carta digital · '+esc(shop)}</div><h1 class="page-title">${staffTableMode ? 'Mesa '+esc(activeTable) : '¿Qué te apetece?'}</h1><p class="page-subtitle">${staffTableMode ? 'Selecciona los productos y confirma para enviarlos directamente a cocina.' : 'Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.'}</p></div><div class="customer-table-label">${esc(title)}</div></section>
       <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${categories.length} categorías</span></div>
       <div class="category-grid">${categories.map(cat => `<button type="button" class="category-tile ${cat.id === category.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.filter(item => item.available !== false).length} opciones</span></span></button>`).join('')}</div>
+      ${staffTableMode ? '' : renderReelsLauncher()}
       <section><div class="menu-section-head"><h2>${esc(category.name)}</h2><span class="mod-label">${visibleItems.length} productos</span></div>
         <div class="menu-grid">${visibleItems.map(item => renderMenuItem(item, true)).join('') || '<div class="empty-state">No hay productos en esta categoría.</div>'}</div>
       </section>
@@ -306,7 +310,7 @@
     const allergenMarkup='<div class="menu-allergen-block"><span class="mod-label">ALÉRGENOS</span>'+renderAllergenBadges(allergenInfo)+'</div>';
     const modifiers = (item.modifiers || []).map(mod => `<button type="button" class="mod-option ${selected.includes(mod.id) ? 'is-selected' : ''}" data-modifier="${esc(mod.id)}" data-item="${esc(item.id)}">${esc(mod.name)}${Number(mod.price) > 0 ? ` (+${money(mod.price)})` : ''}</button>`).join('');
     const courses=(item.kind==='package'?item.courses||[]:[]).map(course=>{const chosen=packageSelections[item.id]?.[course.id]||'';return `<div class="form-field"><label>${esc(course.name)} ${course.required===false?'(opcional)':''}</label><select data-package-course="${esc(course.id)}" data-package-item="${esc(item.id)}"><option value="">${course.required===false?'Sin seleccionar':'Selecciona una opción'}</option>${(course.options||[]).filter(o=>o.available!==false).map(o=>`<option value="${esc(o.id)}" ${chosen===o.id?'selected':''}>${esc(o.name)}${Number(o.supplement)>0?` (+${money(o.supplement)})`:''}</option>`).join('')}</select></div>`;}).join('');
-    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''}"><div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
+    return `<article class="menu-item ${unavailable ? 'is-unavailable' : ''} ${hasMedia(item) ? 'has-media' : ''}">${customer && !staffTableMode ? renderMenuMedia(item) : ''}<div class="menu-item-top"><div><h3>${esc(item.name)} ${item.kind==='package'?'<span class="mod-label">MENÚ POR TIEMPOS</span>':''}</h3>${item.description ? `<p>${esc(item.description)}</p>` : ''}</div><span class="menu-price">${money(item.price)}</span></div>${courses ? `<div class="package-courses">${courses}</div>`:''}${modifiers ? `<div><span class="mod-label">Personaliza si lo necesitas</span><div class="mod-group">${modifiers}</div></div>`:''}${allergenMarkup}<div class="menu-item-foot"><span class="mod-label">${unavailable?'No disponible hoy':item.kind==='package'?'Precio base + suplementos':customer?'Preparado al momento':'Precio de carta'}</span>${customer ? `<button type="button" class="btn btn-primary btn-small" data-add-item="${esc(item.id)}" ${unavailable ? 'disabled' : ''}>Añadir +</button>`:''}</div></article>`;
   }
 
   function renderMenuAdmin() {
@@ -316,7 +320,7 @@
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
         ${state.settings?.instantPaymentAll ? '<div class="inline-note">⚡ <span><strong>Pago inmediato activado para toda la carta</strong> (desde Control básico). Los interruptores de abajo no hacen falta mientras esté activo.</span></div>' : ''}
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -342,9 +346,36 @@
     { id:'kitchen', name:'Cocina', purpose:'Comandas de comida y modificaciones' },
     { id:'cash', name:'Caja', purpose:'Tickets y comprobantes' }
   ];
+  // --- Servidor del local (Kouzina Local) ---------------------------------
+  // Cuando la app se abre desde el ordenador del local (http://IP:9101), ese
+  // ordenador es el servidor: guarda pedidos y cobros, imprime y abre el cajón
+  // él mismo y sincroniza con la nube cuando hay internet. Nada de la
+  // impresión pasa por internet.
+  let hub = null, hubHardware = [];
+  async function detectHub() {
+    try {
+      const response = await fetch('/api/hub/info', { cache:'no-store' });
+      const info = response.ok ? await response.json() : null;
+      hub = info?.hub ? info : null;
+      if (hub) { const hw = await fetch('/api/hub/hardware', { cache:'no-store' }).then(r => r.json()); hubHardware = Array.isArray(hw.hardware) ? hw.hardware : []; }
+    } catch (_) { /* sin servidor local: modo nube */ }
+    updateHubPill();
+    return hub;
+  }
+  function updateHubPill() {
+    const pill = $('#connectionPill');
+    if (!pill || !hub) return;
+    pill.title = hub.cloud?.online ? 'Servidor del local conectado a la nube' : 'Servidor del local funcionando sin internet; se sincroniza al volver';
+    pill.classList.toggle('is-offline', offline);
+    pill.querySelector('span').textContent = offline ? 'Sin servidor local' : !hub.cloudUrl ? 'Servidor local' : hub.cloud?.online ? 'Servidor local · nube ✓' : 'Servidor local · sin internet';
+  }
+  async function refreshHubInfo() {
+    if (!hub) return;
+    try { const r = await fetch('/api/hub/info', { cache:'no-store' }); if (r.ok) { hub = await r.json(); updateHubPill(); } } catch (_) {}
+  }
   function getHardwareConfig() {
     const defaults = HARDWARE_STATIONS.map(station => ({...station, enabled:false, brand:'', model:'', connection:'network', address:'', port:'9100', protocol:'escpos', codepage:'cp858', width:32, baud:9600, drawer:false}));
-    try { const saved=JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
+    try { const saved=hub ? hubHardware : JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
     catch (_) { return defaults; }
   }
   function saveHardwareConfig() {
@@ -360,6 +391,7 @@
       width:Number(document.getElementById(p+'width')?.value||32),
       baud:Number(document.getElementById(p+'baud')?.value||9600),
       drawer:document.getElementById(p+'drawer')?.checked||false};});
+    if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
     localStorage.setItem(HARDWARE_KEY,JSON.stringify(config));
     const previous=getDevicePrintSettings(), autoPrintKitchen=document.getElementById('dev-autoprint')?.checked||false;
     saveDevicePrintSettings({
@@ -371,18 +403,64 @@
     });
     toast('Configuración guardada en este terminal'); renderHardware();
   }
+  async function saveHubHardware(config) {
+    try {
+      const r = await fetch('/api/hub/hardware', { method:'PUT', headers:{ 'content-type':'application/json' }, body:JSON.stringify(config) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `respuesta ${r.status}`);
+      hubHardware = j.hardware || config; return true;
+    } catch (error) { toast(`No se pudo guardar en el servidor del local: ${error.message}`, true); return false; }
+  }
+  function hubPanel() {
+    const c = hub.cloud || {}, last = c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleTimeString('es-ES') : 'nunca';
+    const lan = (hub.lan || []).map(ip => `<code>http://${esc(ip)}:${esc(hub.port || 9101)}</code>`).join(' · ') || '<em>sin red local detectada</em>';
+    return `<section class="panel"><div class="management-head"><div><h2>Servidor del local</h2><p class="panel-intro">Este ordenador guarda pedidos, cobros y facturas, imprime las comandas, abre el cajón y emite las facturas aunque no haya internet. Cuando vuelve la conexión, sincroniza solo con la nube y remite las facturas a la AEAT.</p></div><span class="dev-pill">v${esc(hub.version)}</span></div>
+      <div class="inline-note"><span><strong>Tablets y móviles del equipo:</strong> conéctalos al wifi del local y abre ${lan}</span></div>
+      <div class="inline-note"><span><strong>Nube:</strong> ${c.online ? `conectada (última sincronización ${esc(last)})` : esc(c.lastError ? `sin conexión: ${c.lastError}` : 'sin conexión')}${c.pulled ? ` · ${Number(c.pulled)} pedidos QR recibidos` : ''}</span></div>
+      <div class="inline-note"><span><strong>AEAT:</strong> ${hub.aeat?.certificate ? 'certificado instalado' : 'sin certificado'} · ${Number(hub.aeat?.queue || 0)} facturas pendientes de remitir${hub.aeat?.lastError ? ` · ${esc(hub.aeat.lastError)}` : ''}</span></div>
+      ${hub.printer?.lastError ? `<div class="inline-note"><span><strong>Última impresión fallida:</strong> ${esc(hub.printer.lastError)}</span></div>` : ''}
+      <div class="modal-actions"><button class="btn btn-small" data-action="hub-sync">Sincronizar ahora</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button><button class="btn btn-small" data-action="hub-config">Conexión con la nube y AEAT</button></div>
+    </section>`;
+  }
+  async function openHubConfig() {
+    let cfg;
+    try { const r = await fetch('/api/hub/config'); cfg = await r.json(); if (!r.ok) throw new Error(cfg.error || `respuesta ${r.status}`); }
+    catch (error) { toast(error.message, true); return; }
+    showModal(`<div class="modal-head"><div><h2>Conexión con la nube y AEAT</h2><p>Solo se puede cambiar desde el ordenador donde está instalado el servidor. Tras guardar, reinicia el servidor (o el ordenador).</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-field"><label for="hub-shop">Identificador del local</label><input id="hub-shop" value="${esc(cfg.shop)}"></div>
+      <div class="form-field"><label for="hub-cloud">Dirección de Kouzina en la nube</label><input id="hub-cloud" value="${esc(cfg.cloudUrl)}" placeholder="https://kouzina-hub-mvp.….workers.dev"></div>
+      <div class="form-field"><label for="hub-secret">Clave de sincronización ${cfg.hubSecretSet ? '(ya configurada; déjala vacía para mantenerla)' : ''}</label><input id="hub-secret" type="password" autocomplete="off"></div>
+      <div class="form-field"><label for="hub-producer-nif">NIF del fabricante del software</label><input id="hub-producer-nif" value="${esc(cfg.producer?.nif || '')}"></div>
+      <div class="form-field"><label for="hub-producer-name">Razón social del fabricante</label><input id="hub-producer-name" value="${esc(cfg.producer?.name || '')}"></div>
+      <div class="form-field"><label for="hub-pfx">Ruta del certificado (.p12/.pfx) en este ordenador</label><input id="hub-pfx" value="${esc(cfg.aeat?.pfxPath || '')}" placeholder="C:\\Kouzina\\certificado.p12"></div>
+      <div class="form-field"><label for="hub-pass">Contraseña del certificado</label><input id="hub-pass" type="password" autocomplete="off" placeholder="Déjala vacía para mantenerla"></div>
+      <label class="mod-label"><input id="hub-sello" type="checkbox" ${cfg.aeat?.certType === 'sello' ? 'checked' : ''}> Es un certificado de sello</label>
+      <div class="modal-actions"><button class="btn btn-primary" data-action="hub-config-save">Guardar</button></div>`);
+  }
+  async function saveHubConfig() {
+    const v = id => document.getElementById(id)?.value.trim() || '';
+    const patch = { shop:v('hub-shop'), cloudUrl:v('hub-cloud'), producer:{ nif:v('hub-producer-nif'), name:v('hub-producer-name') }, aeat:{ pfxPath:v('hub-pfx'), certType:document.getElementById('hub-sello')?.checked ? 'sello' : '' } };
+    if (v('hub-secret')) patch.hubSecret = v('hub-secret');
+    if (document.getElementById('hub-pass')?.value) patch.aeat.passphrase = document.getElementById('hub-pass').value;
+    try {
+      const r = await fetch('/api/hub/config', { method:'PUT', headers:{ 'content-type':'application/json' }, body:JSON.stringify(patch) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `respuesta ${r.status}`);
+      closeModal(); toast('Guardado. Reinicia el servidor del local para aplicarlo.');
+    } catch (error) { toast(`No se pudo guardar: ${error.message}`, true); }
+  }
   function renderHardware() {
     const config=getHardwareConfig(), device=getDevicePrintSettings(), hwCash=config.find(item=>item.id==='cash');
     $('#main').innerHTML=`
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
-      <div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>
+      ${hub ? `<div class="inline-note"><span>Estás en el <strong>servidor del local</strong>: la configuración se guarda en este ordenador y vale para todas las tablets. Las impresoras pueden ser <strong>de red</strong> (Ethernet/Wi-Fi) o <strong>USB instaladas en este ordenador</strong>. Imprimir y abrir el cajón no necesita internet.</span></div>` : ''}${hub ? hubPanel() : `<div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>`}
       <div class="management-grid hardware-grid">${config.map(item=>{
-        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network'].includes(item.connection);
+        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network','system'].includes(item.connection);
         return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
           <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
           <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
-          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option></select></div>
-          <div class="form-field"><label for="hw-${item.id}-address">IP / identificador local</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection">${hub ? `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red)</option><option value="system" ${item.connection==='system'?'selected':''}>USB instalada en el ordenador del local (con su driver)</option>` : `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="system" ${item.connection==='system'?'selected':''}>USB con driver de Windows/Mac (vía Print Bridge)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option>`}</select></div>
+          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
           <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
           <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
@@ -393,16 +471,16 @@
           ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
         </section>`;}).join('')}</div>
       <section class="panel"><div class="management-head"><div><h2>Cajón portamonedas</h2><p class="panel-intro">Se conecta al puerto DK (RJ11/RJ12) de la impresora de Caja. Kouzina lo abre automáticamente solo al confirmar un cobro en efectivo; no hay botón de apertura libre fuera de esta pantalla de pruebas.</p></div><span class="dev-pill">${hwCash?.drawer?'Conectado a Caja':'Sin configurar'}</span></div><p class="management-footnote">Marca "Cajón portamonedas conectado" en la estación Caja y guarda. La Caja debe ser una impresora ESC/POS (USB, serie o red).</p></section>
-      <section class="panel"><div class="management-head"><div><h2>Este dispositivo</h2><p class="panel-intro">Ajustes que solo afectan a este navegador.</p></div></div>
+      ${hub ? '' : `<section class="panel"><div class="management-head"><div><h2>Este dispositivo</h2><p class="panel-intro">Ajustes que solo afectan a este navegador.</p></div></div>
         <label class="mod-label"><input id="dev-autoprint" type="checkbox" ${device.autoPrintKitchen?'checked':''}> Imprimir automáticamente las comandas de cocina desde este dispositivo</label>
         <p class="management-footnote">Actívalo en un solo dispositivo del local (el que está junto a la impresora de cocina o tiene el Print Bridge). Se imprimen los pedidos QR al entrar y los del equipo al pulsar "Enviar a cocina". Los de pago inmediato no se imprimen. Debe quedarse esta pantalla abierta.</p>
       </section>
-      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Se instala una vez en un ordenador del local con Node.js: <code>node bridge/kouzina-print-bridge.mjs</code>. Al arrancar muestra un código de vinculación.</p></div><span class="dev-pill">Red</span></div>
+      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Imprime en impresoras de red y en impresoras USB instaladas en el ordenador (Windows o Mac). En Windows se instala con doble clic en <code>INSTALAR.cmd</code> y arranca solo al encender; el instalador muestra el código de vinculación.</p></div><span class="dev-pill">Red</span></div>
         <div class="form-field"><label for="dev-bridge-url">Dirección del Print Bridge</label><input id="dev-bridge-url" value="${esc(device.bridgeUrl)}" placeholder="http://127.0.0.1:9101"></div>
         <div class="form-field"><label for="dev-bridge-token">Código de vinculación</label><input id="dev-bridge-token" value="${esc(device.bridgeToken)}" placeholder="Lo muestra el Print Bridge al arrancar" autocomplete="off"></div>
-        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión con el Print Bridge</button></div>
+        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button></div>
         <div class="inline-note">Usa Chrome o Edge. Safari no permite que una web hable con servicios locales.</div>
-      </section>`;
+      </section>`}`;
   }
 
   // --- Impresión ESC/POS: cable (Web Serial) y red (Kouzina Print Bridge) ---
@@ -415,7 +493,6 @@
   const SERIAL_PORT_KEY = stationId => `kouzina:${shop}:serialport:${stationId}`;
   const DEVICE_PRINT_KEY = `kouzina:${shop}:device-print`;
   const PRINTED_KEY = `kouzina:${shop}:printed-orders`;
-  const ESC = 0x1b, GS = 0x1d;
 
   function getDevicePrintSettings() {
     const defaults = { autoPrintKitchen:false, autoPrintSince:0, bridgeUrl:'http://127.0.0.1:9101', bridgeToken:'' };
@@ -428,96 +505,8 @@
     return next;
   }
 
-  // Tablas de caracteres: CP858 (Epson y la mayoría de clones: ESC t 19, igual
-  // que CP850 pero con € en 0xD5) y WPC1252 (ESC t 16, € en 0x80). "ascii"
-  // queda como último recurso para impresoras sin página de códigos fiable.
-  const CODEPAGES = {
-    cp858: { select:19, map:{ 'Ç':0x80,'ü':0x81,'é':0x82,'â':0x83,'ä':0x84,'à':0x85,'ç':0x87,'ê':0x88,'ë':0x89,'è':0x8a,'ï':0x8b,'î':0x8c,'Ä':0x8e,'É':0x90,'ô':0x93,'ö':0x94,'ò':0x95,'û':0x96,'ù':0x97,'Ö':0x99,'Ü':0x9a,'×':0x9e,'á':0xa0,'í':0xa1,'ó':0xa2,'ú':0xa3,'ñ':0xa4,'Ñ':0xa5,'ª':0xa6,'º':0xa7,'¿':0xa8,'¡':0xad,'Á':0xb5,'Â':0xb6,'À':0xb7,'€':0xd5,'Í':0xd6,'Ó':0xe0,'Ú':0xe9,'°':0xf8,'·':0xfa } },
-    wpc1252: { select:16, map:{ '€':0x80 } }
-  };
-  function foldAscii(text) {
-    return String(text || '')
-      .normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .replace(/€/g, 'EUR').replace(/[·•]/g, '-').replace(/[×]/g, 'x')
-      .replace(/[^\x00-\x7E]/g, '?');
-  }
-  function encodeText(text, codepage) {
-    const clean = String(text || '').replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/•/g, '·');
-    const table = CODEPAGES[codepage];
-    if (!table) return [...new TextEncoder().encode(foldAscii(clean))];
-    const out = [];
-    for (const ch of clean.normalize('NFC')) {
-      const code = ch.codePointAt(0);
-      if (code < 0x80) out.push(code);
-      else if (table.map[ch] != null) out.push(table.map[ch]);
-      else if (codepage === 'wpc1252' && code <= 0xff) out.push(code);
-      else out.push(...new TextEncoder().encode(foldAscii(ch)));
-    }
-    return out;
-  }
-  function selectCodepage(codepage) {
-    const table = CODEPAGES[codepage];
-    return table ? [ESC, 0x74, table.select] : [];
-  }
-  // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
-  // con la página de códigos y el ancho de la estación de destino.
-  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr }, options = {}) {
-    const codepage = options.codepage || 'cp858';
-    const width = Number(options.width) || 32;
-    const line = text => [...encodeText(text, codepage), 0x0a];
-    const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
-    bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
-    bytes.push(...line(header));
-    bytes.push(ESC, 0x45, 0x00);
-    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
-    bytes.push(ESC, 0x61, 0x00);
-    for (const pre of preLines || []) bytes.push(...line(pre));
-    bytes.push(...line('-'.repeat(width)));
-    for (const item of lines || []) bytes.push(...line(item));
-    bytes.push(...line('-'.repeat(width)));
-    if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
-    if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
-    if (footer) for (const foot of [].concat(footer)) bytes.push(...line(foot));
-    bytes.push(0x0a, 0x0a, 0x0a);
-    bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
-    return new Uint8Array(bytes);
-  }
-  // Código QR nativo ESC/POS (GS ( k, modelo 2), soportado por Epson TM y la
-  // mayoría de clones. Tamaño de módulo 5 ≈ 30-40 mm, dentro del rango que
-  // exige la AEAT para el QR de VERI*FACTU.
-  function qrBytes(text, moduleSize = 5) {
-    const data = [...new TextEncoder().encode(String(text))];
-    const len = data.length + 3;
-    return [
-      GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31, // corrección de errores M
-      GS, 0x28, 0x6b, len & 0xff, (len >> 8) & 0xff, 0x31, 0x50, 0x30, ...data,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30
-    ];
-  }
-  // ESC p 0 25 250: pulso de ~50 ms en el pin 2 del conector DK (RJ11/RJ12)
-  // de la impresora, que es como se abre casi cualquier cajón portamonedas.
-  function drawerKickBytes() { return new Uint8Array([ESC, 0x40, ESC, 0x70, 0x00, 0x19, 0xfa]); }
-
-  function kitchenTicketBytes(order) {
-    return {
-      header: order.tableId || 'Para recoger',
-      subheader: `Comanda ${order.id.slice(-6).toUpperCase()} · ${new Date(order.createdAt || Date.now()).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`,
-      lines: (order.items || []).map(item => `${item.qty} x ${item.name}${item.modifiers?.length ? '  (' + item.modifiers.join(', ') + ')' : ''}`),
-      total: null,
-      footer: order.pickupCode ? `Recogida · código ${order.pickupCode}` : ''
-    };
-  }
-  function accountReceiptBytes(tableId, orders, total) {
-    return {
-      header: state.fiscal?.tradeName || 'Kouzina Hub',
-      subheader: `Mesa ${tableId} · ${new Date().toLocaleString('es-ES')}`,
-      lines: orders.flatMap(order => (order.items || []).map(item => `${item.qty} x ${item.name}  ${money(item.lineTotal || 0)}`)),
-      total,
-      footer: ['Cuenta provisional · no válida como factura', 'Gracias por su visita']
-    };
-  }
+  const { encodeText, buildTicketBytes, qrBytes, drawerKickBytes, kitchenTicketBytes, invoiceTicket, orderNeedsKitchenTicket } = window.KouzinaEscpos;
+  const accountReceiptBytes = (tableId, orders, total) => window.KouzinaEscpos.accountReceiptBytes(tableId, orders, total, state.fiscal?.tradeName);
 
   async function getSerialPort(stationId) {
     if (!('serial' in navigator)) return null;
@@ -555,20 +544,62 @@
   }
   async function writeBridge(config, bytes) {
     const device = getDevicePrintSettings();
-    if (!config.address) throw new Error(`falta la IP de la impresora de ${config.name}`);
+    const system = config.connection === 'system';
+    if (!config.address) throw new Error(system ? `elige la impresora del ordenador para ${config.name}` : `falta la IP de la impresora de ${config.name}`);
     if (!device.bridgeToken) throw new Error('falta el código de vinculación del Print Bridge (Hardware e impresoras)');
     let response;
     try {
       response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}/print`, {
         method:'POST',
         headers:{ 'content-type':'application/json', 'x-kouzina-token':device.bridgeToken },
-        body:JSON.stringify({ host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
+        body:JSON.stringify(system ? { printer:config.address, data:bytesToBase64(bytes), station:config.id } : { host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
       });
     } catch (_) {
       throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está arrancado?)');
     }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+  }
+  async function bridgeGet(pathname) {
+    if (hub) {
+      const r = await fetch(pathname === '/scan' ? '/api/hub/scan' : '/api/hub/printers', { cache:'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `servidor del local respondió ${r.status}`);
+      return j;
+    }
+    const device = { ...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim() || getDevicePrintSettings().bridgeUrl, bridgeToken:$('#dev-bridge-token')?.value.trim() || getDevicePrintSettings().bridgeToken };
+    if (!device.bridgeToken) throw new Error('pon primero el código de vinculación del Print Bridge');
+    let response;
+    try { response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}${pathname}`, { headers:{ 'x-kouzina-token':device.bridgeToken } }); }
+    catch (_) { throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está instalado y arrancado?)'); }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+    return result;
+  }
+  // Asigna una impresora encontrada a una estación y guarda.
+  function assignPrinter(stationId, patch) {
+    const config = getHardwareConfig().map(item => item.id === stationId ? { ...item, ...patch, enabled:true, protocol:'escpos' } : item);
+    if (hub) { closeModal(); saveHubHardware(config).then(ok => { if (ok) { renderHardware(); toast(`Impresora asignada a ${HARDWARE_STATIONS.find(s => s.id === stationId)?.name}. Pulsa "Probar impresión".`); } }); return; }
+    localStorage.setItem(HARDWARE_KEY, JSON.stringify(config));
+    closeModal(); renderHardware();
+    toast(`Impresora asignada a ${HARDWARE_STATIONS.find(s => s.id === stationId)?.name}. Pulsa "Probar impresión".`);
+  }
+  async function openPrinterFinder(kind) {
+    showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Buscando impresoras de red…' : 'Impresoras de este ordenador'}</h2><p>${kind === 'scan' ? 'Puede tardar unos segundos.' : 'Leyendo las impresoras instaladas…'}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="loader"></div>`);
+    try {
+      const { printers = [] } = await bridgeGet(kind === 'scan' ? '/scan' : '/printers');
+      const stations = HARDWARE_STATIONS.map(st => st);
+      const rows = printers.map((p, i) => {
+        const label = kind === 'scan' ? `${p.host}:${p.port}` : p.name;
+        const detail = kind === 'scan' ? 'Impresora de red (puerto 9100 abierto)' : [p.driver, p.port].filter(Boolean).join(' · ');
+        return `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(label)}</strong><span>${esc(detail)}</span></div><div class="modal-actions">${stations.map(st => `<button class="btn btn-small" data-action="assign-printer" data-kind="${kind}" data-index="${i}" data-station="${st.id}">${esc(st.name)}</button>`).join('')}</div></div>`;
+      }).join('');
+      window.__kzFound = printers;
+      showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Impresoras de red encontradas' : 'Impresoras de este ordenador'}</h2><p>Elige a qué estación asignar cada una.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red. Comprueba que está encendida y conectada al mismo router, o escribe su IP a mano.' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
+    } catch (error) {
+      showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
+    }
   }
   // Una cola por estación: dos tiques seguidos nunca se mezclan en el puerto.
   const stationQueues = new Map();
@@ -579,6 +610,7 @@
     return job;
   }
   async function sendNow(stationId, payload, { interactive, silent }) {
+    if (hub) return sendViaHub(stationId, payload, { silent });
     const config = getHardwareConfig().find(item => item.id === stationId);
     const fail = message => { if (!silent || interactive) toast(`No se pudo imprimir: ${message}.`, true); return false; };
     if (!config || !config.enabled) return fail(`activa y configura la estación "${stationId}" en Hardware e impresoras`);
@@ -586,12 +618,25 @@
     const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width });
     try {
       if (['usb','serial'].includes(config.connection)) await writeSerial(config, bytes, { interactive });
-      else if (config.connection === 'network') await writeBridge(config, bytes);
+      else if (['network','system'].includes(config.connection)) await writeBridge(config, bytes);
       else return fail('Bluetooth todavía no está soportado; usa USB o red');
       if (!silent) toast('Ticket enviado a la impresora.');
       return true;
     } catch (error) {
       return fail(error?.message || 'no se pudo conectar con la impresora');
+    }
+  }
+  async function sendViaHub(stationId, payload, { silent = false, drawer = false } = {}) {
+    const body = drawer ? { station:stationId, drawer:true } : payload instanceof Uint8Array ? { station:stationId, data:bytesToBase64(payload) } : { station:stationId, ticket:payload };
+    try {
+      const r = await fetch('/api/print', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || `servidor del local respondió ${r.status}`);
+      if (!silent) toast('Ticket enviado a la impresora.');
+      return true;
+    } catch (error) {
+      toast(`No se pudo imprimir: ${/fetch/i.test(error.message) ? 'no hay conexión con el servidor del local' : error.message}.`, true);
+      return false;
     }
   }
   async function printEscPos(stationId, payload) { return sendToStation(stationId, payload, { interactive:true }); }
@@ -600,6 +645,8 @@
   // guardado offline), y solo si la estación de Caja lo tiene conectado.
   function isCashMethod(method) { return /efectivo/i.test(String(method || '')); }
   async function openCashDrawer({ reason = 'cobro' } = {}) {
+    // Con servidor del local, el propio servidor abre el cajón al registrar el cobro.
+    if (hub) return reason === 'prueba' ? sendViaHub('cash', null, { silent:true, drawer:true }) : true;
     const config = getHardwareConfig().find(item => item.id === 'cash');
     if (!config?.enabled || !config.drawer) return false;
     const ok = await sendToStation('cash', drawerKickBytes(), { interactive:true, silent:true });
@@ -613,14 +660,10 @@
   // pedidos de pago inmediato no pasan por cocina y no se imprimen.
   function getPrintedOrders() { try { return new Set(JSON.parse(localStorage.getItem(PRINTED_KEY) || '[]')); } catch (_) { return new Set(); } }
   function markPrinted(set) { localStorage.setItem(PRINTED_KEY, JSON.stringify([...set].slice(-400))); }
-  function orderNeedsKitchenTicket(order) {
-    if (!order || order.instant) return false;
-    return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
-  }
   let autoPrintBusy = false;
   async function autoPrintKitchen() {
     const device = getDevicePrintSettings();
-    if (!device.autoPrintKitchen || autoPrintBusy) return;
+    if (hub || !device.autoPrintKitchen || autoPrintBusy) return; // con servidor del local imprime el servidor
     const printed = getPrintedOrders();
     const pending = (state.orders || []).filter(order => orderNeedsKitchenTicket(order) && !printed.has(order.id) && Number(order.createdAt || 0) >= Number(device.autoPrintSince || 0));
     if (!pending.length) return;
@@ -638,31 +681,12 @@
   // La factura se emite siempre en el servidor (Durable Object), que numera y
   // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
   const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)' };
-  function invoiceTicket(invoice) {
-    const e = invoice.emisor || {};
-    const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
-    return {
-      header: e.tradeName || e.legalName,
-      subheader: [e.legalName, `NIF ${e.nif}`, e.address].filter(Boolean),
-      preLines: ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`, `Fecha: ${issued}`, invoice.tableId && invoice.tableId !== 'Para recoger' ? `Mesa ${invoice.tableId}` : 'Para recoger'],
-      lines: [
-        ...invoice.lines.map(l => `${l.qty} x ${l.name}  ${money(l.total)}`),
-        ...(invoice.discountPercent ? [`Descuento aplicado: ${invoice.discountPercent} %`] : []),
-        '',
-        ...invoice.desglose.map(d => `IVA ${d.vatRate}%  Base ${money(d.base)}  Cuota ${money(d.cuota)}`),
-        `Forma de pago: ${invoice.method || '-'}`
-      ],
-      total: invoice.importeTotal,
-      qr: invoice.verifactu?.qr,
-      footer: ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []), 'IVA incluido · Gracias por su visita']
-    };
-  }
   function printInvoice(invoice, { interactive = true } = {}) {
     return sendToStation('cash', invoiceTicket(invoice), { interactive, silent:!interactive });
   }
   // Tras un cobro: imprime la factura emitida si la Caja está configurada.
   function printIssuedInvoices(numSeries) {
-    if (!numSeries?.length) return;
+    if (!numSeries?.length || hub) return; // con servidor del local, la imprime el servidor
     const cash = getHardwareConfig().find(item => item.id === 'cash');
     for (const numSerie of numSeries) {
       const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
@@ -806,12 +830,430 @@
     const labels=[...courses.map(x=>`${x.courseName}: ${x.optionName}${x.supplement>0?` (+${money(x.supplement)})`:''}`),...chosen.map(m=>m.name)],key=`${item.id}:${labels.slice().sort().join('|')}`;
     const existing=cart.find(line=>line.key===key);if(existing)existing.qty+=1;else cart.push({key,itemId:item.id,name:item.name,unit:Number(item.price),modifiers:labels,courses,modifierTotal:extra+chosen.reduce((sum,m)=>sum+Number(m.price||0),0),total:baseTotal,qty:1});
     if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder();
+    refreshReelsCart();
     toast(`${item.name} añadido al pedido`);
   }
 
   function openPackageEditor(itemId){const item=findMenuItem(itemId);if(!item)return;editingPackageId=itemId;const courses=item.courses?.length?item.courses:[{name:'Primer plato',required:true,options:[]},{name:'Segundo plato',required:true,options:[]},{name:'Postre',required:true,options:[]}];const fields=courses.map((c,i)=>`<section class="panel" style="padding:12px;margin:10px 0"><div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="${esc(c.name)}"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" ${c.required!==false?'checked':''}> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="4" data-course-options="${i}">${esc((c.options||[]).map(o=>o.name+' | '+(Number(o.supplement)||0)).join('\n'))}</textarea></div></section>`).join('');showModal(`<div class="modal-head"><div><h2>Configurar menú · ${esc(item.name)}</h2><p>Precio base más suplementos según la opción elegida.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Precio base (€)</label><input id="packageBasePrice" type="number" min="0" step="0.01" value="${Number(item.price)||0}"></div><div id="packageCourseFields">${fields}</div><button class="btn btn-small" data-action="package-add-course">＋ Añadir tiempo</button><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="package-save">Guardar menú</button></div>`,true);}
   function addPackageCourseField(){const wrap=$('#packageCourseFields'),i=wrap.querySelectorAll('[data-course-name]').length,section=document.createElement('section');section.className='panel';section.style.padding='12px';section.innerHTML=`<div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="Nuevo tiempo"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" checked> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="3" data-course-options="${i}"></textarea></div>`;wrap.append(section);}
   async function savePackageEditor(){const courses=[...document.querySelectorAll('[data-course-name]')].map((input,i)=>{const name=input.value.trim(),raw=document.querySelector(`[data-course-options="${i}"]`)?.value||'',options=raw.split('\n').map(x=>x.trim()).filter(Boolean).map((line,j)=>{const p=line.split('|');return {id:`opt-${i}-${j}`,name:p[0].trim(),supplement:Math.max(0,Number((p[1]||'0').trim().replace(',','.'))||0),available:true};}).filter(o=>o.name);return {id:`course-${i}`,name,required:document.querySelector(`[data-course-required="${i}"]`)?.checked!==false,options};}).filter(c=>c.name);if(!courses.length||courses.some(c=>c.required&&!c.options.length)){toast('Cada tiempo obligatorio necesita opciones.',true);return;}const result=await commit({type:'menu.package.update',itemId:editingPackageId,price:Math.max(0,Number($('#packageBasePrice').value)||0),courses});closeModal();toast(result.offline?'Guardado localmente; pendiente de sincronizar.':'Menú configurado y guardado.');}
+  // ── Carta en vídeo ────────────────────────────────────────────────────────
+  // Foto y vídeo por producto (R2), editor en la vista Carta y visor vertical tipo reels
+  // en la carta del cliente. El vídeo puede generarse con IA a partir de la foto.
+  let mediaEditingId = null;
+  let mediaBusy = '';
+  let mediaPollTimer = null;
+  let reelsObserver = null;
+  let reelsMuted = true;
+  const mediaUrlOk = value => typeof value === 'string' && /^\/media\/[a-z0-9-]+\/[a-z0-9-]+\/[a-z0-9.-]+$/.test(value);
+  const hasMedia = item => mediaUrlOk(item.photo) || mediaUrlOk(item.video);
+  const videoJobActive = item => ['IN_QUEUE','IN_PROGRESS'].includes(item?.videoJob?.status);
+  function reelItems() {
+    return state.menu.flatMap(cat => (cat.items || []).filter(item => item.available !== false && hasMedia(item)).map(item => ({ item, cat })));
+  }
+  function renderMenuMedia(item) {
+    if (!hasMedia(item)) return '';
+    const poster = mediaUrlOk(item.photo) ? `<img src="${esc(item.photo)}" alt="" loading="lazy" decoding="async">` : `<video src="${esc(item.video)}#t=0.1" muted playsinline preload="metadata"></video>`;
+    return `<button type="button" class="menu-media" data-action="reels-open" data-item-id="${esc(item.id)}" aria-label="Ver ${esc(item.name)}${mediaUrlOk(item.video) ? ' en vídeo' : ''}">${poster}${mediaUrlOk(item.video) ? '<span class="menu-media-play" aria-hidden="true">▶</span>' : ''}</button>`;
+  }
+  function renderReelsLauncher() {
+    const items = reelItems();
+    if (!items.length) return '';
+    const videos = items.filter(entry => mediaUrlOk(entry.item.video)).length;
+    return `<button type="button" class="reels-launcher" data-action="reels-open"><span class="reels-launcher-icon" aria-hidden="true">▶</span><span><strong>Carta en vídeo</strong><small>${videos ? `${videos} ${videos === 1 ? 'plato' : 'platos'} en vídeo` : `${items.length} ${items.length === 1 ? 'plato' : 'platos'} con foto`} · desliza para verlos</small></span></button>`;
+  }
+  function mediaStatusLabel(item) {
+    const bits = [];
+    if (mediaUrlOk(item.photo)) bits.push('📷 Foto');
+    if (mediaUrlOk(item.video)) bits.push(item.videoSource === 'ai' ? '🎬 Vídeo IA' : '🎬 Vídeo');
+    if (videoJobActive(item)) bits.push('✨ Generando vídeo…');
+    return bits.length ? ' · ' + bits.join(' · ') : '';
+  }
+
+  function openMediaEditor(itemId) {
+    const item = findMenuItem(itemId); if (!item) return;
+    mediaEditingId = itemId;
+    const job = item.videoJob;
+    const jobNote = videoJobActive(item)
+      ? `<div class="inline-note">✨ <span><strong>Generando vídeo con IA…</strong> Suele tardar entre 1 y 4 minutos. Puedes cerrar esta ventana; el vídeo aparecerá solo en la carta.</span></div>`
+      : job?.status === 'FAILED' ? `<div class="inline-note is-warn">⚠️ <span><strong>No se pudo generar el vídeo.</strong> ${esc(job.error || '')}</span></div>` : '';
+    const busy = mediaBusy ? `<div class="inline-note">⏳ <span>${esc(mediaBusy)}</span></div>` : '';
+    showModal(`<div class="modal-head"><div><h2>Foto y vídeo · ${esc(item.name)}</h2><p>Se muestran en la carta QR y en la carta en vídeo.</p></div><button class="icon-close" data-action="media-close">×</button></div>
+      <div class="media-editor">
+        <section class="media-slot"><div class="menu-section-head"><h3>Foto del plato</h3>${mediaUrlOk(item.photo) ? '<button class="btn btn-small" data-action="media-remove" data-kind="photo">Quitar</button>' : ''}</div>
+          <div class="media-preview">${mediaUrlOk(item.photo) ? `<img src="${esc(item.photo)}" alt="Foto de ${esc(item.name)}">` : '<span>Sin foto</span>'}</div>
+          <label class="upload-card">📷 <strong>${mediaUrlOk(item.photo) ? 'Cambiar foto' : 'Subir foto'}</strong><small>Cámara o archivo · se convierte a JPG</small><input type="file" accept="image/*" capture="environment" data-media-upload="photo" hidden></label>
+        </section>
+        <section class="media-slot"><div class="menu-section-head"><h3>Vídeo del plato</h3>${mediaUrlOk(item.video) ? '<button class="btn btn-small" data-action="media-remove" data-kind="video">Quitar</button>' : ''}</div>
+          <div class="media-preview media-preview-video">${mediaUrlOk(item.video) ? `<video src="${esc(item.video)}" ${mediaUrlOk(item.photo) ? `poster="${esc(item.photo)}"` : ''} controls muted loop playsinline preload="metadata"></video>` : '<span>Sin vídeo</span>'}</div>
+          <label class="upload-card">🎬 <strong>${mediaUrlOk(item.video) ? 'Cambiar vídeo' : 'Subir vídeo'}</strong><small>Vertical, 5–15 s · MP4 hasta 80 MB</small><input type="file" accept="video/mp4,video/webm,video/quicktime" data-media-upload="video" hidden></label>
+          <button class="btn btn-primary media-ai-btn" data-action="media-ai" ${!mediaUrlOk(item.photo) || videoJobActive(item) || mediaBusy ? 'disabled' : ''}>✨ Generar vídeo con IA desde la foto</button>
+          <small class="mod-label">${mediaUrlOk(item.photo) ? 'Crea un clip de 5 s a partir de la foto. Revísalo antes de dejarlo en la carta.' : 'Sube primero una foto del plato.'}</small>
+        </section>
+      </div>
+      ${busy}${jobNote}
+      <div class="inline-note">💡 <span>Si grabas con iPhone, activa <strong>Ajustes › Cámara › Formatos › Más compatible</strong> para que el vídeo se vea también en Android.</span></div>
+      <div class="modal-actions"><button class="btn" data-action="media-close">Cerrar</button></div>`, true);
+    scheduleMediaPoll();
+  }
+
+  function scheduleMediaPoll() {
+    clearTimeout(mediaPollTimer);
+    const item = mediaEditingId && findMenuItem(mediaEditingId);
+    if (!item || !videoJobActive(item)) return;
+    mediaPollTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/ai/video/status?shop=${encodeURIComponent(shop)}&item=${encodeURIComponent(item.id)}`);
+        const data = await res.json().catch(() => ({}));
+        if (data.state) { state = normalizeRemoteState(data.state); saveLocalState(); render(); }
+        if (data.job?.status === 'COMPLETED') toast(`Vídeo de ${item.name} listo`);
+        if (data.job?.status === 'FAILED') toast('No se pudo generar el vídeo', true);
+      } catch (_) { /* se reintenta en la siguiente vuelta */ }
+      if (mediaEditingId === item.id && $('#modalRoot .media-editor')) openMediaEditor(item.id);
+    }, 6000);
+  }
+
+  // Reduce y convierte la foto a JPG (Kling y la carta no necesitan más de 1280 px).
+  async function prepareMenuPhoto(file) {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation:'from-image' });
+      const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bitmap.width * scale); canvas.height = Math.round(bitmap.height * scale);
+      canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close?.();
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.86));
+      if (blob) return blob;
+    } catch (_) { /* navegador sin createImageBitmap: se envía tal cual */ }
+    return file;
+  }
+
+  async function mediaRequest(method, path, body, contentType) {
+    if (offline || !navigator.onLine) { toast('Necesitas conexión para subir fotos o vídeos.', true); return null; }
+    const res = await fetch(path, { method, headers: contentType ? { 'content-type': contentType } : {}, body });
+    const data = await res.json().catch(() => ({}));
+    if (data.state) { state = normalizeRemoteState(data.state); saveLocalState(); render(); }
+    if (!res.ok && res.status !== 202) { toast(data.error || `Error ${res.status}`, true); return null; }
+    return data;
+  }
+
+  async function uploadMenuMedia(itemId, kind, file) {
+    if (!file) return;
+    if (kind === 'video' && file.size > 80 * 1024 * 1024) { toast('El vídeo supera 80 MB. Recórtalo o grábalo en 1080p.', true); return; }
+    mediaBusy = kind === 'photo' ? 'Subiendo foto…' : 'Subiendo vídeo… no cierres esta ventana.';
+    openMediaEditor(itemId);
+    try {
+      const blob = kind === 'photo' ? await prepareMenuPhoto(file) : file;
+      const type = kind === 'video' && !blob.type ? 'video/mp4' : (blob.type || 'image/jpeg');
+      const data = await mediaRequest('POST', `/api/media?shop=${encodeURIComponent(shop)}&item=${encodeURIComponent(itemId)}&kind=${kind}`, blob, type);
+      if (data) toast(kind === 'photo' ? 'Foto guardada' : 'Vídeo guardado');
+    } catch (error) { toast(`No se pudo subir: ${error.message}`, true); }
+    mediaBusy = '';
+    if (mediaEditingId === itemId) openMediaEditor(itemId);
+  }
+
+  async function mediaActions(button) {
+    const action = button.dataset.action;
+    if (action === 'media-edit') { openMediaEditor(button.dataset.menuId); return true; }
+    if (action === 'media-close') { mediaEditingId = null; clearTimeout(mediaPollTimer); closeModal(); return true; }
+    if (action === 'media-remove' && mediaEditingId) {
+      const id = mediaEditingId, kind = button.dataset.kind;
+      if (!confirm(kind === 'photo' ? '¿Quitar la foto de este plato?' : '¿Quitar el vídeo de este plato?')) return true;
+      const data = await mediaRequest('DELETE', `/api/media?shop=${encodeURIComponent(shop)}&item=${encodeURIComponent(id)}&kind=${kind}`);
+      if (data) toast('Eliminado');
+      openMediaEditor(id); return true;
+    }
+    if (action === 'media-ai' && mediaEditingId) {
+      const id = mediaEditingId;
+      mediaBusy = 'Enviando la foto al generador de vídeo…'; openMediaEditor(id);
+      const data = await mediaRequest('POST', `/api/ai/video?shop=${encodeURIComponent(shop)}&item=${encodeURIComponent(id)}`);
+      mediaBusy = '';
+      if (data?.job) toast('Generando vídeo con IA');
+      openMediaEditor(id); return true;
+    }
+    if (action === 'reels-open') { openReels(button.dataset.itemId); return true; }
+    if (action === 'reels-close') { closeReels(); return true; }
+    if (action === 'reels-sound') { reelsMuted = !reelsMuted; $$('#reelsRoot video').forEach(v => { v.muted = reelsMuted; }); button.textContent = reelsMuted ? '🔇' : '🔊'; return true; }
+    if (action === 'reels-cart') { closeReels(); openCart(); return true; }
+    if (action === 'reels-options') {
+      const id = button.dataset.itemId, cat = state.menu.find(c => (c.items || []).some(i => i.id === id));
+      closeReels(); if (cat) { activeCategory = cat.id; render(); }
+      setTimeout(() => document.querySelector(`[data-add-item="${CSS.escape(id)}"]`)?.closest('.menu-item')?.scrollIntoView({ behavior:'smooth', block:'center' }), 50);
+      return true;
+    }
+    return false;
+  }
+
+  function reelsCartLabel() {
+    const count = cart.reduce((sum, line) => sum + line.qty, 0);
+    return count ? `🛒 ${count} · ${money(cartTotal())}` : '🛒 Pedido';
+  }
+  function openReels(startId) {
+    const items = reelItems();
+    if (!items.length) return;
+    let root = $('#reelsRoot');
+    if (!root) { root = document.createElement('div'); root.id = 'reelsRoot'; document.body.append(root); }
+    const canOrder = customerMode && !staffTableMode;
+    root.innerHTML = `<div class="reels" role="dialog" aria-modal="true" aria-label="Carta en vídeo">
+      <div class="reels-top"><button class="reels-btn" data-action="reels-close" aria-label="Cerrar">×</button><span class="reels-title">Carta en vídeo</span><span class="reels-top-right"><button class="reels-btn" data-action="reels-sound" aria-label="Sonido">${reelsMuted ? '🔇' : '🔊'}</button>${canOrder ? `<button class="reels-btn reels-cart" data-action="reels-cart">${reelsCartLabel()}</button>` : ''}</span></div>
+      <div class="reels-track">${items.map(({ item, cat }) => {
+        const needsOptions = item.kind === 'package' && (item.courses || []).some(course => course.required !== false);
+        const media = mediaUrlOk(item.video)
+          ? `<video src="${esc(item.video)}" ${mediaUrlOk(item.photo) ? `poster="${esc(item.photo)}"` : ''} muted loop playsinline preload="metadata"></video>`
+          : `<img src="${esc(item.photo)}" alt="" loading="lazy" decoding="async">`;
+        const allergens = menuAllergenInfo(item.id);
+        return `<article class="reel" data-reel-id="${esc(item.id)}">${media}<div class="reel-info"><span class="reel-cat">${esc(cat.icon || '🍴')} ${esc(cat.name)}</span><h2>${esc(item.name)}</h2>${item.description ? `<p>${esc(item.description)}</p>` : ''}<div class="reel-allergens">${renderAllergenBadges(allergens)}</div><div class="reel-foot"><strong class="reel-price">${money(item.price)}</strong>${canOrder ? (needsOptions ? `<button class="btn btn-primary" data-action="reels-options" data-item-id="${esc(item.id)}">Elegir opciones</button>` : `<button class="btn btn-primary" data-add-item="${esc(item.id)}">Añadir +</button>`) : ''}</div></div></article>`;
+      }).join('')}</div></div>`;
+    document.body.classList.add('reels-open');
+    reelsObserver?.disconnect();
+    reelsObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const video = entry.target.querySelector('video'); if (!video) continue;
+        if (entry.isIntersecting && entry.intersectionRatio > 0.6) { video.muted = reelsMuted; video.play().catch(() => {}); }
+        else video.pause();
+      }
+    }, { root: $('.reels-track', root), threshold: [0, 0.6, 1] });
+    $$('.reel', root).forEach(el => reelsObserver.observe(el));
+    const start = startId && root.querySelector(`[data-reel-id="${CSS.escape(startId)}"]`);
+    if (start) start.scrollIntoView({ block:'start' });
+  }
+  function closeReels() {
+    reelsObserver?.disconnect(); reelsObserver = null;
+    const root = $('#reelsRoot'); if (root) { $$('video', root).forEach(v => v.pause()); root.innerHTML = ''; }
+    document.body.classList.remove('reels-open');
+  }
+  function refreshReelsCart() { const btn = $('#reelsRoot .reels-cart'); if (btn) btn.textContent = reelsCartLabel(); }
+
+  document.addEventListener('change', event => {
+    const input = event.target.closest('[data-media-upload]');
+    if (!input || !mediaEditingId) return;
+    uploadMenuMedia(mediaEditingId, input.dataset.mediaUpload, input.files?.[0]);
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape' && $('#reelsRoot .reels')) closeReels(); });
+
+  // ── Compras y márgenes ────────────────────────────────────────────────────
+  // Margen por plato, alertas de precio, proveedores, pedidos, recepción con albarán
+  // y el asistente de WhatsApp. La lógica de servidor está en src/purchasing.js y src/assistant.js.
+  let receiving = null; // { orderId, rows, extras, claim, noteNumber, reading }
+  let assistantLog = [];
+  const STATUS_LABEL = { draft:'Borrador', sent:'Enviado', received:'Recibido', partial:'Recibido con incidencias', cancelled:'Cancelado' };
+  const pct = n => n === null || n === undefined ? '—' : `${String(n).replace('.', ',')} %`;
+
+  function dishMarginsClient() {
+    const target = Number(state.settings?.targetFoodCostPct ?? 30);
+    const vatDefault = Number(state.fiscal?.defaultVatRate ?? 10);
+    const rows = [];
+    for (const cat of state.menu) for (const item of cat.items || []) {
+      const recipe = (state.recipes || []).find(r => r.menuItemId === item.id);
+      const price = Number(item.price) || 0;
+      if (!recipe) { rows.push({ item, cat, price, status:'sin-receta' }); continue; }
+      const missing = (recipe.ingredients || []).filter(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); return !inv || !(Number(inv.unitCost ?? inv.costPerUnit) > 0); }).map(l => state.inventory.find(i => i.id === l.inventoryId)?.name || l.inventoryId);
+      const cost = recipeCost(recipe) / Math.max(1, Number(recipe.servings) || 1);
+      const net = price / (1 + Number(item.vatRate ?? vatDefault) / 100);
+      const fc = net > 0 ? Math.round(cost / net * 1000) / 10 : null;
+      rows.push({ item, cat, price, net, cost, margin:net - cost, fc, missing, status: missing.length ? 'faltan-costes' : fc > target ? 'alto' : 'ok' });
+    }
+    return { target, rows };
+  }
+  function reorderClient() {
+    const groups = {};
+    for (const item of state.inventory || []) {
+      const qty = Number(item.quantity) || 0, daily = (Number(item.avgWeeklyUse) || 0) / 7, min = Number(item.minStock) || 0;
+      const suggested = Math.max(daily > 0 ? Math.ceil(daily * (Number(item.deliveryDays ?? 7) + Number(item.alertDays ?? 2)) - qty) : 0, min > 0 && qty <= min ? Math.ceil(min * 2 - qty) : 0);
+      if (suggested > 0) (groups[item.supplier || 'Sin proveedor'] ||= []).push({ inventoryId:item.id, name:item.name, qty:suggested, unit:item.unit || 'unidades', unitPrice:Number(item.costPerUnit) || 0, stock:qty });
+    }
+    return Object.entries(groups).map(([supplier, lines]) => ({ supplier, lines }));
+  }
+  const supplierByName = name => (state.suppliers || []).find(s => s.name.toLowerCase() === String(name || '').toLowerCase());
+  function orderText(order) {
+    return `Hola ${order.supplier}, os hacemos el siguiente pedido:\n\n${order.lines.map(l => `• ${l.qty} ${l.unit} de ${l.name}`).join('\n')}${order.deliveryDate ? `\n\nEntrega: ${order.deliveryDate}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\nGracias.`;
+  }
+  const waLink = (phone, text) => `https://wa.me/${String(phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+  const mailLink = (email, subject, text) => `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+
+  function renderPurchasing() {
+    const { target, rows } = dishMarginsClient();
+    const costed = rows.filter(r => r.status === 'ok' || r.status === 'alto');
+    const avgFc = costed.length ? Math.round(costed.reduce((s, r) => s + r.fc, 0) / costed.length * 10) / 10 : null;
+    const alerts = state.priceAlerts || [];
+    const orders = state.purchaseOrders || [];
+    const open = orders.filter(o => ['draft', 'sent'].includes(o.status));
+    const suggestions = reorderClient();
+    const suppliers = state.suppliers || [];
+    const knownNames = [...new Set([...suppliers.map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    const statusCell = r => r.status === 'sin-receta' ? '<span class="allergen-status is-pending">Sin receta</span>' : r.status === 'faltan-costes' ? `<span class="allergen-status is-pending" title="${esc(r.missing.join(', '))}">Faltan costes</span>` : r.status === 'alto' ? '<span class="allergen-status buy-bad">Por encima del objetivo</span>' : '<span class="allergen-status is-clear">OK</span>';
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Compras</div><h1 class="page-title">Compras y márgenes</h1><p class="page-subtitle">Margen real de cada plato, subidas de precio, pedidos a proveedores y recepción con foto del albarán.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button><button class="btn" data-view="menu">Recetas en Carta</button></div></div>
+      <div class="summary-strip">
+        <div class="summary-card"><div><span>Food cost medio</span><strong>${pct(avgFc)}</strong></div><div class="summary-icon">%</div></div>
+        <div class="summary-card"><div><span>Platos por encima del ${target} %</span><strong>${rows.filter(r => r.status === 'alto').length}</strong></div><div class="summary-icon">!</div></div>
+        <div class="summary-card"><div><span>Subidas de precio</span><strong>${alerts.length}</strong></div><div class="summary-icon">↗</div></div>
+        <div class="summary-card"><div><span>Pedidos abiertos</span><strong>${open.length}</strong></div><div class="summary-icon">▤</div></div>
+      </div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Margen por plato</h2><p class="panel-intro">Coste de la receta con el último precio de compra, sobre el precio sin IVA. Se actualiza solo cuando cambia un coste o llega un albarán.</p></div><div class="form-row" style="align-items:end"><div class="form-field"><label>Objetivo food cost (%)</label><input id="targetFoodCost" type="number" min="5" max="90" value="${target}" style="width:90px"></div><button class="btn btn-small" data-action="buy-target-save">Guardar</button></div></div>
+        <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Plato</th><th>PVP</th><th>Sin IVA</th><th>Coste</th><th>Margen</th><th>Food cost</th><th>Estado</th><th></th></tr></thead><tbody>
+        ${rows.map(r => `<tr><td><strong>${esc(r.item.name)}</strong><br><small class="mod-label">${esc(r.cat.name)}</small></td><td>${money(r.price)}</td><td>${r.net !== undefined ? money(r.net) : '—'}</td><td>${r.cost !== undefined ? money(r.cost) : '—'}</td><td>${r.margin !== undefined ? money(r.margin) : '—'}</td><td>${pct(r.fc)}</td><td>${statusCell(r)}</td><td><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(r.item.id)}">${r.status === 'sin-receta' ? 'Crear receta' : 'Receta'}</button></td></tr>`).join('')}
+        </tbody></table></div></section>
+      <div class="management-grid">
+        <section class="panel"><div class="management-head"><div><h2>Subidas de precio</h2><p class="panel-intro">Cuando un ingrediente sube un 3 % o más (al editarlo o al recibir un albarán).</p></div></div>
+          ${alerts.length ? alerts.slice(0, 20).map(a => { const dishes = (state.recipes || []).filter(r => (r.ingredients || []).some(l => l.inventoryId === a.inventoryId)).map(r => findMenuItem(r.menuItemId)?.name).filter(Boolean); return `<div class="supplier-demo"><div><strong>${esc(a.name)} +${String(a.pct).replace('.', ',')} %</strong><small>${money(a.oldCost)} → ${money(a.newCost)} /${esc(a.unit)} · ${esc(a.source || '')} · ${new Date(a.at).toLocaleDateString('es-ES')}</small><small>${dishes.length ? 'Afecta a: ' + esc(dishes.join(', ')) : 'No se usa en ninguna receta'}</small></div><div class="supplier-meta"><button class="btn btn-small" data-action="buy-alert-dismiss" data-id="${esc(a.id)}">Visto</button></div></div>`; }).join('') : '<div class="empty-state">Sin subidas de precio registradas.</div>'}
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Pedidos sugeridos</h2><p class="panel-intro">Según stock mínimo, consumo semanal y plazo de entrega (configúralos en Informes).</p></div></div>
+          ${suggestions.length ? suggestions.map((g, i) => `<div class="supplier-demo"><div><strong>${esc(g.supplier)}</strong><small>${g.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small></div><div class="supplier-meta"><button class="btn btn-small btn-primary" data-action="buy-order-suggested" data-index="${i}">Crear pedido</button></div></div>`).join('') : '<div class="empty-state">Nada por pedir ahora mismo.</div>'}
+          <button class="btn btn-small" data-action="buy-order-new" style="margin-top:10px">＋ Pedido manual</button>
+        </section>
+      </div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Pedidos a proveedores</h2><p class="panel-intro">Envíalo por WhatsApp o email y, al llegar, compáralo con el albarán haciéndole una foto.</p></div></div>
+        ${orders.length ? orders.slice(0, 30).map(o => { const sup = supplierByName(o.supplier); return `<div class="supplier-demo buy-order"><div><strong>${esc(o.supplier || 'Sin proveedor')} · ${money(o.total)}</strong><small>${esc(STATUS_LABEL[o.status] || o.status)} · ${new Date(o.createdAt).toLocaleDateString('es-ES')}${o.source === 'assistant' ? ' · creado por WhatsApp' : ''}</small><small>${o.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small>${(o.incidents || []).length ? `<small class="buy-bad-text">⚠️ ${esc(o.incidents.join(' · '))}</small>` : ''}</div><div class="row-actions">
+          ${['draft', 'sent'].includes(o.status) ? `${sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="whatsapp">WhatsApp</a>` : ''}${sup?.email ? `<a class="btn btn-small" href="${esc(mailLink(sup.email, 'Pedido', orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="email">Email</a>` : ''}<button class="btn btn-small" data-action="buy-copy" data-id="${esc(o.id)}">Copiar texto</button>${o.status === 'draft' ? `<button class="btn btn-small" data-action="buy-mark-sent" data-id="${esc(o.id)}">Marcar enviado</button>` : ''}<button class="btn btn-small btn-primary" data-action="buy-receive" data-id="${esc(o.id)}">Recibir</button><button class="btn btn-small" data-action="buy-cancel" data-id="${esc(o.id)}">Cancelar</button>` : ''}
+          ${o.status === 'partial' && sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, o.claim || ('Hola ' + o.supplier + ', en el último pedido hemos encontrado estas diferencias:\n' + (o.incidents || []).map(t => '• ' + t).join('\n'))))}">Reclamar</a>` : ''}
+        </div></div>`; }).join('') : '<div class="empty-state">Todavía no hay pedidos.</div>'}
+      </section>
+      <div class="management-grid">
+        <section class="panel"><div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">El WhatsApp y el email se usan para enviar pedidos y reclamaciones.</p></div></div>
+          <div class="management-table-wrap"><table class="management-table" style="min-width:520px"><thead><tr><th>Nombre</th><th>WhatsApp</th><th>Email</th></tr></thead><tbody>
+          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td></tr>`).join('')}
+          </tbody></table></div><button class="btn btn-small btn-primary" data-action="buy-suppliers-save" style="margin-top:10px">Guardar proveedores</button>
+        </section>
+        <section class="panel"><div class="management-head"><div><h2>Asistente por WhatsApp</h2><p class="panel-intro">Pregúntale por ventas, márgenes, stock o pídele que prepare un pedido. Solo responde a estos números.</p></div></div>
+          <div class="form-field"><label>Números autorizados (con prefijo, separados por coma)</label><input id="assistantPhones" value="${esc((state.settings?.assistantPhones || []).join(', '))}" placeholder="34600111222, 34600333444"></div>
+          <button class="btn btn-small" data-action="buy-phones-save">Guardar números</button>
+          <div class="assistant-test">${assistantLog.map(m => `<div class="assistant-msg ${m.me ? 'is-me' : ''}">${esc(m.text)}</div>`).join('') || '<div class="mod-label">Pruébalo aquí: «¿cuánto vendimos ayer?», «¿qué plato tiene peor margen?», «prepara el pedido de la frutería».</div>'}</div>
+          <div class="form-row"><input id="assistantInput" placeholder="Escribe como si fuera WhatsApp…" style="flex:1"><button class="btn btn-primary btn-small" data-action="buy-assistant-send">Enviar</button></div>
+        </section>
+      </div>`;
+  }
+
+  function openOrderEditor(draft) {
+    const lines = draft.lines?.length ? draft.lines : [{ inventoryId:'', name:'', qty:1, unit:'unidades', unitPrice:0 }];
+    const names = [...new Set([...(state.suppliers || []).map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    showModal(`<div class="modal-head"><div><h2>Pedido a proveedor</h2><p>Revisa cantidades antes de guardarlo. Se guarda como borrador.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-row"><div class="form-field"><label>Proveedor</label><input id="poSupplier" list="poSupplierList" value="${esc(draft.supplier || '')}"><datalist id="poSupplierList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Entrega</label><input id="poDelivery" type="date"></div></div>
+      <div id="poLines">${lines.map((l, i) => `<div class="form-row po-line"><select data-po="inventoryId"><option value="">— Producto —</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === l.inventoryId ? 'selected' : ''}>${esc(inv.name)}</option>`).join('')}</select><input data-po="qty" type="number" min="0" step="0.1" value="${Number(l.qty) || ''}" placeholder="Cant." style="width:80px"><input data-po="unit" value="${esc(l.unit || 'unidades')}" style="width:90px"><input data-po="unitPrice" type="number" min="0" step="0.0001" value="${Number(l.unitPrice) || ''}" placeholder="€ pactado" style="width:100px"></div>`).join('')}</div>
+      <button class="btn btn-small" data-action="buy-line-add">＋ Línea</button>
+      <div class="form-field"><label>Nota para el proveedor</label><input id="poNote" placeholder="Ej. entregar antes de las 10:00"></div>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-order-save">Guardar pedido</button></div>`, true);
+  }
+  function readOrderLines() {
+    return $$('#poLines .po-line').map(row => { const id = $('[data-po="inventoryId"]', row).value; const inv = state.inventory.find(i => i.id === id); return { inventoryId:id, name:inv?.name || '', qty:Number($('[data-po="qty"]', row).value) || 0, unit:$('[data-po="unit"]', row).value.trim() || inv?.unit || 'unidades', unitPrice:Number($('[data-po="unitPrice"]', row).value) || 0 }; }).filter(l => l.name && l.qty > 0);
+  }
+
+  function receiveIssues(row) {
+    const issues = [];
+    if (row.missing && !row.receivedQty) return ['No aparece en el albarán'];
+    if (Math.abs(row.receivedQty - row.orderedQty) > row.orderedQty * 0.01) issues.push(row.receivedQty < row.orderedQty ? `Faltan ${Math.round((row.orderedQty - row.receivedQty) * 100) / 100} ${row.unit}` : `Sobran ${Math.round((row.receivedQty - row.orderedQty) * 100) / 100} ${row.unit}`);
+    if (row.agreedPrice > 0 && row.notePrice > row.agreedPrice * 1.01) issues.push(`Precio ${row.notePrice} € en vez de ${row.agreedPrice} € pactado`);
+    return issues;
+  }
+  function openReceive(orderId) {
+    const order = (state.purchaseOrders || []).find(o => o.id === orderId); if (!order) return;
+    if (!receiving || receiving.orderId !== orderId) receiving = { orderId, rows:order.lines.map(l => ({ inventoryId:l.inventoryId, name:l.name, unit:l.unit, orderedQty:l.qty, agreedPrice:l.unitPrice, receivedQty:l.qty, notePrice:l.unitPrice, noteName:'' })), extras:[], noteNumber:'', fromPhoto:false, reading:false };
+    const r = receiving;
+    r.rows.forEach(row => { row.issues = receiveIssues(row); });
+    showModal(`<div class="modal-head"><div><h2>Recibir pedido · ${esc(order.supplier)}</h2><p>Haz una foto del albarán y compararemos lo pedido con lo que llega. Revisa y corrige antes de confirmar.</p></div><button class="icon-close" data-action="buy-receive-close">×</button></div>
+      <div class="form-row"><label class="upload-card" style="min-height:70px">📷 <strong>${r.fromPhoto ? 'Repetir foto del albarán' : 'Foto del albarán'}</strong><small>Se lee con IA · revisa el resultado</small><input type="file" accept="image/*" capture="environment" data-albaran-upload hidden></label><div class="form-field"><label>Nº de albarán</label><input id="rcvNumber" value="${esc(r.noteNumber)}"></div></div>
+      ${r.reading ? '<div class="inline-note">⏳ <span>Leyendo el albarán…</span></div>' : ''}
+      <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Producto</th><th>Pedido</th><th>Recibido</th><th>€ pactado</th><th>€ albarán</th><th>Diferencias</th></tr></thead><tbody>
+      ${r.rows.map((row, i) => `<tr class="${row.issues.length ? 'buy-row-bad' : ''}"><td><strong>${esc(row.name)}</strong>${row.noteName && row.noteName !== row.name ? `<br><small class="mod-label">Albarán: ${esc(row.noteName)}</small>` : ''}</td><td>${row.orderedQty} ${esc(row.unit)}</td><td><input type="number" step="0.01" min="0" data-rcv="receivedQty" data-i="${i}" value="${row.receivedQty}" style="width:80px"></td><td>${row.agreedPrice ? money(row.agreedPrice) : '—'}</td><td><input type="number" step="0.0001" min="0" data-rcv="notePrice" data-i="${i}" value="${row.notePrice || ''}" style="width:90px"></td><td>${row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓'}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${r.extras.length ? `<div class="inline-note is-warn"><span><strong>En el albarán pero no en el pedido:</strong> ${esc(r.extras.map(e => `${e.name}${e.quantity ? ' (' + e.quantity + ')' : ''}`).join(', '))}</span></div>` : ''}
+      <div id="rcvSummary">${receiveSummary()}</div>
+      <label class="check-row"><input id="rcvUpdateCosts" type="checkbox" checked> Actualizar el coste de los ingredientes con el precio del albarán (recalcula márgenes y avisa de subidas)</label>
+      <div class="modal-actions"><button class="btn" data-action="buy-receive-close">Cancelar</button><button class="btn" data-action="buy-claim-copy">Copiar reclamación</button><button class="btn btn-primary" data-action="buy-receive-confirm">Confirmar recepción</button></div>`, true);
+  }
+  function receiveIncidents() { const r = receiving; return [...r.rows.filter(x => x.issues?.length).map(x => `${x.name}: ${x.issues.join('; ')}`), ...r.extras.map(e => `${e.name}: no estaba en el pedido`)]; }
+  function receiveSummary() {
+    const n = receiveIncidents().length;
+    return n ? `<div class="inline-note is-warn"><span><strong>${n} incidencia${n > 1 ? 's' : ''}.</strong> Se guardarán en el pedido y podrás reclamar al proveedor.</span></div>` : '<div class="inline-note">✓ <span>Todo cuadra con el pedido.</span></div>';
+  }
+  function claimText(order) {
+    const r = receiving; const lines = [...r.rows.filter(x => x.issues.length).map(x => `• ${x.name}: ${x.issues.join('; ')}`), ...r.extras.map(e => `• ${e.name}: no estaba en el pedido`)];
+    return `Hola ${order.supplier}, en el pedido del ${new Date(order.createdAt).toLocaleDateString('es-ES')}${r.noteNumber ? ` (albarán ${r.noteNumber})` : ''} hemos encontrado estas diferencias:\n\n${lines.join('\n')}\n\n¿Nos enviáis el abono o la reposición, por favor? Gracias.`;
+  }
+  async function readDeliveryNote(file) {
+    const r = receiving; if (!r || !file) return;
+    const order = (state.purchaseOrders || []).find(o => o.id === r.orderId);
+    r.reading = true; openReceive(r.orderId);
+    try {
+      const blob = await prepareMenuPhoto(file);
+      const base64 = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result).split(',')[1]); fr.onerror = reject; fr.readAsDataURL(blob); });
+      const res = await fetch(`/api/ai/albaran?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ image:base64, mimeType:blob.type || 'image/jpeg', order:{ supplier:order.supplier, createdAt:order.createdAt, lines:order.lines } }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+      r.fromPhoto = true; r.noteNumber = data.result?.number || r.noteNumber;
+      r.rows = data.comparison.rows.map(x => ({ ...x, missing:!x.noteName }));
+      r.extras = data.comparison.extras || [];
+      if (data.result?.confidence === 'low') toast('El albarán se ha leído con poca seguridad: revisa las cantidades.', true);
+      else toast('Albarán leído');
+    } catch (e) { toast(`No se pudo leer el albarán: ${e.message}`, true); }
+    r.reading = false; openReceive(r.orderId);
+  }
+
+  async function buyActions(button) {
+    const a = button.dataset.action;
+    if (a === 'buy-target-save') { await commit({ type:'settings.update', patch:{ targetFoodCostPct:Number($('#targetFoodCost').value) || 30 } }); toast('Objetivo guardado'); return true; }
+    if (a === 'buy-alert-dismiss') { await commit({ type:'priceAlert.dismiss', id:button.dataset.id }); return true; }
+    if (a === 'buy-order-suggested') { const g = reorderClient()[Number(button.dataset.index)]; if (g) openOrderEditor({ supplier:g.supplier === 'Sin proveedor' ? '' : g.supplier, lines:g.lines }); return true; }
+    if (a === 'buy-order-new') { openOrderEditor({ supplier:'', lines:[] }); return true; }
+    if (a === 'buy-line-add') { const first = $('#poLines .po-line'); if (first) { const row = first.cloneNode(true); $$('input', row).forEach(i => { i.value = i.dataset.po === 'unit' ? 'unidades' : ''; }); $('select', row).value = ''; $('#poLines').append(row); } return true; }
+    if (a === 'buy-order-save') {
+      const lines = readOrderLines(); const supplier = $('#poSupplier').value.trim();
+      if (!supplier) { toast('Indica el proveedor.', true); return true; }
+      if (!lines.length) { toast('Añade al menos un producto con cantidad.', true); return true; }
+      const res = await commit({ type:'purchase.create', order:{ id:`po-${Date.now()}`, supplier, lines, deliveryDate:$('#poDelivery').value, note:$('#poNote').value.trim() } });
+      if (!res?.error) { closeModal(); toast('Pedido guardado como borrador'); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-copy') { const o = state.purchaseOrders.find(x => x.id === button.dataset.id); try { await navigator.clipboard.writeText(orderText(o)); toast('Texto del pedido copiado'); } catch (_) { toast('No se pudo copiar', true); } return true; }
+    if (a === 'buy-mark-sent') { await commit({ type:'purchase.status', id:button.dataset.id, status:'sent', via:'manual' }); toast('Pedido marcado como enviado'); return true; }
+    if (a === 'buy-cancel') { if (confirm('¿Cancelar este pedido?')) await commit({ type:'purchase.status', id:button.dataset.id, status:'cancelled' }); return true; }
+    if (a === 'buy-receive') { receiving = null; openReceive(button.dataset.id); return true; }
+    if (a === 'buy-receive-close') { receiving = null; closeModal(); return true; }
+    if (a === 'buy-claim-copy') { if (!receiving || !receiveIncidents().length) { toast('No hay diferencias que reclamar.'); return true; } const o = state.purchaseOrders.find(x => x.id === receiving?.orderId); try { await navigator.clipboard.writeText(claimText(o)); toast('Reclamación copiada'); } catch (_) { toast('No se pudo copiar', true); } return true; }
+    if (a === 'buy-receive-confirm') {
+      const r = receiving; if (!r) return true;
+      const incidents = receiveIncidents();
+      const res = await commit({ type:'purchase.receive', id:r.orderId, deliveryNoteNumber:$('#rcvNumber').value.trim(), updateCosts:$('#rcvUpdateCosts').checked,
+        received:r.rows.filter(x => x.receivedQty > 0).map(x => ({ inventoryId:x.inventoryId, name:x.name, qty:x.receivedQty, unit:x.unit, unitPrice:x.notePrice || x.agreedPrice })), incidents });
+      if (!res?.error) { receiving = null; closeModal(); toast(incidents.length ? 'Recepción guardada con incidencias' : 'Recepción guardada · stock actualizado'); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-suppliers-save') {
+      const suppliers = $$('[data-supplier-row]').map(row => ({ name:$('[data-sup="name"]', row).value.trim(), phone:$('[data-sup="phone"]', row).value.trim(), email:$('[data-sup="email"]', row).value.trim() })).filter(s => s.name);
+      await commit({ type:'suppliers.update', suppliers }); toast('Proveedores guardados'); return true;
+    }
+    if (a === 'buy-phones-save') { await commit({ type:'settings.update', patch:{ assistantPhones:$('#assistantPhones').value.split(/[,;\s]+/).filter(Boolean) } }); toast('Números guardados'); return true; }
+    if (a === 'buy-assistant-send') {
+      const text = $('#assistantInput').value.trim(); if (!text) return true;
+      assistantLog.push({ me:true, text }); assistantLog.push({ text:'…' }); render();
+      try {
+        const res = await fetch(`/api/assistant/test?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ text }) });
+        const data = await res.json().catch(() => ({}));
+        assistantLog[assistantLog.length - 1] = { text: res.ok ? data.reply : `⚠️ ${data.error || 'Error ' + res.status}` };
+      } catch (e) { assistantLog[assistantLog.length - 1] = { text:`⚠️ ${e.message}` }; }
+      assistantLog = assistantLog.slice(-20); await loadRemoteState(); render(); return true;
+    }
+    return false;
+  }
+  document.addEventListener('change', event => {
+    const albaran = event.target.closest('[data-albaran-upload]');
+    if (albaran) { readDeliveryNote(albaran.files?.[0]); return; }
+    const rcv = event.target.closest('[data-rcv]');
+    if (rcv && receiving) {
+      // Actualización en el sitio: re-renderizar el modal aquí se come el clic del botón que provocó el blur.
+      const row = receiving.rows[Number(rcv.dataset.i)]; row[rcv.dataset.rcv] = Number(rcv.value) || 0; if (rcv.dataset.rcv === 'receivedQty') row.missing = false;
+      row.issues = receiveIssues(row);
+      const tr = rcv.closest('tr'); tr.classList.toggle('buy-row-bad', row.issues.length > 0);
+      tr.lastElementChild.innerHTML = row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓';
+      const summary = $('#rcvSummary'); if (summary) summary.innerHTML = receiveSummary();
+    }
+  });
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-sent-order]');
+    if (link) { const o = (state.purchaseOrders || []).find(x => x.id === link.dataset.sentOrder); if (o?.status === 'draft') commit({ type:'purchase.status', id:o.id, status:'sent', via:link.dataset.via }); }
+  });
+  document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.id === 'assistantInput') $('[data-action="buy-assistant-send"]')?.click(); });
+
   function showModal(content, wide = false) {
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
@@ -824,7 +1266,8 @@
   }
 
   function qrUrl(tableId = null) {
-    const url = new URL(location.pathname, location.origin);
+    // Los clientes piden desde su móvil por internet: en el servidor del local el QR apunta a la nube.
+    const url = new URL('/', hub?.cloudUrl || location.origin);
     url.searchParams.set('shop', shop);
     url.searchParams.set('pedido', '1');
     if (tableId) url.searchParams.set('mesa', tableId);
@@ -960,6 +1403,7 @@
       }
       case 'menu.package.update': {const item=findMenuItem(action.itemId);if(item){item.kind='package';item.price=Number(action.price)||0;item.courses=action.courses||[];}break;}
       case 'menu.instant.toggle': { const item = findMenuItem(action.id); if (item) item.instantPayment = item.instantPayment !== true; break; }
+      case 'menu.media.update': { const item = findMenuItem(action.itemId); if (item && action.patch) for (const [key, value] of Object.entries(action.patch)) { if (value === null) delete item[key]; else item[key] = value; } break; }
       case 'settings.update': {
         state.settings = state.settings || { instantPaymentAll:true };
         const patch = action.patch || {};
@@ -1066,11 +1510,13 @@
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
+          // En Hardware no se repinta: borraría lo que se está escribiendo.
+          if (view === 'hardware') { setTimeout(autoPrintKitchen, 0); return; }
           render();
         }
       } catch (_) {}
     });
-    socket.addEventListener('close', () => { socket = null; });
+    socket.addEventListener('close', () => { socket = null; setTimeout(() => { if (!socket) loadRemoteState(); }, 3000); });
     socket.addEventListener('error', () => { socket?.close(); socket = null; });
   }
 
@@ -1140,10 +1586,19 @@
       try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
       catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }
     }
+    else if (action === 'hub-sync') { try { const r=await fetch('/api/hub/sync',{method:'POST'}); const j=await r.json(); toast(j.cloud?.online?'Sincronizado con la nube.':`Sin conexión con la nube: ${j.cloud?.lastError||'revisa internet'}`, !j.cloud?.online); } catch(_) { toast('No hay conexión con el servidor del local.', true); } await refreshHubInfo(); renderHardware(); }
+    else if (action === 'hub-config') await openHubConfig();
+    else if (action === 'hub-config-save') await saveHubConfig();
+    else if (action === 'find-printers' && hub) await openPrinterFinder(button.dataset.kind);
+    else if (action === 'find-printers') { saveDevicePrintSettings({ bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||'' }); await openPrinterFinder(button.dataset.kind); }
+    else if (action === 'assign-printer') {
+      const found = (window.__kzFound || [])[Number(button.dataset.index)]; if (!found) return;
+      assignPrinter(button.dataset.station, button.dataset.kind === 'scan' ? { connection:'network', address:found.host, port:String(found.port||9100) } : { connection:'system', address:found.name, model:found.driver||'' });
+    }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
-      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); toast(`Print Bridge conectado (v${j.version||'?'}). Guarda la configuración.`); }
+      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); saveDevicePrintSettings({ bridgeUrl:device.bridgeUrl, bridgeToken:device.bridgeToken }); toast(`Print Bridge conectado (v${j.version||'?'}${j.features?.includes('system')?'':' · actualízalo para usar impresoras USB'}).`); }
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
     else if (action === 'print-test') {
@@ -1333,6 +1788,8 @@
       return;
     }
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
+    if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
+    if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
     if (target.dataset.edition) { edition = target.dataset.edition; view = 'salon'; updateHeader(); render(); return; }
     if (target.dataset.view) { setView(target.dataset.view); return; }
     if (target.dataset.category) { activeCategory = target.dataset.category; if(staffTableMode) renderTableOrderModal(); else render(); return; }
@@ -1433,6 +1890,7 @@
     }
     updateHeader();
     render();
-    loadRemoteState();
+    detectHub().finally(loadRemoteState);
   }
+  setInterval(refreshHubInfo, 15000);
 })();
