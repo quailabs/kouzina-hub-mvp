@@ -158,6 +158,31 @@ await local2.applyAction({ type: 'order.item', id: 'qr-1', index: 0, done: true 
 await wait(200);
 assert.equal(jobs.length, jobsBeforeRestart, 'tras reiniciar no se reimprime nada');
 local2.server.close();
+
+// 8) Fidelidad a través del servidor del local: reenvía la contraseña de una nube protegida (staging)
+{
+  const seen = [];
+  const fakeCloud = async (url, init = {}) => {
+    seen.push({ url, auth: init.headers?.authorization || '' });
+    if (!init.headers?.authorization) return new Response('Unauthorized', { status: 401, headers: { 'www-authenticate': 'Basic realm="x"' } });
+    return Response.json({ ok: true, card: { stamps: 1 } });
+  };
+  const cfg3 = { ...config, cloudUrl: 'https://admin:admin123@nube.example', port: 0 };
+  const local3 = await createLocalServer({ config: cfg3, dataDir: path.join(tmp, 'local3'), cloudFetch: fakeCloud, log: () => {} });
+  await new Promise(r => local3.server.listen(0, '127.0.0.1', r));
+  const port3 = local3.server.address().port;
+  const r = await fetch(`http://127.0.0.1:${port3}/api/loyalty/stamp?shop=el-rincon`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'AB12', count: 1 }) });
+  assert.equal(r.status, 200, 'sellar a través del local con nube protegida');
+  assert.equal(seen.at(-1).auth, 'Basic ' + Buffer.from('admin:admin123').toString('base64'));
+  assert.ok(seen.at(-1).url.startsWith('https://nube.example/api/loyalty/stamp'), 'sin la contraseña en la URL');
+  local3.server.close();
+  const cfg4 = { ...config, cloudUrl: 'https://nube.example', port: 0 };
+  const local4 = await createLocalServer({ config: cfg4, dataDir: path.join(tmp, 'local4'), cloudFetch: fakeCloud, log: () => {} });
+  await new Promise(r => local4.server.listen(0, '127.0.0.1', r));
+  const r4 = await fetch(`http://127.0.0.1:${local4.server.address().port}/api/loyalty/stamp?shop=el-rincon`, { method: 'POST', body: '{}' });
+  assert.equal(r4.status, 502); assert.match((await r4.json()).error, /usuario y contraseña/);
+  local4.server.close();
+}
 printer.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('local: sin internet, impresión, cajón, facturas y sincronización OK');

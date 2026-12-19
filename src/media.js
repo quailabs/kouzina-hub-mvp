@@ -72,6 +72,8 @@ export async function serveMedia(request, env) {
   headers.set('etag', object.httpEtag);
   headers.set('accept-ranges', 'bytes');
   headers.set('cache-control', 'public, max-age=31536000, immutable');
+  // Públicas: la tarjeta de fidelidad las pinta en un canvas desde el servidor del local (otro origen).
+  headers.set('access-control-allow-origin', '*');
   headers.set('x-content-type-options', 'nosniff');
   if (!('body' in object) || !object.body) return new Response(null, { status: 304, headers });
   if (object.range && request.headers.has('range')) {

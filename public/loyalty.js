@@ -11,6 +11,12 @@
   let members = null;
   let lookup = null;         // tarjeta abierta en el modal de sellado
   let busy = false;
+  // Imagen de marca incluida en la app para los locales que ya conocemos: la tarjeta sale
+  // con su logo y su emblema sin que nadie tenga que subir nada.
+  const BRANDS = { 'los-portales':{ logo:'/brand/los-portales/logo.jpg', emblem:'/brand/los-portales/emblema.png', businessName:'Los Portales' } };
+  const brand = () => BRANDS[ctx?.shop] || null;
+  let autoBrandTried = false;
+  const picked = { full:null, emblem:null }; // archivos elegidos (sobreviven a un repintado)
 
   const $ = (s, r = document) => r.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
@@ -37,6 +43,7 @@
   const cupSvg = (color) => `<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M9 15h18v9a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8z" fill="${color}"/><path d="M27 17h2.5a4 4 0 0 1 0 8H26" fill="none" stroke="${color}" stroke-width="2.6"/><path d="M14 6c-1.6 2 1.6 3.2 0 5.5M19.5 5c-1.6 2 1.6 3.2 0 5.5" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/><path d="M7 34h24" stroke="${color}" stroke-width="2.4" stroke-linecap="round"/></svg>`;
 
   // ───────────── tarjeta larga (HTML) ─────────────
+  const emblemSrc = cfg => brand()?.emblem || (cfg.assets?.logo ? ctx.base() + cfg.assets.logo : '');
   function cardMarkup(card, cfg, { preview = false } = {}) {
     const n = cfg.stampsRequired; const log = card.stampLog || [];
     const full = card.rewardsAvailable > 0;
@@ -47,7 +54,7 @@
     }).join('');
     return `<article class="loy-card" style="--loy-bg:${esc(cfg.colors.background)};--loy-fg:${esc(cfg.colors.foreground)};--loy-label:${esc(cfg.colors.label)}">
       ${bg ? `<img class="loy-card-bg" src="${esc(bg)}" alt="">` : ''}
-      <header class="loy-card-head"><div><small>${esc(cfg.programName)}</small><strong>${esc(cfg.businessName || ctx.shop)}</strong></div><div class="loy-count"><small>${esc(cfg.stampLabel)}</small><strong>${card.stamps} / ${n}</strong></div></header>
+      <header class="loy-card-head">${emblemSrc(cfg) ? `<img class="loy-card-emblem" src="${esc(emblemSrc(cfg))}" alt="">` : ''}<div><small>${esc(cfg.programName)}</small><strong>${esc(cfg.businessName || brand()?.businessName || ctx.shop)}</strong></div><div class="loy-count"><small>${esc(cfg.stampLabel)}</small><strong>${card.stamps} / ${n}</strong></div></header>
       <div class="loy-stamps" style="--cols:${n > 12 ? 4 : n > 6 ? 2 : 2}">${stamps}</div>
       ${full ? `<div class="loy-reward">🎉 Tienes ${card.rewardsAvailable > 1 ? card.rewardsAvailable + ' premios' : 'premio'}: <strong>${esc(cfg.reward)}</strong>. Enséñala al pagar.</div>` : `<div class="loy-reward is-muted">Con ${n} ${esc(cfg.stampLabel.toLowerCase())}: <strong>${esc(cfg.reward)}</strong></div>`}
       <footer class="loy-card-foot"><div><small>Cliente</small><strong>${esc(card.name || 'Cliente')}</strong></div>${preview ? '<div class="loy-qr loy-qr-fake">QR</div>' : `<div class="loy-qr"><img src="${qrImg(card.serial, 180)}" alt="Código ${esc(card.serial)}"><span>${esc(card.serial)}</span></div>`}</footer>
@@ -92,9 +99,9 @@
   L.openStamp = function openStamp() {
     lookup = null;
     ctx.showModal(`<div class="modal-head"><div><h2>Tarjeta de fidelidad</h2><p>Escanea el QR de la tarjeta del cliente o escribe su código.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="loy-scan"><video id="loyVideo" playsinline muted hidden></video></div>
+      <div class="loy-scan"><video id="loyVideo" playsinline muted autoplay hidden></video><p id="loyScanHint" class="panel-intro" hidden>Apunta al QR de la tarjeta del cliente…</p></div>
       <div class="form-row"><div class="form-field"><label for="loyCode">Código de la tarjeta</label><input id="loyCode" autocomplete="off" autocapitalize="characters" placeholder="Ej.: K7M2Q9XA" maxlength="12"></div></div>
-      <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-action="loy-camera">📷 Escanear con la cámara</button><button class="btn btn-primary" data-action="loy-lookup">Buscar</button></div>
+      <div class="modal-actions" style="justify-content:flex-start"><button class="btn" data-action="loy-camera">📷 Escanear con la cámara</button><button class="btn" data-action="loy-photo">🖼️ Foto del QR</button><button class="btn btn-primary" data-action="loy-lookup">Buscar</button></div>
       <div id="loyResult"></div>`, true);
     setTimeout(() => $('#loyCode')?.focus(), 50);
   };
@@ -106,26 +113,69 @@
       ${lookup.rewardsAvailable ? `<div class="loy-reward">🎉 Tiene ${lookup.rewardsAvailable} premio(s): <strong>${esc(cfg.reward)}</strong></div>` : ''}
       <div class="modal-actions" style="justify-content:flex-start">${[1, 2, 3].map(n => `<button class="btn btn-primary" data-action="loy-stamp" data-count="${n}">＋${n} sello${n > 1 ? 's' : ''}</button>`).join('')}${lookup.rewardsAvailable ? '<button class="btn" data-action="loy-redeem">🎁 Canjear premio</button>' : ''}</div></section>`;
   }
-  let stream = null;
-  async function startCamera() {
-    if (!('BarcodeDetector' in window)) { ctx.toast('Este navegador no lee QR con la cámara. Escribe el código que aparece bajo el QR.', true); return; }
-    const video = $('#loyVideo'); if (!video) return;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment' } });
-      video.srcObject = stream; video.hidden = false; await video.play();
-      const detector = new BarcodeDetector({ formats:['qr_code'] });
-      const tick = async () => {
-        if (!document.body.contains(video) || !stream) return stopCamera();
-        const codes = await detector.detect(video).catch(() => []);
-        if (codes[0]?.rawValue) { $('#loyCode').value = codes[0].rawValue; stopCamera(); doLookup(); return; }
-        requestAnimationFrame(tick);
-      };
-      tick();
-    } catch (e) { ctx.toast('No se pudo abrir la cámara.', true); }
+  // ───────────── escáner de QR ─────────────
+  // Cámara en directo si el navegador lo permite (HTTPS o localhost); si no (tablet por
+  // http://IP:9101, iPhone antiguo…), foto del QR con la cámara del dispositivo.
+  // Lee con BarcodeDetector cuando existe y con jsQR en el resto de navegadores.
+  let stream = null, scanning = false, jsqr = null;
+  const loadJsQR = () => jsqr || (jsqr = new Promise((ok, ko) => { if (window.jsQR) return ok(window.jsQR); const sc = document.createElement('script'); sc.src = '/vendor/jsqr.js'; sc.onload = () => ok(window.jsQR); sc.onerror = () => { jsqr = null; ko(new Error('No se pudo cargar el lector de QR')); }; document.head.appendChild(sc); }));
+  const scanCanvas = document.createElement('canvas');
+  async function decodeFrom(src, w, h) {
+    if ('BarcodeDetector' in window) {
+      try { const codes = await new BarcodeDetector({ formats:['qr_code'] }).detect(src); if (codes[0]?.rawValue) return codes[0].rawValue; } catch (_) {}
+    }
+    const decode = await loadJsQR();
+    const max = 1000, k = Math.min(1, max / Math.max(w, h)); const cw = Math.round(w * k), ch = Math.round(h * k);
+    scanCanvas.width = cw; scanCanvas.height = ch;
+    const g = scanCanvas.getContext('2d', { willReadFrequently:true }); g.drawImage(src, 0, 0, cw, ch);
+    const r = decode(g.getImageData(0, 0, cw, ch).data, cw, ch, { inversionAttempts:'attemptBoth' });
+    return r?.data || '';
   }
-  function stopCamera() { stream?.getTracks().forEach(t => t.stop()); stream = null; const v = $('#loyVideo'); if (v) v.hidden = true; }
+  L.codeFromScan = function codeFromScan(text) {
+    let t = String(text || '').trim();
+    try { const u = new URL(t); t = u.searchParams.get('code') || u.searchParams.get('serial') || u.pathname.split('/').filter(Boolean).pop() || t; } catch (_) {}
+    return t.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
+  };
+  function found(text) {
+    const code = L.codeFromScan(text); if (!code) return false;
+    const input = $('#loyCode'); if (input) input.value = code;
+    stopCamera(); doLookup(); return true;
+  }
+  async function startCamera() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.isSecureContext) return pickPhoto();
+    const video = $('#loyVideo'); if (!video) return;
+    loadJsQR().catch(() => {});
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:{ ideal:'environment' }, width:{ ideal:1280 }, height:{ ideal:720 } }, audio:false });
+    } catch (e) { ctx.toast('No se pudo abrir la cámara. Prueba con una foto del QR.', true); return pickPhoto(); }
+    video.srcObject = stream; video.hidden = false; $('#loyScanHint')?.removeAttribute('hidden');
+    try { await video.play(); } catch (_) {}
+    scanning = true;
+    const tick = async () => {
+      if (!scanning || !document.body.contains(video)) return stopCamera();
+      if (video.readyState >= 2 && video.videoWidth) {
+        const text = await decodeFrom(video, video.videoWidth, video.videoHeight).catch(() => '');
+        if (text && found(text)) return;
+      }
+      setTimeout(tick, 180);
+    };
+    tick();
+  }
+  function pickPhoto() {
+    const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/*'; input.setAttribute('capture', 'environment');
+    input.onchange = async () => {
+      const file = input.files?.[0]; if (!file) return;
+      try {
+        const url = URL.createObjectURL(file); const img = await loadImg(url); URL.revokeObjectURL(url);
+        const text = await decodeFrom(img, img.naturalWidth, img.naturalHeight);
+        if (!text || !found(text)) ctx.toast('No encuentro el QR en la foto. Acércate un poco más o escribe el código.', true);
+      } catch (e) { ctx.toast(e.message || 'No se pudo leer la foto', true); }
+    };
+    input.click();
+  }
+  function stopCamera() { scanning = false; stream?.getTracks().forEach(t => t.stop()); stream = null; const v = $('#loyVideo'); if (v) { v.hidden = true; v.srcObject = null; } $('#loyScanHint')?.setAttribute('hidden', ''); }
   async function doLookup() {
-    const code = $('#loyCode')?.value.trim(); if (!code) return;
+    const code = L.codeFromScan($('#loyCode')?.value); if (!code) return;
     try { lookup = (await call(`lookup?code=${encodeURIComponent(code)}`)).card; renderLookup(); }
     catch (e) { ctx.toast(e.message, true); }
   }
@@ -172,12 +222,12 @@
   }
   async function generateAssets(fullFile, emblemFile) {
     const cfg = cfgOf();
-    const fullUrl = fullFile ? URL.createObjectURL(fullFile) : cfg.assets?.background ? ctx.base() + cfg.assets.background : null;
+    const fullUrl = fullFile ? URL.createObjectURL(fullFile) : cfg.assets?.background ? ctx.base() + cfg.assets.background : brand() ? brand().logo : null;
     if (!fullUrl) throw new Error('Sube primero el logo del local.');
     const full = await loadImg(fullUrl);
-    const emblem = emblemFile ? await loadImg(URL.createObjectURL(emblemFile)) : cfg.assets?.emblemSource ? await loadImg(ctx.base() + cfg.assets.emblemSource) : full;
+    const emblem = emblemFile ? await loadImg(URL.createObjectURL(emblemFile)) : brand() ? await loadImg(brand().emblem) : full;
     const uploads = [];
-    if (fullFile) { const cv = document.createElement('canvas'); const s = Math.min(1, 1400 / Math.max(full.width, full.height)); cv.width = Math.round(full.width * s); cv.height = Math.round(full.height * s); cv.getContext('2d').drawImage(full, 0, 0, cv.width, cv.height); uploads.push(['kind=background', cv]); }
+    if (fullFile || !cfg.assets?.background) { const cv = document.createElement('canvas'); const s = Math.min(1, 1400 / Math.max(full.width, full.height)); cv.width = Math.round(full.width * s); cv.height = Math.round(full.height * s); cv.getContext('2d').drawImage(full, 0, 0, cv.width, cv.height); uploads.push(['kind=background', cv]); }
     uploads.push(['kind=icon', drawEmblem(emblem, 174)], ['kind=logo', drawEmblem(emblem, 150, true)]);
     for (let i = 0; i <= cfg.stampsRequired; i++) uploads.push([`kind=strip&n=${i}`, drawStrip(full, cfg.stampsRequired, i, cfg.colors, i === cfg.stampsRequired)]);
     let done = 0;
@@ -187,6 +237,7 @@
   // ───────────── Owner: Marketing ─────────────
   L.renderMarketing = async function renderMarketing(main) {
     const cfg = cfgOf();
+    if (brand() && !cfg.assets?.strips?.length && !autoBrandTried && !busy) { autoBrandTried = true; setTimeout(() => runGenerate(true), 0); }
     const w = status?.wallet || {};
     const demo = { serial:'X25KM7QA', name:'Cliente X25K', stamps:4, stampLog:[Date.now() - 864e5 * 9, Date.now() - 864e5 * 6, Date.now() - 864e5 * 2, Date.now() - 36e5 * 2], rewardsAvailable:0 };
     const st = cfg.stats || {};
@@ -199,17 +250,18 @@
       <div class="loy-admin">
         <section class="panel"><h3 style="margin-top:0">Programa</h3>
           <label class="checkbox-line"><input id="loyEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''}> Tarjeta activa (los clientes pueden apuntarse)</label>
-          <div class="form-row"><div class="form-field"><label>Nombre del local</label><input id="loyBusiness" maxlength="40" value="${esc(cfg.businessName)}" placeholder="Los Portales"></div><div class="form-field"><label>Nombre de la tarjeta</label><input id="loyProgram" maxlength="40" value="${esc(cfg.programName)}"></div></div>
+          <div class="form-row"><div class="form-field"><label>Nombre del local</label><input id="loyBusiness" maxlength="40" value="${esc(cfg.businessName || brand()?.businessName || '')}" placeholder="Los Portales"></div><div class="form-field"><label>Nombre de la tarjeta</label><input id="loyProgram" maxlength="40" value="${esc(cfg.programName)}"></div></div>
           <div class="loy-row3"><div class="form-field"><label>Sellos para el premio</label><input id="loyStamps" type="number" min="3" max="20" value="${cfg.stampsRequired}"></div><div class="form-field"><label>Premio</label><input id="loyReward" maxlength="60" value="${esc(cfg.reward)}"></div><div class="form-field"><label>Nombre de los sellos</label><input id="loyLabel" maxlength="20" value="${esc(cfg.stampLabel)}"></div></div>
-          <div class="loy-row3"><div class="form-field"><label>Color principal</label><input id="loyBg" type="color" value="${esc(cfg.colors.background)}"></div><div class="form-field"><label>Texto</label><input id="loyFg" type="color" value="${esc(cfg.colors.foreground)}"></div><div class="form-field"><label>Etiquetas</label><input id="loyLbl" type="color" value="${esc(cfg.colors.label)}"></div></div>
           <div class="form-field"><label>Condiciones</label><textarea id="loyTerms" rows="3" maxlength="600">${esc(cfg.terms || '')}</textarea></div>
           <div class="form-field"><label>PIN del equipo para sellar (opcional, 4–8 cifras)</label><input id="loyPin" inputmode="numeric" maxlength="8" placeholder="${status?.pinSet ? 'Hay un PIN puesto · escribe uno nuevo para cambiarlo' : 'Sin PIN'}"></div>
           <button class="btn btn-primary" data-action="loy-save">Guardar programa</button>
-          <h3>Diseño</h3>
-          <p class="panel-intro">El logo completo va de fondo, con sus colores pero atenuado para que se lean los sellos; el emblema (opcional, cuadrado) es el icono de la notificación y de la tarjeta. Al subirlos se generan las imágenes de Wallet con los sellos.</p>
+          <details class="loy-more"><summary>Cambiar logo y colores</summary>
+          <div class="loy-row3"><div class="form-field"><label>Color principal</label><input id="loyBg" type="color" value="${esc(cfg.colors.background)}"></div><div class="form-field"><label>Texto</label><input id="loyFg" type="color" value="${esc(cfg.colors.foreground)}"></div><div class="form-field"><label>Etiquetas</label><input id="loyLbl" type="color" value="${esc(cfg.colors.label)}"></div></div>
+          <p class="panel-intro">Casi nunca hace falta. El logo va de fondo, atenuado para que se lean los sellos; el emblema es el icono de la notificación y de la tarjeta. Al elegirlos se regeneran las imágenes de Wallet; los colores se aplican al pulsar «Guardar programa».</p>
           <div class="form-row"><div class="form-field"><label>Logo completo</label><input id="loyFull" type="file" accept="image/png,image/jpeg,image/webp"></div><div class="form-field"><label>Emblema (opcional)</label><input id="loyEmblem" type="file" accept="image/png,image/jpeg,image/webp"></div></div>
           <button class="btn" data-action="loy-assets">🎨 Generar imágenes de la tarjeta</button> <span id="loyAssetProgress" class="panel-intro"></span>
           ${cfg.assets?.strips?.length ? `<div class="loy-strip-preview"><img src="${esc(ctx.base() + cfg.assets.strips[Math.min(4, cfg.stampsRequired)])}" alt="Tira de Apple Wallet con 4 sellos"></div>` : ''}
+          </details>
         </section>
         <section class="loy-preview"><div class="panel-intro" style="margin-bottom:8px">Vista previa (así la ve el cliente)</div>${cardMarkup(demo, cfg, { preview:true })}</section>
       </div>
@@ -243,12 +295,33 @@
     busy = false;
   });
   document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'loyCode') doLookup(); });
+  async function runGenerate(auto = false) {
+    if (busy) return; busy = true;
+    try {
+      const el = $('#loyAssetProgress'); if (auto && el) el.textContent = 'Preparando la tarjeta con el logo del local…';
+      await generateAssets(picked.full, picked.emblem);
+      picked.full = null; picked.emblem = null;
+      ctx.toast(auto ? 'Tarjeta lista con el logo del local.' : 'Imágenes de la tarjeta generadas.');
+      L.renderMarketing($('#main'));
+    } catch (e) { ctx.toast(e.message || 'No se pudieron generar las imágenes', true); const el = $('#loyAssetProgress'); if (el) el.textContent = ''; }
+    busy = false;
+  }
+  // Al elegir el logo (o el emblema) se generan las imágenes en el momento, sin más pasos.
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'loyFull' && e.target.id !== 'loyEmblem') return;
+    const file = e.target.files?.[0]; if (!file) return;
+    picked[e.target.id === 'loyFull' ? 'full' : 'emblem'] = file;
+    const el = $('#loyAssetProgress'); if (el) el.textContent = `Elegido: ${file.name}. Generando…`;
+    if (picked.full || cfgOf().assets?.background || brand()) runGenerate();
+    else if (el) el.textContent = `Elegido: ${file.name}. Ahora elige el logo completo.`;
+  });
   L.handle = async function handle(btn) {
     const a = btn.dataset.action; if (!a?.startsWith('loy-')) return false;
     const main = $('#main');
     try {
       if (a === 'loy-open-stamp') L.openStamp();
       else if (a === 'loy-camera') startCamera();
+      else if (a === 'loy-photo') pickPhoto();
       else if (a === 'loy-lookup') doLookup();
       else if (a === 'loy-stamp' && lookup) { btn.disabled = true; const r = await call('stamp', { method:'POST', body:{ code:lookup.serial, count:Number(btn.dataset.count) } }); lookup = r.card; renderLookup(); ctx.toast(r.earned ? `🎉 ¡Tarjeta completa! ${lookup.name} gana: ${cfgOf().reward}` : `Sello puesto a ${lookup.name}.`); }
       else if (a === 'loy-redeem' && lookup) { const r = await call('redeem', { method:'POST', body:{ code:lookup.serial } }); lookup = r.card; renderLookup(); ctx.toast('Premio canjeado.'); }
@@ -263,7 +336,7 @@
         const needsArt = prev.assets?.background && (prev.stampsRequired !== r.config.stampsRequired || prev.colors.background !== r.config.colors.background || prev.colors.foreground !== r.config.colors.foreground);
         if (needsArt) { ctx.toast('Regenerando las imágenes con los sellos…'); await generateAssets(null, null); ctx.toast('Imágenes actualizadas.'); }
       }
-      else if (a === 'loy-assets') { btn.disabled = true; await generateAssets($('#loyFull').files[0], $('#loyEmblem').files[0]); ctx.toast('Imágenes de la tarjeta generadas.'); }
+      else if (a === 'loy-assets') { btn.disabled = true; await runGenerate(); }
       else if (a === 'loy-broadcast') {
         const body = { title:$('#loyMsgTitle').value, body:$('#loyMsgBody').value };
         if (!body.body.trim()) { ctx.toast('Escribe el mensaje.', true); return true; }

@@ -459,6 +459,23 @@ export class RestaurantRoom {
         if(!selected.courses.length||selected.courses.some(course=>course.required&&!course.options.length)) return 'Required courses need options';
         break;
       }
+      // Extras de un plato (nombre y precio), p. ej. «Doble huevo +1,50 €» o «3 bogavantes +18 €».
+      case 'menu.modifiers.set': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
+        if (!selected) return 'Menu item not found';
+        if (!Array.isArray(action.modifiers)) return 'Invalid modifiers';
+        const seen = new Set(), names = new Set();
+        selected.modifiers = action.modifiers.slice(0, 30).map(m => {
+          const name = String(m?.name || '').trim().slice(0, 60);
+          if (!name || names.has(name.toLowerCase())) return null; names.add(name.toLowerCase());
+          const price = Math.round(Math.max(0, Math.min(500, Number(m?.price) || 0)) * 100) / 100;
+          let id = String(m?.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40) || name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'extra';
+          while (seen.has(id)) id = `${id}-${seen.size}`; seen.add(id);
+          return name ? { id, name, price } : null;
+        }).filter(Boolean);
+        break;
+      }
       case 'menu.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);

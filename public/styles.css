@@ -323,3 +323,22 @@ body.reels-open{overflow:hidden}
 .subnav{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 18px;padding:5px;background:var(--paper-2);border-radius:12px;width:fit-content;max-width:100%}
 .subnav-btn{border:0;background:transparent;color:var(--muted);padding:8px 14px;border-radius:9px;font-weight:700;font-size:13px;cursor:pointer}
 .subnav-btn.is-active{background:#fff;color:var(--green-dark);box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.loy-more{margin-top:18px;border-top:1px solid var(--line,#e5e0d8);padding-top:12px}
+.loy-more>summary{cursor:pointer;color:var(--muted,#6b6b6b);font-weight:600;list-style:revert}
+.loy-more[open]>summary{margin-bottom:10px}
+.loy-card-emblem{width:46px;height:46px;border-radius:50%;object-fit:cover;flex:none;box-shadow:0 0 0 2px var(--loy-fg)}
+.loy-card-head>div:not(.loy-count){flex:1;min-width:0}
+/* Botones de grupos de la carta: la mitad de alto para dejar sitio a los productos */
+.category-grid{gap:8px;margin:12px 0 14px}
+.category-tile{min-height:50px;padding:8px 12px;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;border-radius:12px}
+.category-tile .category-icon{font-size:19px}
+.category-tile .category-name{display:block;line-height:1.15}
+.category-tile .category-meta{display:block;font-size:11px;line-height:1.2}
+@media(max-width:760px){.category-tile{min-height:46px;padding:7px 10px}}
+/* Extras de plato */
+.special-extra{margin:8px 0 4px;font-size:13px}
+.special-extra>summary{cursor:pointer;color:var(--green);font-weight:700;display:inline-block}
+.special-extra-row{display:grid;grid-template-columns:minmax(0,1fr) 76px auto;gap:6px;margin-top:8px}
+.special-extra-row input,.extras-row input{min-width:0}
+.special-save{margin-top:6px;font-size:12px}
+.extras-row{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:8px;margin-bottom:8px}
