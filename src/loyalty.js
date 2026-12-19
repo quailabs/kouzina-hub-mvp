@@ -256,7 +256,8 @@ const gClassId = (env, shop) => `${env.GOOGLE_WALLET_ISSUER_ID}.kouzina-${shop}`
 const gObjectId = (env, shop, serial) => `${env.GOOGLE_WALLET_ISSUER_ID}.${shop}-${serial.toLowerCase()}`;
 const absolute = (origin, url) => (url ? (String(url).startsWith('http') ? url : origin + url) : null);
 export function googleClass({ cfg, shop, origin, env }) {
-  const logo = absolute(origin, cfg.assets?.icon);
+  // Google exige siempre un logo: si el local aún no ha generado sus imágenes, el de la app.
+  const logo = absolute(origin, cfg.assets?.icon || cfg.assets?.logo || '/assets/icon-512.png');
   return {
     id: gClassId(env, shop),
     issuerName: (cfg.businessName || cfg.programName).slice(0, 20),
@@ -351,7 +352,7 @@ export function publicCard(card, cfg) {
 // /tarjeta, el alta, su propia tarjeta (con su token), el pase, el servicio web de Apple Wallet y
 // las imágenes. Sellar, canjear, la lista y los avisos siguen detrás de la protección y del PIN.
 export const PUBLIC_LOYALTY_API = new Set(['/api/loyalty/public', '/api/loyalty/join', '/api/loyalty/card', '/api/loyalty/pkpass', '/api/loyalty/google']);
-const PUBLIC_LOYALTY_PAGE = new Set(['/tarjeta', '/tarjeta.html', '/loyalty.js', '/styles.css', '/assets/favicon.svg', '/assets/icon-192.png']);
+const PUBLIC_LOYALTY_PAGE = new Set(['/tarjeta', '/tarjeta.html', '/loyalty.js', '/styles.css', '/assets/favicon.svg', '/assets/icon-192.png', '/assets/icon-512.png', '/brand/los-portales/emblema.png', '/brand/los-portales/logo.jpg']);
 export function isPublicLoyaltyPath(pathname) {
   return PUBLIC_LOYALTY_API.has(pathname) || PUBLIC_LOYALTY_PAGE.has(pathname) || pathname.startsWith('/wallet/') || pathname.startsWith('/media/');
 }
@@ -538,7 +539,7 @@ export async function handleLoyalty(room, request, url, shop) {
       if (pin) await storage.put('loy:pin', hexOf(await sha('SHA-256', enc.encode(`${shop}:${pin}`)))); else await storage.delete('loy:pin');
     }
     let google = null;
-    if (walletStatus(env).google) google = await googleSyncClass(env, { cfg: next, shop, origin, env }).then(r => r.ok ? 'ok' : `error ${r.status}`).catch(e => e.message);
+    if (walletStatus(env).google) google = await googleSyncClass(env, { cfg: next, shop, origin, env }).then(r => r.ok ? 'ok' : `error ${r.status}: ${r.data?.error?.message || ''}`.trim()).catch(e => e.message);
     return json({ config: next, google });
   }
 
