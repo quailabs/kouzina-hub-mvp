@@ -1,3 +1,8 @@
+# Tarjeta de fidelidad: enlace público
+- Nueva página `/tarjeta?shop=<local>` para los clientes, sin login del equipo ni contraseña de staging. El QR de Marketing apunta a ella.
+- En staging quedan fuera de la contraseña solo las rutas del cliente (`/api/loyalty/public|join|card|pkpass|google`), `/wallet/` y `/media/`. Sellar, canjear, clientes y avisos siguen protegidos.
+- Marketing › Conexión con Wallet muestra el enlace público y qué falta para conectar Apple y Google Wallet.
+
 # Tarjeta de fidelidad en Wallet (Marketing)
 - Nueva pestaña Owner **Marketing**: programa de sellos (sellos para el premio, premio, colores, condiciones, PIN del equipo), diseño a partir del logo del local, QR para que los clientes se apunten, avisos a todos y lista de clientes.
 - Alta **anónima** desde el QR (`?fidelidad=1`): «Cliente K7M2», sin nombre, teléfono ni email. Tarjeta larga con el logo de fondo atenuado y los sellos delante, cada uno con su fecha y hora.

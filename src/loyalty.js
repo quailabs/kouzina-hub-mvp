@@ -347,6 +347,15 @@ export function publicCard(card, cfg) {
   return { serial: card.serial, name: card.name, stamps: card.stamps, stampsRequired: cfg.stampsRequired, rewardsAvailable: card.rewardsAvailable, rewardsRedeemed: card.rewardsRedeemed || 0, stampLog: card.stampLog || [], lastCycle: card.cycles?.[0] || null, createdAt: card.createdAt, updatedAt: card.updatedAt, wallet: { apple: Object.keys(card.devices || {}).length > 0, google: Boolean(card.googleSaved) } };
 }
 
+// Rutas que usan los clientes y Apple/Google sin contraseña (también en staging): la página
+// /tarjeta, el alta, su propia tarjeta (con su token), el pase, el servicio web de Apple Wallet y
+// las imágenes. Sellar, canjear, la lista y los avisos siguen detrás de la protección y del PIN.
+export const PUBLIC_LOYALTY_API = new Set(['/api/loyalty/public', '/api/loyalty/join', '/api/loyalty/card', '/api/loyalty/pkpass', '/api/loyalty/google']);
+const PUBLIC_LOYALTY_PAGE = new Set(['/tarjeta', '/tarjeta.html', '/loyalty.js', '/styles.css', '/assets/favicon.svg', '/assets/icon-192.png']);
+export function isPublicLoyaltyPath(pathname) {
+  return PUBLIC_LOYALTY_API.has(pathname) || PUBLIC_LOYALTY_PAGE.has(pathname) || pathname.startsWith('/wallet/') || pathname.startsWith('/media/');
+}
+
 // ───────────────────────── rutas (se llaman desde el Durable Object) ─────────────────────────
 // room: instancia de RestaurantRoom (state, ctx.storage, env, broadcast()).
 export async function handleLoyalty(room, request, url, shop) {
@@ -432,6 +441,12 @@ export async function handleLoyalty(room, request, url, shop) {
 
   const path = url.pathname.replace('/api/loyalty', '') || '/';
   const body = ['POST', 'PUT'].includes(request.method) && !path.startsWith('/asset') ? await request.json().catch(() => ({})) : {};
+
+  // Lo mínimo para pintar la página pública de alta (sin estadísticas ni nada interno).
+  if (path === '/public' && request.method === 'GET') {
+    const c = cfg();
+    return json({ config: { enabled: c.enabled, programName: c.programName, businessName: c.businessName, stampsRequired: c.stampsRequired, reward: c.reward, stampLabel: c.stampLabel, terms: c.terms, colors: c.colors, assets: c.assets, messages: (c.messages || []).slice(0, 5) }, wallet: walletStatus(env) });
+  }
 
   if (path === '/status' && request.method === 'GET') {
     return json({ wallet: walletStatus(env), pinSet: Boolean(await storage.get('loy:pin')), config: cfg() });

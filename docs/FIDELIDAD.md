@@ -4,7 +4,7 @@ La tarjeta de los 10 sellos («10 cafés») en el móvil del cliente, sin app pr
 
 ## Cómo funciona
 
-1. **Alta anónima.** El cliente escanea el QR del local (Owner › Marketing › «QR para que se apunten»), acepta las condiciones y ya tiene su tarjeta. No se pide nombre, teléfono ni email: la tarjeta es «Cliente K7M2» y lleva un código (`K7M2Q9XA`) y un QR.
+1. **Alta anónima.** El cliente escanea el QR del local (Owner › Marketing › «QR para que se apunten»), que abre la página pública `https://<worker>/tarjeta?shop=<local>`. No pide usuario ni contraseña, tampoco en staging: solo quedan abiertos la página, el alta, la tarjeta de cada cliente (con su token), el pase, el servicio web de Apple y las imágenes. Sellar, canjear, la lista de clientes y los avisos siguen protegidos, acepta las condiciones y ya tiene su tarjeta. No se pide nombre, teléfono ni email: la tarjeta es «Cliente K7M2» y lleva un código (`K7M2Q9XA`) y un QR.
 2. **La tarjeta** se ve en el navegador (tarjeta larga, logo del local de fondo atenuado y los sellos delante, cada uno con su fecha y hora) y se puede añadir a **Apple Wallet** o **Google Wallet** con un botón.
 3. **Sellar en caja.** Cocina y caja › «⭐ Fidelidad»: se escanea el QR con la cámara (Chrome/Edge en Android y escritorio) o se escribe el código, y se pulsa «+1 sello». Al llegar a 10 la tarjeta pasa a «premio» y se canjea con «🎁 Canjear premio». Opcionalmente, un PIN del equipo protege sellar, canjear, la lista de clientes y los avisos.
 4. **Avisos (push).** Owner › Marketing › «Avisos a los clientes». El mensaje:

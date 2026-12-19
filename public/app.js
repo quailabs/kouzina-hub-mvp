@@ -1940,7 +1940,7 @@
   window.addEventListener('focus', () => { if (navigator.onLine) loadRemoteState(); });
 
   // Demo-only visual login for the protected staging Worker. This is NOT real authentication.
-  const demoLoginRequired = location.hostname.startsWith('kouzina-hub-mvp-staging.')
+  const demoLoginRequired = !loyaltyMode && location.hostname.startsWith('kouzina-hub-mvp-staging.')
     && sessionStorage.getItem('kouzina-demo-admin') !== '1';
 
   function renderDemoLogin() {
