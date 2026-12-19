@@ -15,6 +15,8 @@ Impresoras admitidas:
 
 ## Instalación en Windows (5 minutos)
 
+(Mac y Linux, más abajo.)
+
 1. Instala la impresora en Windows con su driver, como cualquier impresora, e imprime una página de prueba desde Windows.
 2. Descomprime el zip y haz **doble clic en `windows\INSTALAR.cmd`**.
    - Si falta Node.js, lo instala solo (o abre la web para descargarlo).
@@ -36,7 +38,7 @@ Para desinstalarlo: `windows\DESINSTALAR.cmd`. Los datos (pedidos y registro de 
 ### Enlazar con la nube
 
 1. En Cloudflare, añade al Worker el secreto `KOUZINA_HUB_SECRET` (una clave larga inventada): `wrangler secret put KOUZINA_HUB_SECRET`.
-2. En el servidor del local → **Conexión con la nube y AEAT**, pon la dirección de la nube y esa misma clave. Si la nube está protegida con contraseña (staging), usa `https://usuario:contraseña@dirección`.
+2. En el servidor del local → **Conexión con la nube y AEAT**, pon la dirección de la nube y esa misma clave. Si la nube está protegida con contraseña (staging), usa `https://usuario:contraseña@dirección` (usuario: variable `STAGING_USER`, por defecto `kouzina-staging`).
 3. Reinicia el servidor del local (o el ordenador).
 
 En la primera conexión, el local **se trae de la nube** la carta, las mesas, los pedidos abiertos y la numeración y huella de las facturas, para seguir la misma cadena. Desde ese momento:
@@ -57,9 +59,26 @@ Los códigos QR que se generan desde el servidor del local apuntan a la nube, po
 | No encuentra impresoras de red | La impresora debe estar en el mismo router. Imprime su hoja de configuración (normalmente se mantiene pulsado FEED al encenderla) para ver su IP y escríbela a mano. |
 | "Nube: sin conexión" | Sin internet el local sigue funcionando. Si hay internet, revisa la dirección y la clave en **Conexión con la nube y AEAT**. |
 
-## macOS / Linux
+## Instalación en Mac
 
-`node kouzina-local.mjs` (Node 18+). Las impresoras USB se usan a través de CUPS (`lp -o raw`). Los datos se guardan en `~/.kouzina-local/<local>`.
+1. Instala la impresora en el Mac (Ajustes del Sistema → Impresoras y escáneres) e imprime una página de prueba.
+2. Descomprime el zip y haz doble clic en **`mac/INSTALAR.command`**. Si macOS dice que es de un desarrollador no identificado: clic derecho → **Abrir** → **Abrir**.
+   - Si falta Node.js, lo instala con Homebrew o abre la web para descargarlo (versión LTS, `.pkg`).
+   - Queda como servicio del usuario: arranca al iniciar sesión y se reinicia solo si se cae.
+   - Si macOS pregunta si "node" puede aceptar conexiones entrantes, pulsa **Permitir** (es lo que deja entrar a las tablets).
+3. Sigue desde el paso 3 de Windows. Evita que el Mac entre en reposo mientras el local está abierto.
+
+Desinstalar: `mac/DESINSTALAR.command`. Registro: `~/Library/Logs/KouzinaLocal.log`.
+
+## Instalación en Linux
+
+```bash
+bash linux/instalar.sh      # con tu usuario, sin sudo
+```
+
+Necesita Node.js 18 o superior (el instalador indica cómo instalarlo si falta). Queda como servicio de usuario de systemd (`journalctl --user -u kouzina-local -f` para ver el registro) o, sin systemd, con arranque automático del escritorio. Si usas `ufw`: `sudo ufw allow 9101/tcp`. Las impresoras USB se usan a través de CUPS (`lp -o raw`). Desinstalar: `bash linux/desinstalar.sh`.
+
+En los tres sistemas los datos se guardan en `~/.kouzina-local/<local>` (en Windows, `%USERPROFILE%\.kouzina-local`).
 
 ## Solo Print Bridge (sin servidor del local)
 
