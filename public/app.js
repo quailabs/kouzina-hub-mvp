@@ -65,6 +65,7 @@
   let menuExpanded = false;
   let modalTable = null;
   let staffTableMode = false;
+  let cancelArmed = null; // mesa con 'Cancelar pedido' pendiente de confirmar
   let syncBusy = false;
   let offline = !navigator.onLine;
 
@@ -130,27 +131,45 @@
     { id: 'menu', label: 'Carta' }
   ];
 
+  // Primero lo del día a día (sala, cocina, carta); la gestión después y la configuración al final.
+  // Las secciones con subpestañas agrupan vistas que van juntas.
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
-    { id: 'inventory', label: 'Inventario + IA' },
     { id: 'management', label: 'Informes' },
-    { id: 'purchasing', label: 'Compras y márgenes' },
+    { id: 'inventory', label: 'Inventario y compras', group: 'stock' },
     { id: 'marketing', label: 'Marketing' },
-    { id: 'hardware', label: 'Hardware e impresoras' },
-    { id: 'fiscal', label: 'Facturación' }
+    { id: 'hardware', label: 'Configuración', group: 'config' }
   ];
 
   const tabs = edition === 'owner'
     ? [...commonTabs, ...ownerTabs]
     : commonTabs;
 
-  $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab =>
-    `<button type="button" class="nav-btn ${view === tab.id ? 'is-active' : ''}" data-view="${tab.id}">${tab.label}</button>`
-  ).join('');
+  $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab => {
+    const active = tab.group ? VIEW_GROUPS[tab.group].some(sub => sub.id === view) : view === tab.id;
+    const target = tab.group ? (lastSubView[tab.group] || tab.id) : tab.id;
+    return `<button type="button" class="nav-btn ${active ? 'is-active' : ''}" data-view="${target}">${tab.label}</button>`;
+  }).join('');
 
   $$('.edition-btn').forEach(btn =>
     btn.classList.toggle('is-active', btn.dataset.edition === edition)
   );
+  }
+
+  const VIEW_GROUPS = {
+    stock: [{ id: 'inventory', label: 'Inventario + IA' }, { id: 'purchasing', label: 'Compras y márgenes' }],
+    config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }]
+  };
+  const lastSubView = {};
+  function groupOf(id) { return Object.keys(VIEW_GROUPS).find(g => VIEW_GROUPS[g].some(sub => sub.id === id)); }
+  function renderSubnav() {
+    const group = groupOf(view);
+    if (!group || edition !== 'owner') return;
+    lastSubView[group] = view;
+    const bar = document.createElement('div');
+    bar.className = 'subnav';
+    bar.innerHTML = VIEW_GROUPS[group].map(sub => `<button type="button" class="subnav-btn ${sub.id === view ? 'is-active' : ''}" data-view="${sub.id}">${sub.label}</button>`).join('');
+    $('#main').prepend(bar);
   }
 
   function setView(next) {
@@ -183,14 +202,21 @@
     else if (view === 'hardware' && edition === 'owner') renderHardware();
     else if (view === 'fiscal' && edition === 'owner') renderFiscal();
     else renderSalon();
+    if (!customerMode && !loyaltyMode) renderSubnav();
     if (!customerMode) setTimeout(autoPrintKitchen, 0);
   }
 
+  // Cobros de hoy (hora local del dispositivo), tal como los guarda el servidor:
+  // todas las tablets ven lo mismo.
+  function paidToday(tableId = null) {
+    const start = new Date(); start.setHours(0, 0, 0, 0);
+    return (state.paid || []).filter(p => Number(p.paidAt || 0) >= start.getTime() && (!tableId || p.tableId === tableId));
+  }
   function renderSalon() {
     const occupied = state.tables.filter(table => tableStatus(table.id) !== 'free').length;
     const pending = state.orders.filter(order => order.status === 'new').length;
     const ready = state.orders.filter(order => order.status === 'ready').length;
-    const todayPaid = state.paid.reduce((sum, item) => sum + Number(item.total || 0), 0);
+    const todayPaid = paidToday().reduce((sum, item) => sum + Number(item.total || 0), 0);
     const areas = [...new Set(state.tables.map(table => table.area || 'Sala'))];
     $('#main').innerHTML = `
       <div class="page-head">
@@ -201,7 +227,7 @@
         <div class="summary-card"><div><span>Mesas ocupadas</span><strong>${occupied}<small style="font-size:12px;color:var(--muted);font-weight:600"> / ${state.tables.length}</small></strong></div><div class="summary-icon">▦</div></div>
         <div class="summary-card"><div><span>Pedidos nuevos</span><strong>${pending}</strong></div><div class="summary-icon">⌑</div></div>
         <div class="summary-card"><div><span>Listos para cobrar</span><strong>${ready}</strong></div><div class="summary-icon">✓</div></div>
-        <div class="summary-card"><div><span>Cobrado en esta sesión</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
+        <div class="summary-card"><div><span>Cobrado hoy</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
       </div>
       ${areas.map(area => {
         const tables = state.tables.filter(table => (table.area || 'Sala') === area).sort((a,b) => (a.sort ?? 0) - (b.sort ?? 0));
@@ -832,6 +858,17 @@
     const missing=courses.find(x=>x.missing);if(missing){toast(`Selecciona: ${missing.missing}`,true);return;}
     const extra=courses.reduce((sum,x)=>sum+x.supplement,0),baseTotal=Number(item.price)+chosen.reduce((sum,m)=>sum+Number(m.price||0),0)+extra;
     const labels=[...courses.map(x=>`${x.courseName}: ${x.optionName}${x.supplement>0?` (+${money(x.supplement)})`:''}`),...chosen.map(m=>m.name)],key=`${item.id}:${labels.slice().sort().join('|')}`;
+    if (staffTableMode && activeTable) {
+      // En la mesa no hay "Guardar pedido": cada producto se guarda al momento.
+      const newId = crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+      selectedMods[itemId] = [];
+      commit({ type:'table.item.add', tableId:activeTable, orderId:newId, item:{ itemId:item.id, name:item.name, qty:1, modifiers:labels, courses, lineTotal:Math.round(baseTotal*100)/100 } }).then(result => {
+        if (result.error) { toast(`No se pudo añadir: ${result.serverError || result.error.message || 'error del servidor'}`, true); return; }
+        if (staffTableMode) renderTableOrderModal();
+        toast(`${item.name} añadido a la mesa ${activeTable}`);
+      });
+      return;
+    }
     const existing=cart.find(line=>line.key===key);if(existing)existing.qty+=1;else cart.push({key,itemId:item.id,name:item.name,unit:Number(item.price),modifiers:labels,courses,modifierTotal:extra+chosen.reduce((sum,m)=>sum+Number(m.price||0),0),total:baseTotal,qty:1});
     if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder();
     refreshReelsCart();
@@ -1290,11 +1327,13 @@
     const orders = getOrdersForTable(tableId);
     if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
     const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
-    showModal(`<div class="modal-head"><div><h2>Cuenta · Mesa ${esc(tableId)}</h2><p>${orders.length} comandas incluidas</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+    showModal(`<div class="modal-head"><div><h2>Cobrar · Mesa ${esc(tableId)}</h2><p>${orders.length} comandas incluidas</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="modal-actions" style="justify-content:flex-start;margin-top:0"><button class="btn" data-action="back-to-table" data-table="${esc(tableId)}">← Volver a la mesa</button></div>
       ${orders.map(o=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(o.id.slice(-6).toUpperCase())}</strong><span>${o.instant?'⚡ Pago inmediato':o.status==='ready'?'Lista':o.status==='preparing'?'En cocina':'Pendiente'}</span></div>${(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)}${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(o.remainingTotal ?? o.total)}</strong></div></section>`).join('')}
       <div class="cart-total"><span>Total antes de descuento</span><strong>${money(gross)}</strong></div>
       <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Solicitar / registrar factura</label></div></div>
       <p class="panel-intro">La factura queda marcada para gestión; esta demo no emite una factura fiscal.</p>
+      <details class="panel" style="margin:10px 0;padding:12px"><summary><strong>Ya cobrado hoy en esta mesa · ${money(paidToday(tableId).reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></summary>${tableHistoryMarkup(tableId)}</details>
       <div class="modal-actions"><button class="btn" data-action="print-account" data-table="${esc(tableId)}">🖶 Imprimir cuenta</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar al cliente · cortesía 100%</button></div>`, true);
   }
 
@@ -1305,6 +1344,20 @@
     renderTableOrderModal();
   }
 
+  function orderStatusLabel(order) {
+    return order.instant ? '⚡ Pago inmediato' : order.status === 'ready' ? 'Lista' : order.status === 'preparing' ? 'En cocina' : 'Sin enviar a cocina';
+  }
+  function tableHistoryMarkup(tableId) {
+    const today = paidToday(tableId);
+    const voids = (state.voids || []).filter(v => v.tableId === tableId && Number(v.at || 0) >= new Date().setHours(0, 0, 0, 0));
+    if (!today.length && !voids.length) return '<div class="empty-state">Todavía no se ha cobrado nada en esta mesa hoy.</div>';
+    const hour = t => new Date(Number(t)).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
+    const rows = [
+      ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${p.items?.length ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
+      ...voids.map(v => ({ at:v.at, html:`<div class="ticket-line"><span><strong>${hour(v.at)} · Pedido cancelado</strong><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong style="text-decoration:line-through;color:var(--muted)">${money(v.total)}</strong></div>` }))
+    ].sort((a, b) => b.at - a.at);
+    return rows.map(r => r.html).join('') + `<div class="cart-total"><span>Cobrado hoy en esta mesa</span><strong>${money(today.reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></div>`;
+  }
   function renderTableOrderModal() {
     const table=state.tables.find(item=>item.id===activeTable); if(!table)return;
     const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0];
@@ -1312,16 +1365,19 @@
     const total=tableTotal(activeTable);
     const categoryTabs=state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category?.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('');
     const products=category?category.items.map(item=>renderMenuItem(item,true)).join(''):'<div class="empty-state">No hay productos en la carta.</div>';
-    const saved=existing.length?existing.map(order=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(order.id.slice(-6).toUpperCase())}</strong><span class="ticket-type">${order.instant?'⚡ Pago inmediato':order.status==='ready'?'Lista para cobrar':order.status==='preparing'?'En cocina':'Guardada · pendiente de cocina'}</span></div>${(order.items||[]).map(item=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong>${item.modifiers?.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}</span><strong>${money(item.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(order.remainingTotal??order.total)}</strong></div></section>`).join(''):'<div class="empty-state">Todavía no hay pedidos guardados en esta mesa.</div>';
-    const hasKitchenPending=existing.some(order=>order.status==='new');
-    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)}</h2><p>${esc(table.area||'Sala')} · carta y cuenta de la mesa</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Selecciona directamente de la carta</span></div>
+    const lines=existing.flatMap(order=>(order.items||[]).map((item,index)=>({order,item,index})));
+    const account=lines.length?lines.map(({order,item,index})=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong><small class="ticket-mods">${esc([orderStatusLabel(order),...(item.modifiers||[])].join(' · '))}</small></span><span style="display:flex;gap:8px;align-items:center"><strong>${money(item.lineTotal||0)}</strong>${order.splitPaidCount?'':`<button type="button" class="btn btn-small" data-action="table-item-remove" data-order="${esc(order.id)}" data-index="${index}" aria-label="Quitar uno de ${esc(item.name)}">−</button>`}</span></div>`).join(''):'<div class="empty-state">La mesa está vacía. Toca productos de la carta y se guardan solos.</div>';
+    const pendingKitchen=existing.filter(order=>order.status==='new').length;
+    const confirmCancel=cancelArmed===activeTable;
+    showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)} · ${money(total)}</h2><p>${esc(table.area||'Sala')} · todo se guarda al momento; ciérrala y vuelve cuando quieras</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="modal-actions" style="justify-content:flex-start;margin-top:0">${lines.length?`<button class="btn btn-primary" data-action="table-account" data-table="${esc(activeTable)}">Cobrar ${money(total)}</button>`:''}${pendingKitchen?`<button class="btn" data-action="send-kitchen" data-table="${esc(activeTable)}">Enviar a cocina (${pendingKitchen})</button>`:''}${lines.length?`<button class="btn ${confirmCancel?'btn-danger':''}" data-action="table-cancel" data-table="${esc(activeTable)}" style="${confirmCancel?'background:#b42318;color:#fff;border-color:#b42318':''}">${confirmCancel?'¿Seguro? Toca otra vez para borrar todo':'Cancelar pedido'}</button>`:''}</div>
+      <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Cuenta de la mesa</h3><strong>${money(total)}</strong></div>${account}</section>
+      <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Toca un producto y queda guardado en la mesa</span></div>
       <div class="category-grid">${categoryTabs}</div>
       ${category?`<div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${category.items.length} productos</span></div>`:''}
       <div class="menu-grid">${products}</div>
-      <section class="panel" style="margin-top:16px;padding:14px"><h3>Pedido que vas a guardar</h3>${cart.length?cart.map((item,index)=>`<div class="ticket-line"><span><strong>${item.qty} × ${esc(item.name)}</strong>${item.modifiers.length?`<small class="ticket-mods">${esc(item.modifiers.join(', '))}</small>`:''}<small><button class="stock-toggle" data-cart-remove="${index}">Quitar</button></small></span><strong>${money(item.total*item.qty)}</strong></div>`).join(''):'<div class="empty-state">Selecciona productos arriba para crear una nueva comanda.</div>'}<div class="cart-total"><span>Total de esta comanda</span><strong>${money(cartTotal())}</strong></div></section>
-      <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Comandas guardadas</h3><strong>${existing.length}</strong></div>${saved}<div class="cart-total"><span>Total pendiente de la mesa</span><strong>${money(total)}</strong></div></section>
-      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar</button>${cart.length?'<button class="btn btn-primary" data-action="confirm-order">Guardar pedido</button>':''}${hasKitchenPending?'<button class="btn" data-action="send-kitchen" data-table="'+esc(activeTable)+'">Enviar pendientes a cocina</button>':''}${(existing.length||cart.length)?'<button class="btn btn-primary" data-action="table-account" data-table="'+esc(activeTable)+'">Cobrar mesa</button>':''}</div>`,true);
+      <details class="panel" style="margin-top:16px;padding:14px"><summary><strong>Historial de hoy de esta mesa</strong></summary>${tableHistoryMarkup(activeTable)}</details>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar (se queda guardado)</button></div>`,true);
   }
   function openAddTable(area = 'Sala') {
     showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
@@ -1353,6 +1409,29 @@
       }
       case 'order.cancel':
         state.orders = state.orders.filter(order => order.id !== action.id || order.status !== 'new' || Date.now() >= Number(order.cancelUntil || 0));
+        break;
+      case 'table.item.add': {
+        const instant = isInstantMenuItem(action.item.itemId);
+        let order = state.orders.find(o => o.tableId === action.tableId && o.source === 'staff' && !o.splitPaidCount && (instant ? (o.instant && o.status === 'ready') : (!o.instant && o.status === 'new')));
+        if (!order) { order = { id:action.orderId, tableId:action.tableId, source:'staff', status:instant ? 'ready' : 'new', instant, createdAt:Date.now(), cancelUntil:Date.now(), pickupCode:null, pickupArrived:false, items:[], total:0 }; state.orders.unshift(order); }
+        const key = l => JSON.stringify([l.itemId, l.modifiers || [], (l.courses || []).map(c => c.optionId)]);
+        const same = order.items.find(l => key(l) === key(action.item));
+        if (same) { same.qty += action.item.qty; same.lineTotal = Math.round((same.lineTotal + action.item.lineTotal) * 100) / 100; }
+        else order.items.push({ ...action.item, done:instant });
+        order.total = Math.round(order.items.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0) * 100) / 100;
+        break;
+      }
+      case 'table.item.remove': {
+        const order = state.orders.find(o => o.id === action.orderId); const line = order?.items[action.index];
+        if (!line) break;
+        const unit = line.lineTotal / Math.max(1, line.qty);
+        if (line.qty > 1) { line.qty -= 1; line.lineTotal = Math.round((line.lineTotal - unit) * 100) / 100; } else order.items.splice(action.index, 1);
+        if (!order.items.length) state.orders = state.orders.filter(o => o.id !== order.id);
+        else order.total = Math.round(order.items.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0) * 100) / 100;
+        break;
+      }
+      case 'table.cancel':
+        state.orders = state.orders.filter(o => o.tableId !== action.tableId);
         break;
       case 'order.status': {
         const order = state.orders.find(item => item.id === action.id);
@@ -1642,6 +1721,21 @@
     else if (action === 'table-add-order') { staffTableMode=true; activeTable=button.dataset.table; cart=[]; selectedMods={}; activeCategory=state.menu[0]?.id || activeCategory; renderTableOrderModal(); }
     else if (action === 'send-kitchen') { const pending=getOrdersForTable(button.dataset.table||activeTable).filter(order=>order.status==='new'); for(const order of pending) await commit({type:'order.status',id:order.id}); toast(pending.length?'Comandas enviadas a cocina':'No hay comandas pendientes'); renderTableOrderModal(); }
     else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
+    else if (action === 'table-item-remove') {
+      const result = await commit({ type:'table.item.remove', orderId:button.dataset.order, index:Number(button.dataset.index) });
+      if (result.error) toast(`No se pudo quitar: ${result.serverError || result.error.message}`, true);
+      if (staffTableMode) renderTableOrderModal();
+    }
+    else if (action === 'table-cancel') {
+      const tableId = button.dataset.table;
+      if (cancelArmed !== tableId) { cancelArmed = tableId; renderTableOrderModal(); setTimeout(() => { if (cancelArmed === tableId) { cancelArmed = null; if (staffTableMode && activeTable === tableId && $('#modalRoot').innerHTML) renderTableOrderModal(); } }, 5000); return; }
+      cancelArmed = null;
+      const result = await commit({ type:'table.cancel', tableId });
+      if (result.error) { toast(`No se pudo cancelar: ${result.serverError || result.error.message}`, true); return; }
+      toast(`Pedido de la mesa ${tableId} cancelado.`);
+      renderTableOrderModal();
+    }
+    else if (action === 'back-to-table') { openTable(button.dataset.table); }
     else if (action === 'table-account') {
       const tableId=button.dataset.table;
       if(cart.length){
