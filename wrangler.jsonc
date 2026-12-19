@@ -10,9 +10,16 @@
     "directory": "./public",
     "binding": "ASSETS",
     "run_worker_first": [
-      "/api/*"
+      "/api/*",
+      "/media/*"
     ]
   },
+  // Carta en vídeo: fotos y vídeos de los platos en R2. Sin bucket_name, Wrangler ≥ 4.45
+  // crea el bucket solo en el primer deploy y lo enlaza (aprovisionamiento automático).
+  // Vídeo con IA (opcional): npx wrangler secret put FAL_KEY
+  "r2_buckets": [
+    { "binding": "MEDIA" }
+  ],
   // VERI*FACTU · remisión directa a la AEAT (ver docs/VERIFACTU.md):
   // 1) npx wrangler mtls-certificate upload --cert cert.pem --key key.pem --name aeat-presentador
   // 2) descomenta y pon el id que devuelve el comando anterior (repítelo dentro de
@@ -52,9 +59,15 @@
         "directory": "./public",
         "binding": "ASSETS",
         "run_worker_first": [
-          "/api/*"
+          "/api/*",
+          "/media/*"
         ]
       },
+      // Bucket propio de staging, creado también en el primer deploy.
+      // IA opcional: npx wrangler secret put FAL_KEY --env staging
+      "r2_buckets": [
+        { "binding": "MEDIA" }
+      ],
       "durable_objects": {
         "bindings": [
           {

@@ -1,4 +1,7 @@
 import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
+import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
+import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
+import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
@@ -50,9 +53,10 @@ function json(data, status=200) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (env.STAGING_PROTECTED === 'true') {
+    // El webhook de WhatsApp lo llama Meta (sin la contraseña de staging); va firmado y se verifica dentro.
+    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook') {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
       const expected = 'Basic ' + btoa('kouzina-staging:' + password);
@@ -63,11 +67,18 @@ export default {
         });
       }
     }
+    if (url.pathname.startsWith('/media/')) return serveMedia(request, env);
     if (url.pathname.startsWith('/api/')) {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
       const room = env.RESTAURANT_ROOM.get(id);
       if (url.pathname === '/api/ai/inventory' && request.method === 'POST') return handleInventoryVision(request, env);
+      if (url.pathname === '/api/media') return handleMedia(request, env, room, shop);
+      if (url.pathname === '/api/ai/albaran' && request.method === 'POST') return handleDeliveryNoteVision(request, env);
+      if (url.pathname === '/api/whatsapp/webhook') return handleWhatsApp(request, env, ctx, (name) => env.RESTAURANT_ROOM.get(env.RESTAURANT_ROOM.idFromName(name)), shop);
+      if (url.pathname === '/api/assistant/test' && request.method === 'POST') return handleAssistantTest(request, env, room);
+      if (url.pathname === '/api/ai/video' && request.method === 'POST') return startVideoJob(request, env, room, shop);
+      if (url.pathname === '/api/ai/video/status' && request.method === 'GET') return pollVideoJob(request, env, room, shop);
       if (url.pathname === '/api/ai/insights' && request.method === 'POST') {
         if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
         const body = await request.json().catch(()=>({}));
@@ -80,6 +91,35 @@ export default {
     return env.ASSETS.fetch(request);
   }
 };
+
+// Albarán o factura de proveedor por foto → líneas estructuradas para compararlas con el pedido.
+async function handleDeliveryNoteVision(request, env) {
+  if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
+  let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
+  if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
+  const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
+  const expected=Array.isArray(body.order?.lines)?body.order.lines.slice(0,60).map(l=>String(l.name||'').slice(0,80)).filter(Boolean):[];
+  const system='Eres un asistente que transcribe albaranes y facturas de proveedores de restaurantes en España. Lee la tabla de productos de la imagen y transcribe solo lo que se pueda leer. No inventes líneas, cantidades ni precios: si algo no se lee, pon null. Ten en cuenta notas escritas a mano (por ejemplo "no viene", tachones o cantidades corregidas) y aplícalas a la cantidad recibida, explicándolo en note. Devuelve exclusivamente JSON válido con las claves: supplier, number, date (YYYY-MM-DD o null), lines (lista de {name, quantity, unit, unitPrice, total, note}), totalAmount, handwrittenNotes, confidence (high|medium|low). unitPrice es el precio unitario sin IVA si aparece.';
+  const hint=expected.length?` Productos que se pidieron (pueden aparecer con otro nombre): ${expected.join(', ')}.`:'';
+  const model='@cf/qwen/qwen3.8-27b';
+  try {
+    const output=await env.AI.run(model,{messages:[{role:'system',content:system},{role:'user',content:[{type:'text',text:'Transcribe este albarán.'+hint},{type:'image_url',image_url:{url:`data:${mime};base64,${body.image}`}}]}],response_format:{type:'json_object'},max_completion_tokens:2000,temperature:0.1,reasoning_effort:'medium'});
+    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
+    const match=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').match(/\{[\s\S]*\}/);
+    let parsed=null; if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    if(!parsed||!Array.isArray(parsed.lines)) return json({error:'No se pudo leer el albarán. Prueba con una foto más recta y con buena luz.',rawText:raw,model},502);
+    const n=v=>v===null||v===undefined||v===''?null:Number(String(v).replace(',','.'))||null;
+    const result={supplier:parsed.supplier??null,number:parsed.number??null,date:parsed.date??null,totalAmount:n(parsed.totalAmount),handwrittenNotes:parsed.handwrittenNotes??null,confidence:parsed.confidence??'low',
+      lines:parsed.lines.slice(0,100).map(l=>({name:String(l.name||'').slice(0,120),quantity:n(l.quantity),unit:l.unit?String(l.unit).slice(0,20):null,unitPrice:n(l.unitPrice),total:n(l.total),note:l.note?String(l.note).slice(0,200):null})).filter(l=>l.name)};
+    let comparison=null, claim=null;
+    if(body.order&&Array.isArray(body.order.lines)){
+      const order={...body.order,lines:sanitizeLines(body.order.lines),supplier:String(body.order.supplier||''),createdAt:Number(body.order.createdAt)||Date.now(),deliveryNoteNumber:result.number||''};
+      comparison=compareDelivery(order,result.lines);
+      claim=comparison.ok?null:claimMessage(order,comparison);
+    }
+    return json({result,comparison,claim,model,reviewRequired:true});
+  } catch(e){ return json({error:`Error leyendo el albarán: ${e.message}`},502); }
+}
 
 async function handleInventoryVision(request, env) {
   if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
@@ -204,6 +244,11 @@ export class RestaurantRoom {
       return json(verifyChain(all));
     }
     return json({error:'Not found'},404);
+  }
+
+  addPriceAlerts(alerts) {
+    if (!alerts.length) return;
+    this.state.priceAlerts = [...alerts, ...(this.state.priceAlerts || [])].slice(0, 100);
   }
 
   apply(action) {
@@ -356,11 +401,96 @@ export class RestaurantRoom {
         selected.instantPayment = selected.instantPayment !== true;
         break;
       }
+      case 'menu.media.update': {
+        let selected = null;
+        for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.itemId);
+        if (!selected) return 'Menu item not found';
+        const patch = sanitizeMediaPatch(action.patch);
+        if (!patch) return 'Invalid media';
+        for (const [key, value] of Object.entries(patch)) { if (value === null) delete selected[key]; else selected[key] = value; }
+        break;
+      }
+      case 'suppliers.update': {
+        if (!Array.isArray(action.suppliers)) return 'Invalid suppliers';
+        this.state.suppliers = action.suppliers.slice(0, 200).map(sanitizeSupplier).filter(Boolean);
+        break;
+      }
+      case 'purchase.create': {
+        const o = action.order || {};
+        const lines = sanitizeLines(o.lines);
+        if (!lines.length) return 'El pedido no tiene líneas';
+        this.state.purchaseOrders = this.state.purchaseOrders || [];
+        const id = String(o.id || `po-${now}`).slice(0, 60);
+        if (this.state.purchaseOrders.some(p => p.id === id)) return null;
+        this.state.purchaseOrders.unshift({ id, supplier:String(o.supplier || '').slice(0, 120), lines, total:orderTotal(lines), note:String(o.note || '').slice(0, 500),
+          deliveryDate:String(o.deliveryDate || '').slice(0, 10), status:'draft', source:o.source === 'assistant' ? 'assistant' : 'app', createdAt:now });
+        this.state.purchaseOrders = this.state.purchaseOrders.slice(0, 200);
+        break;
+      }
+      case 'purchase.status': {
+        const order = (this.state.purchaseOrders || []).find(p => p.id === action.id);
+        if (!order) return 'Pedido no encontrado';
+        if (!['sent', 'cancelled', 'draft'].includes(action.status)) return 'Estado no válido';
+        if (['received', 'partial'].includes(order.status)) return 'El pedido ya se recibió';
+        order.status = action.status; if (action.status === 'sent') { order.sentAt = now; order.sentVia = String(action.via || '').slice(0, 20); }
+        break;
+      }
+      case 'purchase.receive': {
+        // Recepción (con o sin albarán): suma existencias, actualiza el coste y deja las incidencias.
+        const order = (this.state.purchaseOrders || []).find(p => p.id === action.id);
+        if (!order) return 'Pedido no encontrado';
+        if (['received', 'partial', 'cancelled'].includes(order.status)) return 'El pedido ya está cerrado';
+        const received = sanitizeLines(action.received);
+        const before = structuredClone(this.state.inventory);
+        for (const line of received) {
+          const item = this.state.inventory.find(i => i.id === line.inventoryId);
+          if (!item) continue;
+          item.quantity = Math.round(((Number(item.quantity) || 0) + line.qty) * 1000) / 1000;
+          if (line.unitPrice > 0 && action.updateCosts !== false) item.costPerUnit = line.unitPrice;
+        }
+        this.addPriceAlerts(priceChanges(before, this.state.inventory, now, `albarán ${order.supplier}`.trim()));
+        const incidents = (Array.isArray(action.incidents) ? action.incidents : []).slice(0, 50).map(t => String(t).slice(0, 300)).filter(Boolean);
+        order.received = received; order.receivedAt = now; order.incidents = incidents;
+        order.deliveryNoteNumber = String(action.deliveryNoteNumber || '').slice(0, 60);
+        order.status = incidents.length ? 'partial' : 'received';
+        break;
+      }
+      case 'priceAlert.dismiss': {
+        this.state.priceAlerts = (this.state.priceAlerts || []).filter(a => a.id !== action.id);
+        break;
+      }
+      case 'assistant.pending': {
+        // Lo usa el asistente de WhatsApp: guarda la acción que espera un "sí".
+        const phone = String(action.phone || '').replace(/\D/g, '').slice(0, 20); if (!phone) return 'Invalid phone';
+        this.state.assistantPending = this.state.assistantPending || {};
+        if (action.pending) this.state.assistantPending[phone] = { ...action.pending, expiresAt: now + 15 * 60 * 1000 };
+        else delete this.state.assistantPending[phone];
+        break;
+      }
+      case 'assistant.seen': {
+        const id = String(action.id || '').slice(0, 120); if (!id) return 'Invalid id';
+        this.state.assistantSeen = this.state.assistantSeen || [];
+        if (this.state.assistantSeen.includes(id)) return 'Already handled';
+        this.state.assistantSeen = [id, ...this.state.assistantSeen].slice(0, 100);
+        break;
+      }
+      case 'ai.video.reserve': {
+        // Cupo diario de vídeos con IA por restaurante (servicio de pago).
+        const day = new Date(now).toISOString().slice(0, 10);
+        const limit = Math.max(0, Number(this.state.settings?.aiVideoDailyLimit ?? DEFAULT_DAILY_AI_VIDEOS));
+        const usage = this.state.aiVideoUsage?.day === day ? this.state.aiVideoUsage : { day, count:0 };
+        if (usage.count >= limit) return `Se ha alcanzado el límite diario de ${limit} vídeos con IA.`;
+        this.state.aiVideoUsage = { day, count: usage.count + 1 };
+        break;
+      }
       case 'settings.update': {
         const patch = action.patch;
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return 'Invalid settings';
         this.state.settings = this.state.settings || { instantPaymentAll:false };
         if ('instantPaymentAll' in patch) this.state.settings.instantPaymentAll = patch.instantPaymentAll === true;
+        if ('targetFoodCostPct' in patch) this.state.settings.targetFoodCostPct = Math.max(5, Math.min(90, Number(patch.targetFoodCostPct) || 30));
+        if ('assistantPhones' in patch) this.state.settings.assistantPhones = (Array.isArray(patch.assistantPhones) ? patch.assistantPhones : []).map(p => String(p).replace(/\D/g, '')).filter(p => p.length >= 8 && p.length <= 15).slice(0, 20);
+        if ('aiVideoDailyLimit' in patch) this.state.settings.aiVideoDailyLimit = Math.max(0, Math.min(200, Math.round(Number(patch.aiVideoDailyLimit) || 0)));
         break;
       }
       case 'recipes.update':
@@ -378,7 +508,9 @@ export class RestaurantRoom {
       }
       case 'inventory.update':
         if (!Array.isArray(action.inventory)) return 'Invalid inventory';
+        var inventoryBefore = this.state.inventory;
         this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20),avgWeeklyUse:Math.max(0,Number(item.avgWeeklyUse)||0),deliveryDays:Math.max(0,Math.min(90,Number(item.deliveryDays??7))),alertDays:Math.max(0,Math.min(60,Number(item.alertDays??2))),supplier:String(item.supplier||'').slice(0,120),minStock:Number(item.minStock)||0}));
+        this.addPriceAlerts(priceChanges(inventoryBefore, this.state.inventory, now));
         break;
       default: return 'Unsupported action';
     }
