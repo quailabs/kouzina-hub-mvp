@@ -301,11 +301,29 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         const { res: r, body } = await applyAction(action);
         return jsonReply(res, r.status, body);
       }
+      // Tarjeta de fidelidad: vive en la nube (Wallet necesita HTTPS público). Las tablets del
+      // local la usan a través de este servidor para no depender de CORS.
+      if (url.pathname.startsWith('/api/loyalty/')) {
+        const cloud = publicCloudUrl();
+        if (!cloud) return jsonReply(res, 503, { error: 'La tarjeta de fidelidad necesita la nube configurada.' });
+        let body; if (!['GET', 'HEAD'].includes(req.method)) { const parts = []; let size = 0; for await (const c of req) { size += c.length; if (size > 3e6) throw new Error('demasiado grande'); parts.push(c); } body = Buffer.concat(parts); }
+        const headers = {}; for (const h of ['content-type', 'x-loyalty-pin']) if (req.headers[h]) headers[h] = req.headers[h];
+        const r = await fetch(new URL(url.pathname + url.search, cloud), { method: req.method, headers, body, signal: AbortSignal.timeout(20000) });
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
+        return res.end(Buffer.from(await r.arrayBuffer()));
+      }
       if (url.pathname.startsWith('/api/')) {
         const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readBody(req);
         const r = await room.fetch(new Request(`http://local${url.pathname}${url.search}`, { method: req.method, body }));
         res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
         return res.end(Buffer.from(await r.arrayBuffer()));
+      }
+      // Fotos y vídeos de la carta: viven en R2 en la nube. Con internet se redirige allí;
+      // sin internet la carta se muestra sin ellos.
+      if (url.pathname.startsWith('/media/')) {
+        const cloud = publicCloudUrl();
+        if (!cloud) { res.writeHead(404); return res.end('Sin nube configurada'); }
+        res.writeHead(302, { location: new URL(url.pathname, cloud).href, 'cache-control': 'no-store' }); return res.end();
       }
       // Archivos de la app. Sin ?shop se abre siempre el local de este servidor.
       if (url.pathname === '/' && !url.searchParams.get('shop')) { res.writeHead(302, { location: `/?shop=${encodeURIComponent(config.shop)}` }); return res.end(); }

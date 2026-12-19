@@ -1,3 +1,11 @@
+# Tarjeta de fidelidad en Wallet (Marketing)
+- Nueva pestaña Owner **Marketing**: programa de sellos (sellos para el premio, premio, colores, condiciones, PIN del equipo), diseño a partir del logo del local, QR para que los clientes se apunten, avisos a todos y lista de clientes.
+- Alta **anónima** desde el QR (`?fidelidad=1`): «Cliente K7M2», sin nombre, teléfono ni email. Tarjeta larga con el logo de fondo atenuado y los sellos delante, cada uno con su fecha y hora.
+- **Apple Wallet**: `.pkpass` (storeCard) generado y firmado en el Worker (PKCS#7 con WebCrypto, sin dependencias) y servicio web de actualización `/wallet/<local>/v1/…`. Empuje APNs con el certificado del pase (binding mTLS `APNS_CERT`).
+- **Google Wallet**: botón con JWT firmado, LoyaltyClass/LoyaltyObject y avisos con `addMessage` `TEXT_AND_NOTIFY`.
+- Cocina y caja › «⭐ Fidelidad»: sellar (+1/+2/+3) y canjear con el QR (cámara) o el código.
+- Máximo 3 avisos al día. Configuración en docs/FIDELIDAD.md.
+
 # Compras y márgenes (funciones tipo haddock)
 - Nueva pestaña Owner **Compras y márgenes**: margen y food cost por plato (receta × último coste, sobre el precio sin IVA) con objetivo configurable.
 - Alertas de subida de precio (≥ 3 %) al editar un coste o al recibir un albarán, con los platos afectados.
