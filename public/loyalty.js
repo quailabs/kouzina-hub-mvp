@@ -11,6 +11,7 @@
   let members = null;
   let lookup = null;         // tarjeta abierta en el modal de sellado
   let busy = false;
+  const picked = { full:null, emblem:null }; // archivos elegidos (sobreviven a un repintado)
 
   const $ = (s, r = document) => r.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[ch]));
@@ -243,6 +244,25 @@
     busy = false;
   });
   document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'loyCode') doLookup(); });
+  async function runGenerate() {
+    if (busy) return; busy = true;
+    try {
+      await generateAssets(picked.full, picked.emblem);
+      picked.full = null; picked.emblem = null;
+      ctx.toast('Imágenes de la tarjeta generadas.');
+      L.renderMarketing($('#main'));
+    } catch (e) { ctx.toast(e.message || 'No se pudieron generar las imágenes', true); const el = $('#loyAssetProgress'); if (el) el.textContent = ''; }
+    busy = false;
+  }
+  // Al elegir el logo (o el emblema) se generan las imágenes en el momento, sin más pasos.
+  document.addEventListener('change', e => {
+    if (e.target.id !== 'loyFull' && e.target.id !== 'loyEmblem') return;
+    const file = e.target.files?.[0]; if (!file) return;
+    picked[e.target.id === 'loyFull' ? 'full' : 'emblem'] = file;
+    const el = $('#loyAssetProgress'); if (el) el.textContent = `Elegido: ${file.name}. Generando…`;
+    if (picked.full || cfgOf().assets?.background) runGenerate();
+    else if (el) el.textContent = `Elegido: ${file.name}. Ahora elige el logo completo.`;
+  });
   L.handle = async function handle(btn) {
     const a = btn.dataset.action; if (!a?.startsWith('loy-')) return false;
     const main = $('#main');
@@ -263,7 +283,7 @@
         const needsArt = prev.assets?.background && (prev.stampsRequired !== r.config.stampsRequired || prev.colors.background !== r.config.colors.background || prev.colors.foreground !== r.config.colors.foreground);
         if (needsArt) { ctx.toast('Regenerando las imágenes con los sellos…'); await generateAssets(null, null); ctx.toast('Imágenes actualizadas.'); }
       }
-      else if (a === 'loy-assets') { btn.disabled = true; await generateAssets($('#loyFull').files[0], $('#loyEmblem').files[0]); ctx.toast('Imágenes de la tarjeta generadas.'); }
+      else if (a === 'loy-assets') { btn.disabled = true; await runGenerate(); }
       else if (a === 'loy-broadcast') {
         const body = { title:$('#loyMsgTitle').value, body:$('#loyMsgBody').value };
         if (!body.body.trim()) { ctx.toast('Escribe el mensaje.', true); return true; }
