@@ -463,7 +463,7 @@
       port:document.getElementById(p+'port')?.value.trim()||'9100',
       protocol:document.getElementById(p+'protocol')?.value||'escpos',
       codepage:document.getElementById(p+'codepage')?.value||'cp858',
-      width:Number(document.getElementById(p+'width')?.value||32),
+      width:(v => v === 'a4' ? 'a4' : Number(v || 32))(document.getElementById(p+'width')?.value),
       baud:Number(document.getElementById(p+'baud')?.value||9600),
       drawer:document.getElementById(p+'drawer')?.checked||false};});
     if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
@@ -530,18 +530,19 @@
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
       ${hub ? `<div class="inline-note"><span>Estás en el <strong>servidor del local</strong>: la configuración se guarda en este ordenador y vale para todas las tablets. Las impresoras pueden ser <strong>de red</strong> (Ethernet/Wi-Fi) o <strong>USB instaladas en este ordenador</strong>. Imprimir y abrir el cajón no necesita internet.</span></div>` : ''}${hub ? hubPanel() : `<div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>`}
       <div class="management-grid hardware-grid">${config.map(item=>{
-        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network','system'].includes(item.connection);
+        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network','system','browser'].includes(item.connection);
         return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
           <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
           <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
-          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection">${hub ? `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red)</option><option value="system" ${item.connection==='system'?'selected':''}>USB instalada en el ordenador del local (con su driver)</option>` : `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="system" ${item.connection==='system'?'selected':''}>USB con driver de Windows/Mac (vía Print Bridge)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option>`}</select></div>
-          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
-          <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection">${hub ? `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red)</option><option value="system" ${item.connection==='system'?'selected':''}>USB instalada en el ordenador del local (con su driver)</option><option value="browser" ${item.connection==='browser'?'selected':''}>Diálogo de imprimir (cualquier impresora: A4, portátil…)</option>` : `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="system" ${item.connection==='system'?'selected':''}>USB con driver de Windows/Mac (vía Print Bridge)</option><option value="browser" ${item.connection==='browser'?'selected':''}>Diálogo de imprimir (cualquier impresora: A4, portátil…)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option>`}</select></div>
+${item.connection==='browser'?'':`          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>`}
           <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
-          <div class="form-field"><label for="hw-${item.id}-width">Ancho de papel</label><select id="hw-${item.id}-width"><option value="32" ${Number(item.width)===32?'selected':''}>58 mm (32 caracteres)</option><option value="42" ${Number(item.width)===42?'selected':''}>80 mm (42 caracteres)</option><option value="48" ${Number(item.width)===48?'selected':''}>80 mm (48 caracteres)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-width">Ancho de papel</label><select id="hw-${item.id}-width"><option value="32" ${Number(item.width)===32?'selected':''}>58 mm (32 caracteres)</option><option value="42" ${Number(item.width)===42?'selected':''}>80 mm (42 caracteres)</option><option value="48" ${Number(item.width)===48?'selected':''}>80 mm (48 caracteres)</option><option value="a4" ${item.width==='a4'?'selected':''}>Hoja A4 (impresora normal)</option></select></div>
           ${['usb','serial'].includes(item.connection)?`<div class="form-field"><label for="hw-${item.id}-baud">Velocidad (baudios)</label><select id="hw-${item.id}-baud">${[9600,19200,38400,115200].map(b=>`<option value="${b}" ${Number(item.baud)===b?'selected':''}>${b}</option>`).join('')}</select></div>`:''}
           ${item.id==='cash'?`<label class="mod-label" style="margin-top:8px"><input id="hw-cash-drawer" type="checkbox" ${item.drawer?'checked':''}> Cajón portamonedas conectado a esta impresora (puerto DK)</label>`:''}
+          ${item.connection==='browser'?`<div class="inline-note"><span><strong>Plan B:</strong> el tique se abre en el diálogo de imprimir de este dispositivo y eliges la impresora. Funciona con cualquier impresora instalada, pero no abre el cajón ni corta el papel. En Chrome, si lo arrancas con <code>--kiosk-printing</code>, imprime sin preguntar.</span></div>`:''}
           <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
           ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
         </section>`;}).join('')}</div>
@@ -676,6 +677,43 @@
       showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
     }
   }
+  // Plan B: cualquier impresora instalada (A4, portátil…) a través del diálogo de
+  // imprimir del navegador. El tique se maqueta como una página: 58 mm, 80 mm o A4.
+  function ticketHtml(ticket, width) {
+    const a4 = width === 'a4';
+    const paper = a4 ? 'A4' : Number(width) === 32 ? '58mm' : '80mm';
+    const lines = list => [].concat(list || []).filter(x => x !== '' && x != null).map(x => `<div>${esc(x)}</div>`).join('');
+    const qr = ticket.qr ? `<div class="c qr"><div>QR tributario:</div><img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=4&data=${encodeURIComponent(ticket.qr)}" alt="${esc(ticket.qr)}"></div>` : '';
+    return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(ticket.header || 'Tique')}</title><style>
+      @page{size:${a4 ? 'A4' : `${paper} auto`};margin:${a4 ? '15mm' : '3mm'}}
+      body{font:${a4 ? '12pt' : '10pt'}/1.35 ui-monospace,Menlo,Consolas,monospace;color:#000;margin:0;${a4 ? 'max-width:120mm' : ''}}
+      .c{text-align:center}.h{font-weight:700;font-size:1.25em}.hr{border-top:1px dashed #000;margin:6px 0}.t{font-weight:700;font-size:1.15em;margin-top:4px}
+      .qr img{width:30mm;height:30mm;margin:4px auto;display:block}.pre{margin-bottom:4px}
+    </style></head><body>
+      <div class="c h">${esc(ticket.header || '')}</div><div class="c">${lines(ticket.subheader)}</div>
+      <div class="pre">${lines(ticket.preLines)}</div><div class="hr"></div>${lines(ticket.lines)}<div class="hr"></div>
+      ${ticket.total != null ? `<div class="t">TOTAL: ${esc(window.KouzinaEscpos.money(ticket.total))}</div>` : ''}${qr}<div class="c">${lines(ticket.footer)}</div>
+    </body></html>`;
+  }
+  function printInBrowser(ticket, config) {
+    return new Promise(resolve => {
+      const frame = document.createElement('iframe');
+      frame.setAttribute('aria-hidden', 'true');
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+      document.body.appendChild(frame);
+      const doc = frame.contentDocument;
+      doc.open(); doc.write(ticketHtml(ticket, config.width)); doc.close();
+      const done = ok => { setTimeout(() => frame.remove(), 1000); resolve(ok); };
+      const go = () => {
+        try { frame.contentWindow.focus(); frame.contentWindow.print(); done(true); }
+        catch (_) { toast('No se pudo abrir el diálogo de imprimir.', true); done(false); }
+      };
+      // Espera a que cargue el QR (si lo hay); sin internet se imprime igual, con el texto del QR.
+      const img = doc.querySelector('img');
+      if (img && !img.complete) { img.onload = img.onerror = go; setTimeout(go, 3000); } else setTimeout(go, 50);
+    });
+  }
+
   // Una cola por estación: dos tiques seguidos nunca se mezclan en el puerto.
   const stationQueues = new Map();
   function sendToStation(stationId, payload, { interactive = true, silent = false } = {}) {
@@ -685,8 +723,13 @@
     return job;
   }
   async function sendNow(stationId, payload, { interactive, silent }) {
-    if (hub) return sendViaHub(stationId, payload, { silent });
     const config = getHardwareConfig().find(item => item.id === stationId);
+    if (config?.enabled && config.connection === 'browser') {
+      // El cajón necesita una impresora de tiques: con el diálogo de imprimir no se puede abrir.
+      if (payload instanceof Uint8Array) return false;
+      return printInBrowser(payload, config);
+    }
+    if (hub) return sendViaHub(stationId, payload, { silent });
     const fail = message => { if (!silent || interactive) toast(`No se pudo imprimir: ${message}.`, true); return false; };
     if (!config || !config.enabled) return fail(`activa y configura la estación "${stationId}" en Hardware e impresoras`);
     if (config.protocol !== 'escpos') return fail('esta estación no usa ESC/POS; solo se admite impresión ESC/POS directa');
@@ -738,7 +781,8 @@
   let autoPrintBusy = false;
   async function autoPrintKitchen() {
     const device = getDevicePrintSettings();
-    if (hub || !device.autoPrintKitchen || autoPrintBusy) return; // con servidor del local imprime el servidor
+    const kitchenBrowser = getHardwareConfig().find(item => item.id === 'kitchen')?.connection === 'browser';
+    if ((hub && !kitchenBrowser) || !device.autoPrintKitchen || autoPrintBusy) return; // con servidor del local imprime el servidor
     const printed = getPrintedOrders();
     const pending = (state.orders || []).filter(order => orderNeedsKitchenTicket(order) && !printed.has(order.id) && Number(order.createdAt || 0) >= Number(device.autoPrintSince || 0));
     if (!pending.length) return;
@@ -761,8 +805,9 @@
   }
   // Tras un cobro: imprime la factura emitida si la Caja está configurada.
   function printIssuedInvoices(numSeries) {
-    if (!numSeries?.length || hub) return; // con servidor del local, la imprime el servidor
     const cash = getHardwareConfig().find(item => item.id === 'cash');
+    // Con servidor del local, la imprime el servidor (salvo con el diálogo de imprimir, que es de este dispositivo).
+    if (!numSeries?.length || (hub && cash?.connection !== 'browser')) return;
     for (const numSerie of numSeries) {
       const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
       if (!invoice) continue;
@@ -1732,7 +1777,7 @@
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
     else if (action === 'print-test') {
-      await printEscPos(button.dataset.station, buildTicketBytes({ header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') }));
+      await printEscPos(button.dataset.station, { header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
     }
     else if (action === 'print-order') {
       const order = state.orders.find(item => item.id === button.dataset.id);

@@ -149,6 +149,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function printToStation(stationId, payload) {
     const st = loadHardware().find(s => s.id === stationId);
     if (!st?.enabled) return { ok: false, error: `la estación ${stationId} no está configurada en el servidor` };
+    // Con el diálogo de imprimir, imprime la tablet u ordenador que hace la acción, no el servidor.
+    if (st.connection === 'browser') return { ok: false, browser: true, error: 'esta estación imprime desde el diálogo de imprimir del dispositivo' };
     const bytes = payload instanceof Uint8Array || Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(Escpos.buildTicketBytes(payload, { codepage: st.codepage, width: st.width }));
     try {
       if (st.connection === 'system') await enqueue(`sistema:${st.address}`, 0, bytes, { send: (_h, _p, d) => printSystem(st.address, d), retries: 1 });
