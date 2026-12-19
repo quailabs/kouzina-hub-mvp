@@ -1,0 +1,356 @@
+#!/usr/bin/env node
+// Kouzina Local · servidor del local
+// ----------------------------------
+// Ejecuta en el ordenador del restaurante la MISMA lógica que la nube
+// (src/worker.js · RestaurantRoom) para que la sala, la cocina, los cobros,
+// las facturas, las impresoras y el cajón funcionen aunque se caiga internet.
+//
+//  - Sirve la app a las tablets y móviles del equipo por el wifi del local:
+//      http://<IP-del-ordenador>:9101
+//  - Guarda los datos en disco (carpeta data/) y difunde los cambios en tiempo
+//    real por WebSocket a todos los dispositivos del local.
+//  - Imprime comandas de cocina, facturas y abre el cajón ÉL MISMO, sin
+//    depender de que haya un navegador abierto.
+//  - Cuando hay internet: recoge los pedidos QR y avisos que llegan a la nube,
+//    sube una copia del estado (vista Owner en remoto) y remite las facturas
+//    a la AEAT con el certificado del presentador.
+//  - Mantiene las rutas del Print Bridge (/status, /print, /printers, /scan)
+//    para navegadores que lo usen como antes.
+//
+//   node kouzina-local.mjs            (Node.js 18+, sin dependencias)
+import http from 'node:http';
+import https from 'node:https';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
+
+export const VERSION = '2.0.0';
+const configPath = () => process.env.KOUZINA_BRIDGE_CONFIG || CONFIG_PATH;
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const firstExisting = (...candidates) => candidates.find(p => fs.existsSync(p));
+export const APP_DIR = firstExisting(path.join(HERE, 'app'), path.join(HERE, '..', 'public'));
+const SRC_DIR = firstExisting(path.join(HERE, 'src'), path.join(HERE, '..', 'src'));
+const require = createRequire(import.meta.url);
+const Escpos = require(path.join(APP_DIR, 'escpos.js'));
+
+// --- Almacenamiento en disco con la misma interfaz que un Durable Object ----
+export function createDiskStorage(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const file = key => path.join(dir, encodeURIComponent(key) + '.json');
+  const read = key => { try { return JSON.parse(fs.readFileSync(file(key), 'utf8')); } catch (_) { return undefined; } };
+  const write = (key, value) => { const f = file(key), tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(value)); fs.renameSync(tmp, f); };
+  let alarmTimer = null, alarmAt = read('__alarm') ?? null, onAlarm = null;
+  const arm = () => {
+    clearTimeout(alarmTimer); alarmTimer = null;
+    if (alarmAt == null || !onAlarm) return;
+    alarmTimer = setTimeout(async () => { alarmAt = null; write('__alarm', null); try { await onAlarm(); } catch (e) { console.error('Alarma:', e.message); } }, Math.max(0, alarmAt - Date.now()));
+    alarmTimer.unref?.();
+  };
+  return {
+    async get(key) { if (Array.isArray(key)) { const m = new Map(); for (const k of key) { const v = read(k); if (v !== undefined) m.set(k, v); } return m; } return read(key); },
+    async put(key, value) { if (typeof key === 'object') { for (const [k, v] of Object.entries(key)) write(k, v); } else write(key, value); },
+    async list({ prefix = '' } = {}) {
+      const out = new Map();
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.json')) continue;
+        const key = decodeURIComponent(name.slice(0, -5));
+        if (key.startsWith(prefix) && !key.startsWith('__')) out.set(key, read(key));
+      }
+      return out;
+    },
+    async getAlarm() { return alarmAt; },
+    async setAlarm(at) { alarmAt = Number(at); write('__alarm', alarmAt); arm(); },
+    setAlarmHandler(fn) { onAlarm = fn; arm(); }
+  };
+}
+
+// --- Certificado de la AEAT con TLS mutuo (sustituye al binding de Cloudflare)
+export function createAeatFetcher({ pfxPath, passphrase }) {
+  const pfx = fs.readFileSync(pfxPath);
+  return {
+    fetch(url, init = {}) {
+      return new Promise((resolve, reject) => {
+        const req = https.request(url, { method: init.method || 'GET', headers: init.headers, pfx, passphrase, timeout: 60000 }, res => {
+          const chunks = []; res.on('data', c => chunks.push(c));
+          res.on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode })));
+        });
+        req.on('timeout', () => req.destroy(new Error('la AEAT no responde')));
+        req.on('error', reject);
+        init.signal?.addEventListener?.('abort', () => req.destroy(new Error('tiempo de espera agotado')));
+        req.end(init.body);
+      });
+    }
+  };
+}
+
+// --- WebSocket mínimo (solo texto) para el tiempo real del local ------------
+function wsAccept(key) { return crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64'); }
+function wsFrame(text) {
+  const payload = Buffer.from(text);
+  const len = payload.length;
+  const head = len < 126 ? Buffer.from([0x81, len]) : len < 65536 ? Buffer.from([0x81, 126, len >> 8, len & 255]) : Buffer.concat([Buffer.from([0x81, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(len)); return b; })()]);
+  return Buffer.concat([head, payload]);
+}
+export function upgradeWebSocket(req, socket, sockets, onOpen) {
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return; }
+  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${wsAccept(key)}\r\n\r\n`);
+  const client = { send: text => { if (!socket.destroyed) socket.write(wsFrame(text)); }, close: () => socket.end() };
+  sockets.add(client);
+  let buffer = Buffer.alloc(0);
+  socket.on('data', chunk => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const opcode = buffer[0] & 0x0f, masked = buffer[1] & 0x80;
+      let len = buffer[1] & 0x7f, offset = 2;
+      if (len === 126) { if (buffer.length < 4) return; len = buffer.readUInt16BE(2); offset = 4; }
+      else if (len === 127) { if (buffer.length < 10) return; len = Number(buffer.readBigUInt64BE(2)); offset = 10; }
+      const total = offset + (masked ? 4 : 0) + len;
+      if (buffer.length < total) return;
+      if (opcode === 0x8) { socket.end(); return; }                      // close
+      if (opcode === 0x9) socket.write(Buffer.from([0x8a, 0]));           // ping → pong
+      buffer = buffer.subarray(total);
+    }
+  });
+  const drop = () => sockets.delete(client);
+  socket.on('close', drop); socket.on('error', drop);
+  onOpen(client);
+}
+
+// --- Servidor del local -------------------------------------------------------
+export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log }) {
+  const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
+  const storage = createDiskStorage(dataDir);
+  const sockets = new Set();
+  const env = {};
+  if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) env.AEAT_CERT = createAeatFetcher(config.aeat);
+  if (config.aeat?.certType) env.AEAT_CERT_TYPE = config.aeat.certType;
+  if (config.producer?.nif) env.KOUZINA_PRODUCER_NIF = config.producer.nif;
+  if (config.producer?.name) env.KOUZINA_PRODUCER_NAME = config.producer.name;
+  env.KOUZINA_LOCAL = true;
+  env.KOUZINA_INSTALLATION_ID = config.installationId || `LOCAL-${os.hostname()}`.slice(0, 20);
+  const ctx = { id: { toString: () => config.shop }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [...sockets], acceptWebSocket() {} };
+  const room = new RestaurantRoom(ctx, env);
+  await room.ready;
+  storage.setAlarmHandler(() => room.alarm());
+
+  const status = { startedAt: Date.now(), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
+  const hardwarePath = path.join(dataDir, '..', 'hardware.json');
+  const loadHardware = () => { try { return JSON.parse(fs.readFileSync(hardwarePath, 'utf8')); } catch (_) { return []; } };
+  const saveHardware = list => fs.writeFileSync(hardwarePath, JSON.stringify(list, null, 2));
+  const printed = new Set(await storage.get('__printed') || []);
+  // Al arrancar no se reimprime lo que ya estaba en cocina.
+  if (!(await storage.get('__printed'))) for (const o of room.state.orders || []) printed.add(o.id);
+
+  async function printToStation(stationId, payload) {
+    const st = loadHardware().find(s => s.id === stationId);
+    if (!st?.enabled) return { ok: false, error: `la estación ${stationId} no está configurada en el servidor` };
+    const bytes = payload instanceof Uint8Array || Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(Escpos.buildTicketBytes(payload, { codepage: st.codepage, width: st.width }));
+    try {
+      if (st.connection === 'system') await enqueue(`sistema:${st.address}`, 0, bytes, { send: (_h, _p, d) => printSystem(st.address, d), retries: 1 });
+      else if (st.connection === 'network') { if (!isPrivateIPv4(st.address)) throw new Error('IP de impresora no válida'); await enqueue(st.address, Number(st.port) || 9100, bytes, { send: printNetwork }); }
+      else throw new Error('conexión no soportada en el servidor (usa red o USB con driver)');
+      status.printer.lastError = '';
+      return { ok: true };
+    } catch (error) {
+      status.printer.lastError = `${stationId}: ${error.message}`;
+      log(`Impresión fallida (${stationId}): ${error.message}`);
+      return { ok: false, error: error.message };
+    }
+  }
+  async function afterChange({ action, invoices = [] } = {}) {
+    status.version++;
+    // 1) Comandas nuevas en cocina, se tomen donde se tomen.
+    for (const order of [...(room.state.orders || [])].reverse()) {
+      if (!Escpos.orderNeedsKitchenTicket(order) || printed.has(order.id)) continue;
+      printed.add(order.id);
+      await printToStation('kitchen', Escpos.kitchenTicketBytes(order));
+    }
+    await storage.put('__printed', [...printed].slice(-500));
+    // 2) Cajón tras un cobro en efectivo.
+    const paying = action && ['order.pay', 'order.pay.partial', 'table.account.close'].includes(action.type);
+    if (paying && /efectivo/i.test(String(action.method || '')) && !action.courtesy) {
+      const cash = loadHardware().find(s => s.id === 'cash');
+      if (cash?.enabled && cash.drawer) await printToStation('cash', Escpos.drawerKickBytes());
+    }
+    // 3) Factura simplificada impresa al emitirse.
+    for (const numSerie of invoices) {
+      const invoice = (room.state.invoices || []).find(i => i.numSerie === numSerie);
+      if (invoice && loadHardware().find(s => s.id === 'cash')?.enabled) await printToStation('cash', Escpos.invoiceTicket(invoice));
+    }
+  }
+  async function applyAction(action) {
+    const res = await room.fetch(new Request(`http://local/api/action?shop=${config.shop}`, { method: 'POST', body: JSON.stringify(action) }));
+    const body = await res.json();
+    if (res.ok) afterChange({ action, invoices: body.invoices || [] }).catch(e => log('Tras el cambio:', e.message));
+    return { res, body };
+  }
+
+  // --- Sincronización con la nube ---------------------------------------------
+  // Primera conexión: el local continúa donde lo dejó la nube (carta, mesas,
+  // pedidos abiertos, numeración y huella de las facturas).
+  async function adoptCloud(base, q, headers) {
+    const r = await cloudFetch(`${base}/api/hub/adopt?${q}`, { method: 'POST', headers, signal: AbortSignal.timeout(15000) });
+    if (!r.ok) throw new Error(`nube ${r.status}: ${(await r.json().catch(() => ({}))).error || 'no se pudo dar de alta el servidor local'}`);
+    const { state: cloudState, invoices = [] } = await r.json();
+    const local = room.state;
+    if (local.vfLast && cloudState.vfLast && local.vfLast.huella !== cloudState.vfLast.huella) {
+      throw new Error('la nube y este servidor ya tienen facturas distintas; contacta con soporte antes de seguir');
+    }
+    if (!local.vfLast) {
+      const ids = new Set((cloudState.orders || []).map(o => o.id));
+      const merged = { ...cloudState, hub: undefined, orders: [...(local.orders || []).filter(o => !ids.has(o.id)), ...(cloudState.orders || [])] };
+      delete merged.hub;
+      room.state = merged;
+      const entries = { state: merged };
+      for (const inv of invoices) entries[`inv:${inv.numSerie}`] = inv;
+      await storage.put(entries);
+      for (const o of merged.orders) printed.add(o.id); // lo que ya estaba en cocina no se reimprime
+      await storage.put('__printed', [...printed].slice(-500));
+      room.broadcast();
+      log(`Alta en la nube: ${merged.orders.length} pedidos abiertos y ${invoices.length} facturas importadas.`);
+    }
+    await storage.put('__adopted', Date.now());
+    status.version++;
+  }
+
+  let syncing = false;
+  async function syncOnce() {
+    if (!config.cloudUrl || !config.hubSecret || syncing) return;
+    syncing = true;
+    // Admite https://usuario:clave@host para nubes protegidas con contraseña (staging).
+    const cloud = new URL(config.cloudUrl), auth = cloud.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(cloud.username)}:${decodeURIComponent(cloud.password)}`).toString('base64') : '';
+    cloud.username = ''; cloud.password = '';
+    const base = cloud.toString().replace(/\/$/, ''), q = `shop=${encodeURIComponent(config.shop)}`, headers = { 'x-kouzina-hub': config.hubSecret, 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) };
+    try {
+      if (!(await storage.get('__adopted'))) await adoptCloud(base, q, headers);
+      const inboxRes = await cloudFetch(`${base}/api/hub/inbox?${q}`, { headers, signal: AbortSignal.timeout(8000) });
+      if (!inboxRes.ok) throw new Error(`nube ${inboxRes.status}`);
+      const { items = [] } = await inboxRes.json();
+      const ack = [];
+      for (const item of items) { const { res } = await applyAction(item.action); ack.push(item.id); if (!res.ok) log(`Acción de la nube rechazada (${item.action?.type})`); }
+      status.cloud.pulled += items.length;
+      if (ack.length || status.pushedVersion !== status.version) {
+        const version = status.version;
+        const put = await cloudFetch(`${base}/api/hub/snapshot?${q}`, { method: 'PUT', headers, body: JSON.stringify({ state: room.state, ack, hub: { version: VERSION, at: Date.now() } }), signal: AbortSignal.timeout(15000) });
+        if (!put.ok) throw new Error(`nube ${put.status}`);
+        status.pushedVersion = version;
+      }
+      Object.assign(status.cloud, { online: true, lastSyncAt: Date.now(), lastError: '' });
+      // Vuelve internet: reanudar la remisión a la AEAT si hay cola.
+      if (room.state.vfQueue?.length) await room.scheduleSubmission();
+    } catch (error) {
+      Object.assign(status.cloud, { online: false, lastError: error.message });
+    } finally { syncing = false; }
+  }
+  const syncTimer = setInterval(syncOnce, Number(config.syncIntervalMs) || 5000); syncTimer.unref?.();
+
+  const publicCloudUrl = () => config.cloudUrl ? publicCloudUrlOf(config.cloudUrl) : '';
+  // --- HTTP -----------------------------------------------------------------
+  const bridge = createBridgeServer({ token: config.token, allowedOrigins: config.allowedOrigins || [], listPrinters, scan, send: printNetwork, sendToSystem: printSystem });
+  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
+  const jsonReply = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+  const readBody = async req => { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 2e6) throw new Error('demasiado grande'); } return raw; };
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://local');
+    try {
+      if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/hardware') {
+        if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
+        return jsonReply(res, 200, { hardware: loadHardware() });
+      }
+      if (url.pathname === '/api/hub/config') {
+        // Solo desde el propio ordenador del local: contiene el secreto de la nube.
+        const loopback = /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '');
+        if (!loopback) return jsonReply(res, 403, { error: 'Configúralo desde el ordenador donde está instalado el servidor.' });
+        const file = configPath();
+        const saved = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return {}; } })();
+        if (req.method === 'PUT') {
+          const patch = JSON.parse(await readBody(req));
+          const local = { ...(saved.local || {}) };
+          if (typeof patch.shop === 'string' && /^[a-z0-9-]{1,60}$/.test(patch.shop)) local.shop = patch.shop;
+          if (typeof patch.cloudUrl === 'string') local.cloudUrl = patch.cloudUrl.trim();
+          if (typeof patch.hubSecret === 'string' && patch.hubSecret.trim()) local.hubSecret = patch.hubSecret.trim();
+          if (patch.producer && typeof patch.producer === 'object') local.producer = { nif: String(patch.producer.nif || '').toUpperCase(), name: String(patch.producer.name || '') };
+          if (patch.aeat && typeof patch.aeat === 'object') local.aeat = { pfxPath: String(patch.aeat.pfxPath || ''), passphrase: String(patch.aeat.passphrase ?? local.aeat?.passphrase ?? ''), certType: patch.aeat.certType === 'sello' ? 'sello' : '' };
+          fs.writeFileSync(file, JSON.stringify({ ...saved, local }, null, 2), { mode: 0o600 });
+          Object.assign(config, local);
+          return jsonReply(res, 200, { ok: true, restartNeeded: true });
+        }
+        const l = saved.local || {};
+        return jsonReply(res, 200, { shop: l.shop || config.shop, cloudUrl: l.cloudUrl || '', hubSecretSet: Boolean(l.hubSecret), producer: l.producer || {}, aeat: { pfxPath: l.aeat?.pfxPath || '', certType: l.aeat?.certType || '' } });
+      }
+      if (url.pathname === '/api/hub/printers') return jsonReply(res, 200, { printers: await listPrinters() });
+      if (url.pathname === '/api/hub/scan') return jsonReply(res, 200, { printers: await scan() });
+      if (url.pathname === '/api/hub/sync' && req.method === 'POST') { await syncOnce(); return jsonReply(res, 200, { cloud: status.cloud }); }
+      if (url.pathname === '/api/print' && req.method === 'POST') {
+        const job = JSON.parse(await readBody(req));
+        const payload = job.drawer ? Escpos.drawerKickBytes() : job.data ? Buffer.from(String(job.data), 'base64') : job.ticket;
+        if (!payload) return jsonReply(res, 400, { error: 'nada que imprimir' });
+        const r = await printToStation(String(job.station || ''), payload);
+        return jsonReply(res, r.ok ? 200 : 502, r);
+      }
+      if (url.pathname === '/api/action' && req.method === 'POST') {
+        let action; try { action = JSON.parse(await readBody(req)); } catch (_) { return jsonReply(res, 400, { error: 'Invalid JSON' }); }
+        const { res: r, body } = await applyAction(action);
+        return jsonReply(res, r.status, body);
+      }
+      if (url.pathname.startsWith('/api/')) {
+        const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readBody(req);
+        const r = await room.fetch(new Request(`http://local${url.pathname}${url.search}`, { method: req.method, body }));
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
+        return res.end(Buffer.from(await r.arrayBuffer()));
+      }
+      // Archivos de la app. Sin ?shop se abre siempre el local de este servidor.
+      if (url.pathname === '/' && !url.searchParams.get('shop')) { res.writeHead(302, { location: `/?shop=${encodeURIComponent(config.shop)}` }); return res.end(); }
+      let rel = decodeURIComponent(url.pathname); if (rel === '/' || !path.extname(rel)) rel = '/index.html';
+      const file = path.join(APP_DIR, path.normalize(rel).replace(/^([/\\])+/, ''));
+      if (!file.startsWith(APP_DIR) || !fs.existsSync(file)) { res.writeHead(404); return res.end('No encontrado'); }
+      res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', 'cache-control': rel === '/sw.js' ? 'no-cache' : 'no-cache' });
+      fs.createReadStream(file).pipe(res);
+    } catch (error) {
+      jsonReply(res, 500, { error: error.message });
+    }
+  });
+  server.on('upgrade', (req, socket) => {
+    if (!req.url.startsWith('/api/realtime')) return socket.destroy();
+    upgradeWebSocket(req, socket, sockets, client => client.send(JSON.stringify({ type: 'state', state: room.state })));
+  });
+  server.on('close', () => clearInterval(syncTimer));
+  return { server, room, status, syncOnce, applyAction, printToStation, storage, saveHardware, loadHardware };
+}
+
+function publicCloudUrlOf(raw) { try { const u = new URL(raw); u.username = ''; u.password = ''; return u.toString().replace(/\/$/, ''); } catch (_) { return ''; } }
+
+export function lanAddresses() {
+  return Object.values(os.networkInterfaces()).flat().filter(i => i && (i.family === 'IPv4' || i.family === 4) && !i.internal && isPrivateIPv4(i.address)).map(i => i.address);
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isMain && process.argv.includes('--show-token')) {
+  console.log(loadOrCreateConfig().token);
+} else if (isMain && process.argv.includes('--show-urls')) {
+  const c = loadOrCreateConfig(), port = Number(process.env.KOUZINA_BRIDGE_PORT || c.local?.port || c.port || 9101);
+  for (const ip of lanAddresses()) console.log(`   http://${ip}:${port}`);
+} else if (isMain) {
+  const base = loadOrCreateConfig();
+  const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
+  const dataDir = process.env.KOUZINA_DATA_DIR || path.join(os.homedir(), '.kouzina-local', config.shop);
+  const { server } = await createLocalServer({ config, dataDir });
+  const host = process.env.KOUZINA_BRIDGE_HOST || '0.0.0.0';
+  const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
+  config.port = port;
+  server.listen(port, host, () => {
+    console.log(`Kouzina Local ${VERSION} · local "${config.shop}"`);
+    console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
+    for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
+    console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
+    console.log(config.cloudUrl ? `  Sincroniza con: ${config.cloudUrl}` : '  Sin nube configurada: funciona solo en local.');
+  });
+}

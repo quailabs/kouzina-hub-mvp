@@ -11,6 +11,13 @@
 - "✨ Generar vídeo con IA desde la foto": clip de 5 s con Kling (fal.ai) a partir de la foto del plato. El trabajo queda guardado en el estado del restaurante y el vídeo se descarga a R2 al terminar. Cupo diario configurable (10 por defecto) para no disparar el gasto.
 - Carta del cliente: foto del plato en cada tarjeta y botón "Carta en vídeo", un visor vertical a pantalla completa (tipo reels) que reproduce el plato visible, con precio, alérgenos y botón "Añadir +" o "Elegir opciones" para los menús por tiempos.
 
+# Modo sin internet: Kouzina Local
+- El ordenador del local pasa a ser el servidor del local (`bridge/kouzina-local.mjs`): ejecuta la misma lógica del TPV que la nube con almacenamiento en disco, sirve la app a las tablets por la red local y envía el tiempo real por WebSocket.
+- Comandas de cocina, facturas y cajón los imprime el propio servidor por la red local, sin internet y sin pantallas abiertas. Sin duplicados, también tras reiniciar.
+- Sincronización con la nube al haber internet: alta inicial (se trae carta, pedidos y cadena de facturas), buzón de pedidos QR y copia del estado. En la nube de un local con servidor, cobrar y facturar queda bloqueado (409) y la remisión a la AEAT la hace el local.
+- La app detecta el servidor del local: impresoras compartidas por todas las tablets, panel de estado (nube, AEAT, tablets) y configuración de la nube y el certificado solo desde el propio ordenador.
+- Nuevo `public/escpos.js` compartido entre navegador y servidor. Instalador de Windows actualizado (puerto 9101 en el firewall, arranque automático).
+
 # Hardware de sala (impresoras y cajón)
 - Cajón portamonedas: pulso ESC p por el puerto DK de la impresora de Caja tras cada cobro en efectivo confirmado (total, por mesa o parcial). Botón de prueba en Hardware.
 - Tildes, ñ, ¿¡ y € en los tiques: páginas de códigos CP858 (por defecto) y WPC1252, con modo "sin tildes" de respaldo. Ancho 58/80 mm y baudios configurables.

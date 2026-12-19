@@ -27,6 +27,8 @@
   // "mtls_certificates": [ { "binding": "AEAT_CERT", "certificate_id": "<ID>" } ],
   // 3) añade en "vars": KOUZINA_PRODUCER_NIF, KOUZINA_PRODUCER_NAME y, si es certificado
   //    de sello de entidad, AEAT_CERT_TYPE = "sello".
+  // Servidor del local (modo sin internet, ver bridge/README.md):
+  //   npx wrangler secret put KOUZINA_HUB_SECRET   (y también con --env staging)
   "durable_objects": {
     "bindings": [
       {

@@ -114,6 +114,7 @@
     if (!pill) return;
     pill.classList.toggle('is-offline', !online);
     pill.querySelector('span').textContent = online ? 'Conectado' : 'Sin conexión';
+    updateHubPill();
   }
 
   function updateHeader() {
@@ -345,9 +346,36 @@
     { id:'kitchen', name:'Cocina', purpose:'Comandas de comida y modificaciones' },
     { id:'cash', name:'Caja', purpose:'Tickets y comprobantes' }
   ];
+  // --- Servidor del local (Kouzina Local) ---------------------------------
+  // Cuando la app se abre desde el ordenador del local (http://IP:9101), ese
+  // ordenador es el servidor: guarda pedidos y cobros, imprime y abre el cajón
+  // él mismo y sincroniza con la nube cuando hay internet. Nada de la
+  // impresión pasa por internet.
+  let hub = null, hubHardware = [];
+  async function detectHub() {
+    try {
+      const response = await fetch('/api/hub/info', { cache:'no-store' });
+      const info = response.ok ? await response.json() : null;
+      hub = info?.hub ? info : null;
+      if (hub) { const hw = await fetch('/api/hub/hardware', { cache:'no-store' }).then(r => r.json()); hubHardware = Array.isArray(hw.hardware) ? hw.hardware : []; }
+    } catch (_) { /* sin servidor local: modo nube */ }
+    updateHubPill();
+    return hub;
+  }
+  function updateHubPill() {
+    const pill = $('#connectionPill');
+    if (!pill || !hub) return;
+    pill.title = hub.cloud?.online ? 'Servidor del local conectado a la nube' : 'Servidor del local funcionando sin internet; se sincroniza al volver';
+    pill.classList.toggle('is-offline', offline);
+    pill.querySelector('span').textContent = offline ? 'Sin servidor local' : !hub.cloudUrl ? 'Servidor local' : hub.cloud?.online ? 'Servidor local · nube ✓' : 'Servidor local · sin internet';
+  }
+  async function refreshHubInfo() {
+    if (!hub) return;
+    try { const r = await fetch('/api/hub/info', { cache:'no-store' }); if (r.ok) { hub = await r.json(); updateHubPill(); } } catch (_) {}
+  }
   function getHardwareConfig() {
     const defaults = HARDWARE_STATIONS.map(station => ({...station, enabled:false, brand:'', model:'', connection:'network', address:'', port:'9100', protocol:'escpos', codepage:'cp858', width:32, baud:9600, drawer:false}));
-    try { const saved=JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
+    try { const saved=hub ? hubHardware : JSON.parse(localStorage.getItem(HARDWARE_KEY)||'null'); return defaults.map(item=>({...item,...(Array.isArray(saved)?saved.find(x=>x.id===item.id):{})})); }
     catch (_) { return defaults; }
   }
   function saveHardwareConfig() {
@@ -363,6 +391,7 @@
       width:Number(document.getElementById(p+'width')?.value||32),
       baud:Number(document.getElementById(p+'baud')?.value||9600),
       drawer:document.getElementById(p+'drawer')?.checked||false};});
+    if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
     localStorage.setItem(HARDWARE_KEY,JSON.stringify(config));
     const previous=getDevicePrintSettings(), autoPrintKitchen=document.getElementById('dev-autoprint')?.checked||false;
     saveDevicePrintSettings({
@@ -374,18 +403,64 @@
     });
     toast('Configuración guardada en este terminal'); renderHardware();
   }
+  async function saveHubHardware(config) {
+    try {
+      const r = await fetch('/api/hub/hardware', { method:'PUT', headers:{ 'content-type':'application/json' }, body:JSON.stringify(config) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `respuesta ${r.status}`);
+      hubHardware = j.hardware || config; return true;
+    } catch (error) { toast(`No se pudo guardar en el servidor del local: ${error.message}`, true); return false; }
+  }
+  function hubPanel() {
+    const c = hub.cloud || {}, last = c.lastSyncAt ? new Date(c.lastSyncAt).toLocaleTimeString('es-ES') : 'nunca';
+    const lan = (hub.lan || []).map(ip => `<code>http://${esc(ip)}:${esc(hub.port || 9101)}</code>`).join(' · ') || '<em>sin red local detectada</em>';
+    return `<section class="panel"><div class="management-head"><div><h2>Servidor del local</h2><p class="panel-intro">Este ordenador guarda pedidos, cobros y facturas, imprime las comandas, abre el cajón y emite las facturas aunque no haya internet. Cuando vuelve la conexión, sincroniza solo con la nube y remite las facturas a la AEAT.</p></div><span class="dev-pill">v${esc(hub.version)}</span></div>
+      <div class="inline-note"><span><strong>Tablets y móviles del equipo:</strong> conéctalos al wifi del local y abre ${lan}</span></div>
+      <div class="inline-note"><span><strong>Nube:</strong> ${c.online ? `conectada (última sincronización ${esc(last)})` : esc(c.lastError ? `sin conexión: ${c.lastError}` : 'sin conexión')}${c.pulled ? ` · ${Number(c.pulled)} pedidos QR recibidos` : ''}</span></div>
+      <div class="inline-note"><span><strong>AEAT:</strong> ${hub.aeat?.certificate ? 'certificado instalado' : 'sin certificado'} · ${Number(hub.aeat?.queue || 0)} facturas pendientes de remitir${hub.aeat?.lastError ? ` · ${esc(hub.aeat.lastError)}` : ''}</span></div>
+      ${hub.printer?.lastError ? `<div class="inline-note"><span><strong>Última impresión fallida:</strong> ${esc(hub.printer.lastError)}</span></div>` : ''}
+      <div class="modal-actions"><button class="btn btn-small" data-action="hub-sync">Sincronizar ahora</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button><button class="btn btn-small" data-action="hub-config">Conexión con la nube y AEAT</button></div>
+    </section>`;
+  }
+  async function openHubConfig() {
+    let cfg;
+    try { const r = await fetch('/api/hub/config'); cfg = await r.json(); if (!r.ok) throw new Error(cfg.error || `respuesta ${r.status}`); }
+    catch (error) { toast(error.message, true); return; }
+    showModal(`<div class="modal-head"><div><h2>Conexión con la nube y AEAT</h2><p>Solo se puede cambiar desde el ordenador donde está instalado el servidor. Tras guardar, reinicia el servidor (o el ordenador).</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-field"><label for="hub-shop">Identificador del local</label><input id="hub-shop" value="${esc(cfg.shop)}"></div>
+      <div class="form-field"><label for="hub-cloud">Dirección de Kouzina en la nube</label><input id="hub-cloud" value="${esc(cfg.cloudUrl)}" placeholder="https://kouzina-hub-mvp.….workers.dev"></div>
+      <div class="form-field"><label for="hub-secret">Clave de sincronización ${cfg.hubSecretSet ? '(ya configurada; déjala vacía para mantenerla)' : ''}</label><input id="hub-secret" type="password" autocomplete="off"></div>
+      <div class="form-field"><label for="hub-producer-nif">NIF del fabricante del software</label><input id="hub-producer-nif" value="${esc(cfg.producer?.nif || '')}"></div>
+      <div class="form-field"><label for="hub-producer-name">Razón social del fabricante</label><input id="hub-producer-name" value="${esc(cfg.producer?.name || '')}"></div>
+      <div class="form-field"><label for="hub-pfx">Ruta del certificado (.p12/.pfx) en este ordenador</label><input id="hub-pfx" value="${esc(cfg.aeat?.pfxPath || '')}" placeholder="C:\\Kouzina\\certificado.p12"></div>
+      <div class="form-field"><label for="hub-pass">Contraseña del certificado</label><input id="hub-pass" type="password" autocomplete="off" placeholder="Déjala vacía para mantenerla"></div>
+      <label class="mod-label"><input id="hub-sello" type="checkbox" ${cfg.aeat?.certType === 'sello' ? 'checked' : ''}> Es un certificado de sello</label>
+      <div class="modal-actions"><button class="btn btn-primary" data-action="hub-config-save">Guardar</button></div>`);
+  }
+  async function saveHubConfig() {
+    const v = id => document.getElementById(id)?.value.trim() || '';
+    const patch = { shop:v('hub-shop'), cloudUrl:v('hub-cloud'), producer:{ nif:v('hub-producer-nif'), name:v('hub-producer-name') }, aeat:{ pfxPath:v('hub-pfx'), certType:document.getElementById('hub-sello')?.checked ? 'sello' : '' } };
+    if (v('hub-secret')) patch.hubSecret = v('hub-secret');
+    if (document.getElementById('hub-pass')?.value) patch.aeat.passphrase = document.getElementById('hub-pass').value;
+    try {
+      const r = await fetch('/api/hub/config', { method:'PUT', headers:{ 'content-type':'application/json' }, body:JSON.stringify(patch) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `respuesta ${r.status}`);
+      closeModal(); toast('Guardado. Reinicia el servidor del local para aplicarlo.');
+    } catch (error) { toast(`No se pudo guardar: ${error.message}`, true); }
+  }
   function renderHardware() {
     const config=getHardwareConfig(), device=getDevicePrintSettings(), hwCash=config.find(item=>item.id==='cash');
     $('#main').innerHTML=`
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Dispositivos</div><h1 class="page-title">Hardware e impresoras</h1><p class="page-subtitle">Configura las estaciones de barra, cocina y caja. Admite distintas marcas y tipos de conexión.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-hardware">Guardar configuración</button></div></div>
-      <div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>
+      ${hub ? `<div class="inline-note"><span>Estás en el <strong>servidor del local</strong>: la configuración se guarda en este ordenador y vale para todas las tablets. Las impresoras pueden ser <strong>de red</strong> (Ethernet/Wi-Fi) o <strong>USB instaladas en este ordenador</strong>. Imprimir y abrir el cajón no necesita internet.</span></div>` : ''}${hub ? hubPanel() : `<div class="inline-note"><span>La configuración se guarda en este navegador. <strong>USB y Serie por cable</strong> imprimen directamente desde Chrome o Edge de escritorio. <strong>Red (Ethernet/Wi-Fi)</strong> imprime a través de Kouzina Print Bridge, que se instala una vez en un ordenador del local. Bluetooth todavía no está soportado.</span></div>`}
       <div class="management-grid hardware-grid">${config.map(item=>{
-        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network'].includes(item.connection);
+        const cableReady = item.enabled && item.protocol==='escpos' && ['usb','serial','network','system'].includes(item.connection);
         return `<section class="panel"><div class="management-head"><div><h2>${esc(item.name)}</h2><p class="panel-intro">${esc(item.purpose)}</p></div><label class="mod-label"><input id="hw-${item.id}-enabled" type="checkbox" ${item.enabled?'checked':''}> Activa</label></div>
           <div class="form-field"><label for="hw-${item.id}-brand">Fabricante</label><input id="hw-${item.id}-brand" value="${esc(item.brand)}" placeholder="Premier, Epson, Star, Bixolon…"></div>
           <div class="form-field"><label for="hw-${item.id}-model">Modelo</label><input id="hw-${item.id}-model" value="${esc(item.model)}" placeholder="Modelo de impresora"></div>
-          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection"><option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option></select></div>
-          <div class="form-field"><label for="hw-${item.id}-address">IP / identificador local</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
+          <div class="form-field"><label for="hw-${item.id}-connection">Conexión</label><select id="hw-${item.id}-connection">${hub ? `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red)</option><option value="system" ${item.connection==='system'?'selected':''}>USB instalada en el ordenador del local (con su driver)</option>` : `<option value="network" ${item.connection==='network'?'selected':''}>Ethernet / Wi-Fi (red, vía Print Bridge)</option><option value="usb" ${item.connection==='usb'?'selected':''}>USB por cable (directo, Web Serial)</option><option value="system" ${item.connection==='system'?'selected':''}>USB con driver de Windows/Mac (vía Print Bridge)</option><option value="bluetooth" ${item.connection==='bluetooth'?'selected':''}>Bluetooth (no soportado aún)</option><option value="serial" ${item.connection==='serial'?'selected':''}>Serie por cable (directo, Web Serial)</option>`}</select></div>
+          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
           <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>
           <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
@@ -396,16 +471,16 @@
           ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
         </section>`;}).join('')}</div>
       <section class="panel"><div class="management-head"><div><h2>Cajón portamonedas</h2><p class="panel-intro">Se conecta al puerto DK (RJ11/RJ12) de la impresora de Caja. Kouzina lo abre automáticamente solo al confirmar un cobro en efectivo; no hay botón de apertura libre fuera de esta pantalla de pruebas.</p></div><span class="dev-pill">${hwCash?.drawer?'Conectado a Caja':'Sin configurar'}</span></div><p class="management-footnote">Marca "Cajón portamonedas conectado" en la estación Caja y guarda. La Caja debe ser una impresora ESC/POS (USB, serie o red).</p></section>
-      <section class="panel"><div class="management-head"><div><h2>Este dispositivo</h2><p class="panel-intro">Ajustes que solo afectan a este navegador.</p></div></div>
+      ${hub ? '' : `<section class="panel"><div class="management-head"><div><h2>Este dispositivo</h2><p class="panel-intro">Ajustes que solo afectan a este navegador.</p></div></div>
         <label class="mod-label"><input id="dev-autoprint" type="checkbox" ${device.autoPrintKitchen?'checked':''}> Imprimir automáticamente las comandas de cocina desde este dispositivo</label>
         <p class="management-footnote">Actívalo en un solo dispositivo del local (el que está junto a la impresora de cocina o tiene el Print Bridge). Se imprimen los pedidos QR al entrar y los del equipo al pulsar "Enviar a cocina". Los de pago inmediato no se imprimen. Debe quedarse esta pantalla abierta.</p>
       </section>
-      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Se instala una vez en un ordenador del local con Node.js: <code>node bridge/kouzina-print-bridge.mjs</code>. Al arrancar muestra un código de vinculación.</p></div><span class="dev-pill">Red</span></div>
+      <section class="panel"><div class="management-head"><div><h2>Kouzina Print Bridge</h2><p class="panel-intro">Servicio local para impresoras de red (Ethernet/Wi-Fi, puerto 9100). Imprime en impresoras de red y en impresoras USB instaladas en el ordenador (Windows o Mac). En Windows se instala con doble clic en <code>INSTALAR.cmd</code> y arranca solo al encender; el instalador muestra el código de vinculación.</p></div><span class="dev-pill">Red</span></div>
         <div class="form-field"><label for="dev-bridge-url">Dirección del Print Bridge</label><input id="dev-bridge-url" value="${esc(device.bridgeUrl)}" placeholder="http://127.0.0.1:9101"></div>
         <div class="form-field"><label for="dev-bridge-token">Código de vinculación</label><input id="dev-bridge-token" value="${esc(device.bridgeToken)}" placeholder="Lo muestra el Print Bridge al arrancar" autocomplete="off"></div>
-        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión con el Print Bridge</button></div>
+        <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button></div>
         <div class="inline-note">Usa Chrome o Edge. Safari no permite que una web hable con servicios locales.</div>
-      </section>`;
+      </section>`}`;
   }
 
   // --- Impresión ESC/POS: cable (Web Serial) y red (Kouzina Print Bridge) ---
@@ -418,7 +493,6 @@
   const SERIAL_PORT_KEY = stationId => `kouzina:${shop}:serialport:${stationId}`;
   const DEVICE_PRINT_KEY = `kouzina:${shop}:device-print`;
   const PRINTED_KEY = `kouzina:${shop}:printed-orders`;
-  const ESC = 0x1b, GS = 0x1d;
 
   function getDevicePrintSettings() {
     const defaults = { autoPrintKitchen:false, autoPrintSince:0, bridgeUrl:'http://127.0.0.1:9101', bridgeToken:'' };
@@ -431,96 +505,8 @@
     return next;
   }
 
-  // Tablas de caracteres: CP858 (Epson y la mayoría de clones: ESC t 19, igual
-  // que CP850 pero con € en 0xD5) y WPC1252 (ESC t 16, € en 0x80). "ascii"
-  // queda como último recurso para impresoras sin página de códigos fiable.
-  const CODEPAGES = {
-    cp858: { select:19, map:{ 'Ç':0x80,'ü':0x81,'é':0x82,'â':0x83,'ä':0x84,'à':0x85,'ç':0x87,'ê':0x88,'ë':0x89,'è':0x8a,'ï':0x8b,'î':0x8c,'Ä':0x8e,'É':0x90,'ô':0x93,'ö':0x94,'ò':0x95,'û':0x96,'ù':0x97,'Ö':0x99,'Ü':0x9a,'×':0x9e,'á':0xa0,'í':0xa1,'ó':0xa2,'ú':0xa3,'ñ':0xa4,'Ñ':0xa5,'ª':0xa6,'º':0xa7,'¿':0xa8,'¡':0xad,'Á':0xb5,'Â':0xb6,'À':0xb7,'€':0xd5,'Í':0xd6,'Ó':0xe0,'Ú':0xe9,'°':0xf8,'·':0xfa } },
-    wpc1252: { select:16, map:{ '€':0x80 } }
-  };
-  function foldAscii(text) {
-    return String(text || '')
-      .normalize('NFD').replace(/[̀-ͯ]/g, '')
-      .replace(/€/g, 'EUR').replace(/[·•]/g, '-').replace(/[×]/g, 'x')
-      .replace(/[^\x00-\x7E]/g, '?');
-  }
-  function encodeText(text, codepage) {
-    const clean = String(text || '').replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/•/g, '·');
-    const table = CODEPAGES[codepage];
-    if (!table) return [...new TextEncoder().encode(foldAscii(clean))];
-    const out = [];
-    for (const ch of clean.normalize('NFC')) {
-      const code = ch.codePointAt(0);
-      if (code < 0x80) out.push(code);
-      else if (table.map[ch] != null) out.push(table.map[ch]);
-      else if (codepage === 'wpc1252' && code <= 0xff) out.push(code);
-      else out.push(...new TextEncoder().encode(foldAscii(ch)));
-    }
-    return out;
-  }
-  function selectCodepage(codepage) {
-    const table = CODEPAGES[codepage];
-    return table ? [ESC, 0x74, table.select] : [];
-  }
-  // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
-  // con la página de códigos y el ancho de la estación de destino.
-  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr }, options = {}) {
-    const codepage = options.codepage || 'cp858';
-    const width = Number(options.width) || 32;
-    const line = text => [...encodeText(text, codepage), 0x0a];
-    const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
-    bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
-    bytes.push(...line(header));
-    bytes.push(ESC, 0x45, 0x00);
-    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
-    bytes.push(ESC, 0x61, 0x00);
-    for (const pre of preLines || []) bytes.push(...line(pre));
-    bytes.push(...line('-'.repeat(width)));
-    for (const item of lines || []) bytes.push(...line(item));
-    bytes.push(...line('-'.repeat(width)));
-    if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
-    if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
-    if (footer) for (const foot of [].concat(footer)) bytes.push(...line(foot));
-    bytes.push(0x0a, 0x0a, 0x0a);
-    bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
-    return new Uint8Array(bytes);
-  }
-  // Código QR nativo ESC/POS (GS ( k, modelo 2), soportado por Epson TM y la
-  // mayoría de clones. Tamaño de módulo 5 ≈ 30-40 mm, dentro del rango que
-  // exige la AEAT para el QR de VERI*FACTU.
-  function qrBytes(text, moduleSize = 5) {
-    const data = [...new TextEncoder().encode(String(text))];
-    const len = data.length + 3;
-    return [
-      GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, moduleSize,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31, // corrección de errores M
-      GS, 0x28, 0x6b, len & 0xff, (len >> 8) & 0xff, 0x31, 0x50, 0x30, ...data,
-      GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30
-    ];
-  }
-  // ESC p 0 25 250: pulso de ~50 ms en el pin 2 del conector DK (RJ11/RJ12)
-  // de la impresora, que es como se abre casi cualquier cajón portamonedas.
-  function drawerKickBytes() { return new Uint8Array([ESC, 0x40, ESC, 0x70, 0x00, 0x19, 0xfa]); }
-
-  function kitchenTicketBytes(order) {
-    return {
-      header: order.tableId || 'Para recoger',
-      subheader: `Comanda ${order.id.slice(-6).toUpperCase()} · ${new Date(order.createdAt || Date.now()).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'})}`,
-      lines: (order.items || []).map(item => `${item.qty} x ${item.name}${item.modifiers?.length ? '  (' + item.modifiers.join(', ') + ')' : ''}`),
-      total: null,
-      footer: order.pickupCode ? `Recogida · código ${order.pickupCode}` : ''
-    };
-  }
-  function accountReceiptBytes(tableId, orders, total) {
-    return {
-      header: state.fiscal?.tradeName || 'Kouzina Hub',
-      subheader: `Mesa ${tableId} · ${new Date().toLocaleString('es-ES')}`,
-      lines: orders.flatMap(order => (order.items || []).map(item => `${item.qty} x ${item.name}  ${money(item.lineTotal || 0)}`)),
-      total,
-      footer: ['Cuenta provisional · no válida como factura', 'Gracias por su visita']
-    };
-  }
+  const { encodeText, buildTicketBytes, qrBytes, drawerKickBytes, kitchenTicketBytes, invoiceTicket, orderNeedsKitchenTicket } = window.KouzinaEscpos;
+  const accountReceiptBytes = (tableId, orders, total) => window.KouzinaEscpos.accountReceiptBytes(tableId, orders, total, state.fiscal?.tradeName);
 
   async function getSerialPort(stationId) {
     if (!('serial' in navigator)) return null;
@@ -558,20 +544,62 @@
   }
   async function writeBridge(config, bytes) {
     const device = getDevicePrintSettings();
-    if (!config.address) throw new Error(`falta la IP de la impresora de ${config.name}`);
+    const system = config.connection === 'system';
+    if (!config.address) throw new Error(system ? `elige la impresora del ordenador para ${config.name}` : `falta la IP de la impresora de ${config.name}`);
     if (!device.bridgeToken) throw new Error('falta el código de vinculación del Print Bridge (Hardware e impresoras)');
     let response;
     try {
       response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}/print`, {
         method:'POST',
         headers:{ 'content-type':'application/json', 'x-kouzina-token':device.bridgeToken },
-        body:JSON.stringify({ host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
+        body:JSON.stringify(system ? { printer:config.address, data:bytesToBase64(bytes), station:config.id } : { host:config.address, port:Number(config.port) || 9100, data:bytesToBase64(bytes), station:config.id })
       });
     } catch (_) {
       throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está arrancado?)');
     }
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+  }
+  async function bridgeGet(pathname) {
+    if (hub) {
+      const r = await fetch(pathname === '/scan' ? '/api/hub/scan' : '/api/hub/printers', { cache:'no-store' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `servidor del local respondió ${r.status}`);
+      return j;
+    }
+    const device = { ...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim() || getDevicePrintSettings().bridgeUrl, bridgeToken:$('#dev-bridge-token')?.value.trim() || getDevicePrintSettings().bridgeToken };
+    if (!device.bridgeToken) throw new Error('pon primero el código de vinculación del Print Bridge');
+    let response;
+    try { response = await fetch(`${device.bridgeUrl.replace(/\/$/, '')}${pathname}`, { headers:{ 'x-kouzina-token':device.bridgeToken } }); }
+    catch (_) { throw new Error('no se encuentra Kouzina Print Bridge en este ordenador (¿está instalado y arrancado?)'); }
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `Print Bridge respondió ${response.status}`);
+    return result;
+  }
+  // Asigna una impresora encontrada a una estación y guarda.
+  function assignPrinter(stationId, patch) {
+    const config = getHardwareConfig().map(item => item.id === stationId ? { ...item, ...patch, enabled:true, protocol:'escpos' } : item);
+    if (hub) { closeModal(); saveHubHardware(config).then(ok => { if (ok) { renderHardware(); toast(`Impresora asignada a ${HARDWARE_STATIONS.find(s => s.id === stationId)?.name}. Pulsa "Probar impresión".`); } }); return; }
+    localStorage.setItem(HARDWARE_KEY, JSON.stringify(config));
+    closeModal(); renderHardware();
+    toast(`Impresora asignada a ${HARDWARE_STATIONS.find(s => s.id === stationId)?.name}. Pulsa "Probar impresión".`);
+  }
+  async function openPrinterFinder(kind) {
+    showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Buscando impresoras de red…' : 'Impresoras de este ordenador'}</h2><p>${kind === 'scan' ? 'Puede tardar unos segundos.' : 'Leyendo las impresoras instaladas…'}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="loader"></div>`);
+    try {
+      const { printers = [] } = await bridgeGet(kind === 'scan' ? '/scan' : '/printers');
+      const stations = HARDWARE_STATIONS.map(st => st);
+      const rows = printers.map((p, i) => {
+        const label = kind === 'scan' ? `${p.host}:${p.port}` : p.name;
+        const detail = kind === 'scan' ? 'Impresora de red (puerto 9100 abierto)' : [p.driver, p.port].filter(Boolean).join(' · ');
+        return `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(label)}</strong><span>${esc(detail)}</span></div><div class="modal-actions">${stations.map(st => `<button class="btn btn-small" data-action="assign-printer" data-kind="${kind}" data-index="${i}" data-station="${st.id}">${esc(st.name)}</button>`).join('')}</div></div>`;
+      }).join('');
+      window.__kzFound = printers;
+      showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Impresoras de red encontradas' : 'Impresoras de este ordenador'}</h2><p>Elige a qué estación asignar cada una.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red. Comprueba que está encendida y conectada al mismo router, o escribe su IP a mano.' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
+    } catch (error) {
+      showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
+    }
   }
   // Una cola por estación: dos tiques seguidos nunca se mezclan en el puerto.
   const stationQueues = new Map();
@@ -582,6 +610,7 @@
     return job;
   }
   async function sendNow(stationId, payload, { interactive, silent }) {
+    if (hub) return sendViaHub(stationId, payload, { silent });
     const config = getHardwareConfig().find(item => item.id === stationId);
     const fail = message => { if (!silent || interactive) toast(`No se pudo imprimir: ${message}.`, true); return false; };
     if (!config || !config.enabled) return fail(`activa y configura la estación "${stationId}" en Hardware e impresoras`);
@@ -589,12 +618,25 @@
     const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width });
     try {
       if (['usb','serial'].includes(config.connection)) await writeSerial(config, bytes, { interactive });
-      else if (config.connection === 'network') await writeBridge(config, bytes);
+      else if (['network','system'].includes(config.connection)) await writeBridge(config, bytes);
       else return fail('Bluetooth todavía no está soportado; usa USB o red');
       if (!silent) toast('Ticket enviado a la impresora.');
       return true;
     } catch (error) {
       return fail(error?.message || 'no se pudo conectar con la impresora');
+    }
+  }
+  async function sendViaHub(stationId, payload, { silent = false, drawer = false } = {}) {
+    const body = drawer ? { station:stationId, drawer:true } : payload instanceof Uint8Array ? { station:stationId, data:bytesToBase64(payload) } : { station:stationId, ticket:payload };
+    try {
+      const r = await fetch('/api/print', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || `servidor del local respondió ${r.status}`);
+      if (!silent) toast('Ticket enviado a la impresora.');
+      return true;
+    } catch (error) {
+      toast(`No se pudo imprimir: ${/fetch/i.test(error.message) ? 'no hay conexión con el servidor del local' : error.message}.`, true);
+      return false;
     }
   }
   async function printEscPos(stationId, payload) { return sendToStation(stationId, payload, { interactive:true }); }
@@ -603,6 +645,8 @@
   // guardado offline), y solo si la estación de Caja lo tiene conectado.
   function isCashMethod(method) { return /efectivo/i.test(String(method || '')); }
   async function openCashDrawer({ reason = 'cobro' } = {}) {
+    // Con servidor del local, el propio servidor abre el cajón al registrar el cobro.
+    if (hub) return reason === 'prueba' ? sendViaHub('cash', null, { silent:true, drawer:true }) : true;
     const config = getHardwareConfig().find(item => item.id === 'cash');
     if (!config?.enabled || !config.drawer) return false;
     const ok = await sendToStation('cash', drawerKickBytes(), { interactive:true, silent:true });
@@ -616,14 +660,10 @@
   // pedidos de pago inmediato no pasan por cocina y no se imprimen.
   function getPrintedOrders() { try { return new Set(JSON.parse(localStorage.getItem(PRINTED_KEY) || '[]')); } catch (_) { return new Set(); } }
   function markPrinted(set) { localStorage.setItem(PRINTED_KEY, JSON.stringify([...set].slice(-400))); }
-  function orderNeedsKitchenTicket(order) {
-    if (!order || order.instant) return false;
-    return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
-  }
   let autoPrintBusy = false;
   async function autoPrintKitchen() {
     const device = getDevicePrintSettings();
-    if (!device.autoPrintKitchen || autoPrintBusy) return;
+    if (hub || !device.autoPrintKitchen || autoPrintBusy) return; // con servidor del local imprime el servidor
     const printed = getPrintedOrders();
     const pending = (state.orders || []).filter(order => orderNeedsKitchenTicket(order) && !printed.has(order.id) && Number(order.createdAt || 0) >= Number(device.autoPrintSince || 0));
     if (!pending.length) return;
@@ -641,31 +681,12 @@
   // La factura se emite siempre en el servidor (Durable Object), que numera y
   // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
   const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)' };
-  function invoiceTicket(invoice) {
-    const e = invoice.emisor || {};
-    const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
-    return {
-      header: e.tradeName || e.legalName,
-      subheader: [e.legalName, `NIF ${e.nif}`, e.address].filter(Boolean),
-      preLines: ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`, `Fecha: ${issued}`, invoice.tableId && invoice.tableId !== 'Para recoger' ? `Mesa ${invoice.tableId}` : 'Para recoger'],
-      lines: [
-        ...invoice.lines.map(l => `${l.qty} x ${l.name}  ${money(l.total)}`),
-        ...(invoice.discountPercent ? [`Descuento aplicado: ${invoice.discountPercent} %`] : []),
-        '',
-        ...invoice.desglose.map(d => `IVA ${d.vatRate}%  Base ${money(d.base)}  Cuota ${money(d.cuota)}`),
-        `Forma de pago: ${invoice.method || '-'}`
-      ],
-      total: invoice.importeTotal,
-      qr: invoice.verifactu?.qr,
-      footer: ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []), 'IVA incluido · Gracias por su visita']
-    };
-  }
   function printInvoice(invoice, { interactive = true } = {}) {
     return sendToStation('cash', invoiceTicket(invoice), { interactive, silent:!interactive });
   }
   // Tras un cobro: imprime la factura emitida si la Caja está configurada.
   function printIssuedInvoices(numSeries) {
-    if (!numSeries?.length) return;
+    if (!numSeries?.length || hub) return; // con servidor del local, la imprime el servidor
     const cash = getHardwareConfig().find(item => item.id === 'cash');
     for (const numSerie of numSeries) {
       const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
@@ -1245,7 +1266,8 @@
   }
 
   function qrUrl(tableId = null) {
-    const url = new URL(location.pathname, location.origin);
+    // Los clientes piden desde su móvil por internet: en el servidor del local el QR apunta a la nube.
+    const url = new URL('/', hub?.cloudUrl || location.origin);
     url.searchParams.set('shop', shop);
     url.searchParams.set('pedido', '1');
     if (tableId) url.searchParams.set('mesa', tableId);
@@ -1488,11 +1510,13 @@
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
+          // En Hardware no se repinta: borraría lo que se está escribiendo.
+          if (view === 'hardware') { setTimeout(autoPrintKitchen, 0); return; }
           render();
         }
       } catch (_) {}
     });
-    socket.addEventListener('close', () => { socket = null; });
+    socket.addEventListener('close', () => { socket = null; setTimeout(() => { if (!socket) loadRemoteState(); }, 3000); });
     socket.addEventListener('error', () => { socket?.close(); socket = null; });
   }
 
@@ -1562,10 +1586,19 @@
       try { const r=await fetch(`/api/verifactu/verify?shop=${encodeURIComponent(shop)}`); const j=await r.json(); toast(j.ok?`Cadena íntegra: ${j.count} registros verificados.`:`Cadena rota en ${j.at}. Contacta con soporte.`, !j.ok); }
       catch (_) { toast('No se pudo verificar la cadena (sin conexión).', true); }
     }
+    else if (action === 'hub-sync') { try { const r=await fetch('/api/hub/sync',{method:'POST'}); const j=await r.json(); toast(j.cloud?.online?'Sincronizado con la nube.':`Sin conexión con la nube: ${j.cloud?.lastError||'revisa internet'}`, !j.cloud?.online); } catch(_) { toast('No hay conexión con el servidor del local.', true); } await refreshHubInfo(); renderHardware(); }
+    else if (action === 'hub-config') await openHubConfig();
+    else if (action === 'hub-config-save') await saveHubConfig();
+    else if (action === 'find-printers' && hub) await openPrinterFinder(button.dataset.kind);
+    else if (action === 'find-printers') { saveDevicePrintSettings({ bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||'' }); await openPrinterFinder(button.dataset.kind); }
+    else if (action === 'assign-printer') {
+      const found = (window.__kzFound || [])[Number(button.dataset.index)]; if (!found) return;
+      assignPrinter(button.dataset.station, button.dataset.kind === 'scan' ? { connection:'network', address:found.host, port:String(found.port||9100) } : { connection:'system', address:found.name, model:found.driver||'' });
+    }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
-      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); toast(`Print Bridge conectado (v${j.version||'?'}). Guarda la configuración.`); }
+      try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); saveDevicePrintSettings({ bridgeUrl:device.bridgeUrl, bridgeToken:device.bridgeToken }); toast(`Print Bridge conectado (v${j.version||'?'}${j.features?.includes('system')?'':' · actualízalo para usar impresoras USB'}).`); }
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
     else if (action === 'print-test') {
@@ -1857,6 +1890,7 @@
     }
     updateHeader();
     render();
-    loadRemoteState();
+    detectHub().finally(loadRemoteState);
   }
+  setInterval(refreshHubInfo, 15000);
 })();
