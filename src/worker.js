@@ -2,8 +2,8 @@ import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS
 import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
-import { handleLoyalty } from './loyalty.js';
-import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
+import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
+import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -49,6 +49,18 @@ function allItemsInstant(state, items) {
 }
 const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update']);
 function timingSafeEqualStr(a, b) { let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
+const round2 = n => Math.round(Number(n) * 100) / 100;
+function sanitizeOrderItem(item) {
+  const qty = Math.max(1, Math.min(50, Number(item.qty) || 1));
+  return { itemId:String(item.itemId || '').slice(0,80), name:String(item.name || '').slice(0,120), qty,
+    modifiers:Array.isArray(item.modifiers) ? item.modifiers.slice(0,20).map(x => String(x).slice(0,160)) : [],
+    courses:Array.isArray(item.courses) ? item.courses.slice(0,12).map(c => ({ courseId:String(c.courseId||'').slice(0,80), courseName:String(c.courseName||'').slice(0,80), optionId:String(c.optionId||'').slice(0,80), optionName:String(c.optionName||'').slice(0,120), supplement:Math.max(0, Number(c.supplement) || 0) })) : [],
+    lineTotal:Math.max(0, Math.min(100000, round2(Number(item.lineTotal) || 0))), done:false };
+}
+function lineKey(line) { return JSON.stringify([line.itemId, line.modifiers || [], (line.courses || []).map(c => c.optionId)]); }
+function paidItemsSummary(orders) {
+  return orders.flatMap(o => (o.items || []).map(i => ({ name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
+}
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
 }
@@ -57,11 +69,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // El webhook de WhatsApp lo llama Meta (sin la contraseña de staging); va firmado y se verifica dentro.
-    // El servicio web de Apple Wallet (/wallet/) lo llaman los iPhones con el token de cada pase.
-    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !url.pathname.startsWith('/wallet/')) {
+    // La tarjeta de fidelidad es pública para los clientes (ver isPublicLoyaltyPath).
+    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !isPublicLoyaltyPath(url.pathname)) {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
-      const expected = 'Basic ' + btoa('kouzina-staging:' + password);
+      const expected = 'Basic ' + btoa((env.STAGING_USER || 'kouzina-staging') + ':' + password);
       if (request.headers.get('authorization') !== expected) {
         return new Response('Acceso restringido · Kouzina Hub Staging', {
           status:401,
@@ -287,6 +299,57 @@ export class RestaurantRoom {
         this.state.orders.unshift(order);
         break;
       }
+      // --- Comanda de mesa que se guarda sola ------------------------------
+      // Cada producto que el equipo añade o quita se guarda al momento. Los
+      // productos nuevos van a la comanda "pendiente de cocina" de la mesa (o a
+      // la de pago inmediato); lo ya enviado a cocina no se mezcla.
+      case 'table.item.add': {
+        const tableId = String(action.tableId || '').slice(0,24);
+        const raw = action.item;
+        if (!tableId || !raw || !raw.itemId || !Number.isFinite(Number(raw.lineTotal))) return 'Invalid item';
+        if (!this.state.tables.some(t => t.id === tableId)) return 'Table not found';
+        const item = sanitizeOrderItem(raw);
+        const instant = isInstantMenuItem(this.state, item.itemId);
+        let order = this.state.orders.find(o => o.tableId === tableId && o.source === 'staff' && !o.splitPaidCount && (instant ? (o.instant && o.status === 'ready') : (!o.instant && o.status === 'new')));
+        if (!order) {
+          let id = String(action.orderId || '').slice(0,80);
+          if (!id || this.state.orders.some(o => o.id === id) || this.state.paid.some(p => p.id === id)) id = crypto.randomUUID();
+          order = { id, tableId, source:'staff', status:instant ? 'ready' : 'new', instant, createdAt:now, cancelUntil:now, pickupCode:null, pickupArrived:false, items:[], total:0 };
+          this.state.orders.unshift(order);
+        }
+        const key = lineKey(item);
+        const same = order.items.find(line => lineKey(line) === key);
+        if (same) { same.qty = Math.min(99, same.qty + item.qty); same.lineTotal = round2(Number(same.lineTotal || 0) + item.lineTotal); }
+        else order.items.push({ ...item, done:instant });
+        order.total = round2(order.items.reduce((sum, line) => sum + Number(line.lineTotal || 0), 0));
+        order.updatedAt = now;
+        break;
+      }
+      case 'table.item.remove': {
+        const order = this.state.orders.find(o => o.id === action.orderId);
+        if (!order) return 'Order not found';
+        if (order.splitPaidCount) return 'Esta comanda ya tiene pagos parciales';
+        const line = order.items[Number(action.index)];
+        if (!line) return 'Order item not found';
+        const unit = Number(line.lineTotal || 0) / Math.max(1, Number(line.qty) || 1);
+        if (Number(line.qty) > 1) { line.qty -= 1; line.lineTotal = round2(Number(line.lineTotal) - unit); }
+        else order.items.splice(Number(action.index), 1);
+        if (!order.items.length) { this.state.orders = this.state.orders.filter(o => o.id !== order.id); break; }
+        order.total = round2(order.items.reduce((sum, l) => sum + Number(l.lineTotal || 0), 0));
+        if (['preparing','ready'].includes(order.status) && !order.instant) order.status = order.items.every(l => l.done) ? 'ready' : order.status;
+        order.updatedAt = now;
+        break;
+      }
+      case 'table.cancel': {
+        const tableId = String(action.tableId || '').slice(0,24);
+        const orders = this.state.orders.filter(o => o.tableId === tableId);
+        if (!orders.length) return null;
+        if (orders.some(o => o.splitPaidCount)) return 'La mesa tiene pagos parciales: termina de cobrarla';
+        this.state.orders = this.state.orders.filter(o => o.tableId !== tableId);
+        // Rastro de lo anulado (no es una venta): queda en el historial.
+        this.state.voids = [{ id:crypto.randomUUID(), tableId, at:now, total:round2(orders.reduce((sum, o) => sum + Number(o.total || 0), 0)), items:paidItemsSummary(orders) }, ...(this.state.voids || [])].slice(0, 300);
+        break;
+      }
       case 'order.cancel': {
         const order = this.state.orders.find(item => item.id === action.id);
         if (order && order.status === 'new' && now < Number(order.cancelUntil || 0)) this.state.orders = this.state.orders.filter(item => item.id !== order.id);
@@ -336,7 +399,7 @@ export class RestaurantRoom {
         const alreadyPaid = this.state.paid.filter(p=>p.partial && ids.includes(p.id)).reduce((sum,p)=>sum+Number(p.total||0),0);
         const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now });
         if (invoiceError) return invoiceError;
-        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
+        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),items:paidItemsSummary(orders)});
         for(const order of orders) this.consumeInventory(order);
         this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
@@ -348,7 +411,7 @@ export class RestaurantRoom {
         const invoiceError = this.issueInvoice({ orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
         if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
-        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now});
+        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,items:paidItemsSummary([order])});
         this.consumeInventory(order);
         break;
       }
@@ -566,7 +629,7 @@ export class RestaurantRoom {
   // --- Remisión a la AEAT -------------------------------------------------
   aeatConfigProblem() {
     if (!this.env?.AEAT_CERT?.fetch) return 'Certificado de la AEAT no configurado (binding AEAT_CERT)';
-    if (!/^[0-9A-Z][0-9]{7}[0-9A-Z]$/.test(String(this.env.KOUZINA_PRODUCER_NIF || ''))) return 'Falta el NIF del productor (KOUZINA_PRODUCER_NIF)';
+    if (!nifValid(this.env.KOUZINA_PRODUCER_NIF)) return 'NIF del fabricante del software ausente o con la letra mal (KOUZINA_PRODUCER_NIF)';
     if (!this.env.KOUZINA_PRODUCER_NAME) return 'Falta la razón social del productor (KOUZINA_PRODUCER_NAME)';
     return '';
   }

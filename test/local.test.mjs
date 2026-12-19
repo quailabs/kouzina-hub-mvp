@@ -41,7 +41,7 @@ const cloudAction = async action => cloudRoom.fetch(new Request('https://nube/ap
 
 // Antes de instalar el servidor, la nube ya tenía un pedido abierto y una factura.
 await cloudAction({ type: 'settings.update', patch: { instantPaymentAll: false } });
-await cloudAction({ type: 'fiscal.update', patch: { enabled: true, nif: 'B12345678', legalName: 'El Rincón SL', tradeName: 'El Rincón' } });
+await cloudAction({ type: 'fiscal.update', patch: { enabled: true, nif: 'B12345674', legalName: 'El Rincón SL', tradeName: 'El Rincón' } });
 await cloudAction({ type: 'order.create', order: { id: 'nube-1', tableId: 'M1', total: 9, source: 'staff', items: [{ itemId: 'x', name: 'Croquetas', qty: 1, lineTotal: 9 }] } });
 await cloudAction({ type: 'order.create', order: { id: 'nube-2', tableId: 'M2', total: 4, source: 'staff', items: [{ itemId: 'x', name: 'Caña', qty: 2, lineTotal: 4 }] } });
 await cloudAction({ type: 'order.pay', id: 'nube-2', method: 'Tarjeta' });

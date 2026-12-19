@@ -182,5 +182,18 @@ const patch = gCalls.find(c => c.init.method === 'PATCH');
 assert.ok(patch, 'se actualiza el objeto de Google'); assert.equal(JSON.parse(patch.init.body).loyaltyPoints.balance.string, '1 / 10');
 globalThis.fetch = realFetch;
 
+// Staging protegido: lo del cliente es público; sellar y avisar siguen pidiendo la contraseña
+env.STAGING_PROTECTED = 'true'; env.STAGING_PASSWORD = 'secreto';
+res = await api('/api/loyalty/public?shop=los-portales'); assert.equal(res.status, 200);
+out = await res.json(); assert.equal(out.config.enabled, true); assert.equal(out.config.stats, undefined, 'sin estadísticas en lo público');
+assert.equal((await post('/api/loyalty/join?shop=los-portales', { consent:true })).status, 200);
+assert.equal((await api(`/api/loyalty/card?shop=los-portales&serial=${joined.serial}&token=${token}`)).status, 200);
+assert.equal((await api(room.state.loyalty.assets.icon)).status, 200);
+assert.equal((await api(`/wallet/los-portales/v1/passes/pass.test.kouzina/${joined.serial}`, { headers:auth })).status, 200);
+for (const p of ['/api/loyalty/stamp?shop=los-portales', '/api/loyalty/broadcast?shop=los-portales']) assert.equal((await post(p, { code:joined.serial, body:'x' }, PIN)).status, 401, p);
+assert.equal((await api('/api/loyalty/members?shop=los-portales', { headers:PIN })).status, 401);
+assert.equal((await api('/api/state?shop=los-portales')).status, 401);
+delete env.STAGING_PROTECTED;
+
 fs.rmSync(tmp, { recursive:true, force:true });
 console.log('loyalty ok');

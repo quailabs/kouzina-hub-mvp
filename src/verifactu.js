@@ -108,9 +108,28 @@ export function normalizeFiscal(input = {}, previous = {}) {
 export function defaultFiscal() {
   return { enabled:false, nif:'', legalName:'', tradeName:'', address:'', series:'T', defaultVatRate:10, entorno:'pruebas' };
 }
+// Comprueba la letra o dígito de control de DNI, NIE y NIF de entidades: un
+// NIF con la letra mal hace que la AEAT rechace todos los registros.
+export function nifValid(value) {
+  const nif = String(value || '').toUpperCase();
+  if (!NIF_RE.test(nif)) return false;
+  const LETTERS = 'TRWAGMYFPDXBNJZSQVHLCKE';
+  if (/^[0-9]{8}[A-Z]$/.test(nif)) return LETTERS[Number(nif.slice(0, 8)) % 23] === nif[8];
+  if (/^[XYZ][0-9]{7}[A-Z]$/.test(nif)) return LETTERS[Number('XYZ'.indexOf(nif[0]) + nif.slice(1, 8)) % 23] === nif[8];
+  if (/^[KLM][0-9]{7}[A-Z]$/.test(nif)) return true; // NIF especiales: sin cálculo público fiable
+  if (/^[ABCDEFGHJNPQRSUVW][0-9]{7}[0-9A-J]$/.test(nif)) {
+    const d = nif.slice(1, 8).split('').map(Number);
+    let sum = 0;
+    d.forEach((n, i) => { if (i % 2) sum += n; else { const x = n * 2; sum += Math.floor(x / 10) + (x % 10); } });
+    const control = (10 - (sum % 10)) % 10;
+    return nif[8] === String(control) || nif[8] === 'JABCDEFGHI'[control];
+  }
+  return false;
+}
+
 export function fiscalProblems(f) {
   const problems = [];
-  if (!NIF_RE.test(f.nif || '')) problems.push('NIF del emisor no válido');
+  if (!nifValid(f.nif)) problems.push('NIF del emisor no válido (revisa la letra)');
   if (!f.legalName) problems.push('falta la razón social');
   return problems;
 }

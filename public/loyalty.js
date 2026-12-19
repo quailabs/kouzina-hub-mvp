@@ -1,5 +1,5 @@
 // Kouzina Hub · Tarjeta de fidelidad (Marketing).
-// - Cliente: /?shop=<local>&fidelidad=1 → alta anónima («Cliente X25K») y tarjeta larga en el
+// - Cliente: /tarjeta?shop=<local> (pública, sin contraseña; también /?shop=…&fidelidad=1) → alta anónima («Cliente X25K») y tarjeta larga en el
 //   móvil (logo del local de fondo atenuado, sellos delante con fecha y hora) + Apple/Google Wallet.
 // - Equipo: modal «Fidelidad» para sellar o canjear con el código o la cámara.
 // - Owner: pestaña Marketing (programa, diseño, imágenes de Wallet, QR de alta, avisos, clientes).
@@ -30,6 +30,8 @@
     if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
     return data;
   }
+  // Enlace público para los clientes: no pasa por el login del equipo ni por la contraseña de staging.
+  const publicCardUrl = () => { const u = new URL('/tarjeta', ctx.base()); u.searchParams.set('shop', ctx.shop); return u.toString(); };
   const fmt = at => new Date(at).toLocaleString('es-ES', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }).replace(',', ' ·');
   const qrImg = (text, size = 220) => `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=6&data=${encodeURIComponent(text)}`;
   const cupSvg = (color) => `<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M9 15h18v9a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8z" fill="${color}"/><path d="M27 17h2.5a4 4 0 0 1 0 8H26" fill="none" stroke="${color}" stroke-width="2.6"/><path d="M14 6c-1.6 2 1.6 3.2 0 5.5M19.5 5c-1.6 2 1.6 3.2 0 5.5" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/><path d="M7 34h24" stroke="${color}" stroke-width="2.4" stroke-linecap="round"/></svg>`;
@@ -185,7 +187,6 @@
   // ───────────── Owner: Marketing ─────────────
   L.renderMarketing = async function renderMarketing(main) {
     const cfg = cfgOf();
-    const joinUrl = (() => { const u = new URL('/', ctx.base()); u.searchParams.set('shop', ctx.shop); u.searchParams.set('fidelidad', '1'); return u.toString(); })();
     const w = status?.wallet || {};
     const demo = { serial:'X25KM7QA', name:'Cliente X25K', stamps:4, stampLog:[Date.now() - 864e5 * 9, Date.now() - 864e5 * 6, Date.now() - 864e5 * 2, Date.now() - 36e5 * 2], rewardsAvailable:0 };
     const st = cfg.stats || {};
@@ -220,7 +221,8 @@
       </section>
       <section class="panel"><h3 style="margin-top:0">Conexión con Wallet</h3>
         <div class="loy-status">${[['Apple Wallet', w.apple], ['Avisos en iPhone (APNs)', w.applePush], ['Google Wallet', w.google]].map(([k, ok]) => `<span class="management-status ${ok ? 'is-ok' : 'is-alert'}">${ok ? '✓' : '✗'} ${k}</span>`).join(' ')}</div>
-        <p class="panel-intro">${w.apple && w.google ? 'Todo listo.' : 'Mientras falte alguno, el cliente usa la tarjeta en el navegador (y puede añadirla a la pantalla de inicio). Pasos de configuración en docs/FIDELIDAD.md.'}</p>
+        <p class="panel-intro">Enlace público para los clientes (sin contraseña): <a href="${esc(publicCardUrl())}" target="_blank" rel="noopener">${esc(publicCardUrl())}</a></p>
+        <p class="panel-intro">${w.apple && w.google ? 'Todo listo.' : `Falta conectar ${[!w.apple && 'Apple Wallet (certificado del Pass Type ID)', !w.applePush && w.apple && 'los avisos de iPhone (APNS_CERT)', !w.google && 'Google Wallet (cuenta de emisor y cuenta de servicio)'].filter(Boolean).join(' y ')}. Mientras tanto el cliente usa la tarjeta en el navegador y puede añadirla a la pantalla de inicio. Pasos en docs/FIDELIDAD.md.`}</p>
       </section>
       <section class="panel"><div class="detail-row"><h3 style="margin:0">Clientes</h3><button class="btn btn-small" data-action="loy-members">${members ? '↻ Actualizar' : 'Ver clientes'}</button></div>
         ${members ? (members.length ? `<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Cliente</th><th>Código</th><th>Sellos</th><th>Último sello</th><th>Premios</th><th>Wallet</th></tr></thead><tbody>${members.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.serial)}</td><td>${m.stamps} / ${m.stampsRequired}</td><td>${m.stampLog?.length ? esc(fmt(m.stampLog[m.stampLog.length - 1])) : '—'}</td><td>${m.rewardsAvailable} pend. · ${m.rewardsRedeemed} canj.</td><td>${m.wallet.apple ? 'Apple ' : ''}${m.wallet.google ? 'Google' : ''}${!m.wallet.apple && !m.wallet.google ? 'Web' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">Todavía no se ha apuntado nadie.</div>') : ''}
@@ -271,8 +273,8 @@
       }
       else if (a === 'loy-members') { members = (await call('members')).members; L.renderMarketing(main); }
       else if (a === 'loy-qr') {
-        const u = new URL('/', ctx.base()); u.searchParams.set('shop', ctx.shop); u.searchParams.set('fidelidad', '1');
-        ctx.showModal(`<div class="modal-head"><div><h2>QR · Tarjeta de fidelidad</h2><p>Ponlo en la barra, en las mesas o en el tique.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qrImg(u.toString(), 360)}" alt="QR para apuntarse"></div><div><p class="panel-intro"><strong>¡Pide tu tarjeta de ${esc(cfgOf().stampsRequired)} sellos!</strong> Escanea, pon tu nombre y guárdala en tu móvil.</p><div class="qr-url">${esc(u.toString())}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(u.toString())}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
+        const u = publicCardUrl();
+        ctx.showModal(`<div class="modal-head"><div><h2>QR · Tarjeta de fidelidad</h2><p>Ponlo en la barra, en las mesas o en el tique.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qrImg(u.toString(), 360)}" alt="QR para apuntarse"></div><div><p class="panel-intro"><strong>¡Pide tu tarjeta de ${esc(cfgOf().stampsRequired)} sellos!</strong> Escanea y guárdala en tu móvil. No hace falta dar ningún dato.</p><div class="qr-url">${esc(u.toString())}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(u.toString())}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
       }
     } catch (e) { ctx.toast(e.message, true); btn.disabled = false; }
     return true;

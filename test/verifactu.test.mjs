@@ -15,8 +15,8 @@ assert.equal(fechaHoraHuso(Date.UTC(2026,6,1,10,0,0)), '2026-07-01T12:00:00+02:0
 assert.equal(fechaHoraHuso(Date.UTC(2026,11,12,23,30,0)), '2026-12-13T00:30:00+01:00');
 assert.equal(fechaExpedicion(Date.UTC(2026,11,12,23,30,0)), '13-12-2026');
 
-assert.equal(qrUrl({ nif:'B12345678', numSerie:'T2026-000001', fecha:'12-12-2026', importeTotal:'12.50', entorno:'produccion' }),
-  'https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?nif=B12345678&numserie=T2026-000001&fecha=12-12-2026&importe=12.50');
+assert.equal(qrUrl({ nif:'B12345674', numSerie:'T2026-000001', fecha:'12-12-2026', importeTotal:'12.50', entorno:'produccion' }),
+  'https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?nif=B12345674&numserie=T2026-000001&fecha=12-12-2026&importe=12.50');
 
 // Desglose: cuadra al céntimo con IVA incluido y tipos mixtos
 const lines = buildInvoiceLines([{ items:[{ itemId:'a', name:'Menú', qty:1, lineTotal:13.5 }, { itemId:'b', name:'Vino', qty:1, lineTotal:3.33 }] }], 15.15, id => id === 'b' ? 21 : 10);
@@ -41,7 +41,7 @@ assert.equal(store.size, 1);
 
 // Activar con datos incompletos se rechaza
 assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'X' } })).status, 400);
-assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'B12345678', legalName:'El Rincón SL', tradeName:'El Rincón' } })).status, 200);
+assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'B12345674', legalName:'El Rincón SL', tradeName:'El Rincón' } })).status, 200);
 
 await call('/api/action', order('o1', 3));
 const r1 = await call('/api/action', { type:'order.pay', id:'o1', method:'Efectivo' });
@@ -69,10 +69,18 @@ const tampered = structuredClone(invoices); tampered[1].importeTotal = 1;
 assert.equal(verifyChain(tampered).ok, false);
 
 // NIF bloqueado tras emitir
-assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ nif:'B87654321' } })).status, 400);
+assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ nif:'B87654323' } })).status, 400);
 // Una acción rechazada no deja estado a medias
 const before = JSON.stringify(room.state.orders);
 assert.equal((await call('/api/action', { type:'order.pay', id:'no-existe', method:'Efectivo' })).status, 400);
 assert.equal(JSON.stringify(room.state.orders), before);
 
 console.log('verifactu: todas las pruebas OK');
+
+// Letra de control del NIF (DNI, NIE y entidades)
+{
+  const { nifValid } = await import('../src/verifactu.js');
+  for (const ok of ['60449123V', 'X1234567L', 'A58818501', 'Q2826000H', 'B12345674']) assert.equal(nifValid(ok), true, ok);
+  for (const bad of ['60449123A', 'B12345678', 'X1234567A', '123', '']) assert.equal(nifValid(bad), false, bad);
+  console.log('verifactu: letra del NIF OK');
+}
