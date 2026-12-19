@@ -1,0 +1,77 @@
+// Mesa que se guarda sola: añadir y quitar productos al momento, cancelar la
+// mesa entera y cobrarla cuando se quiera, con su historial del día.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createDiskStorage } from '../bridge/kouzina-local.mjs';
+import { RestaurantRoom } from '../src/worker.js';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kz-table-'));
+const room = new RestaurantRoom({ id: { toString: () => 'mesa' }, storage: createDiskStorage(tmp), blockConcurrencyWhile: fn => fn(), getWebSockets: () => [], acceptWebSocket() {} }, {});
+await room.ready;
+const act = async action => {
+  const res = await room.fetch(new Request('https://x/api/action?shop=test', { method: 'POST', body: JSON.stringify(action) }));
+  return { status: res.status, body: await res.json() };
+};
+const tableOrders = (state, t) => state.orders.filter(o => o.tableId === t);
+const tostada = { itemId: 'tostada', name: 'Tostada con tomate', qty: 1, modifiers: [], courses: [], lineTotal: 2.2 };
+const ensalada = { itemId: 'ensalada', name: 'Ensalada de la casa', qty: 1, modifiers: [], courses: [], lineTotal: 7 };
+
+// Por defecto toda la carta es de pago inmediato: va a una comanda "lista".
+let r = await act({ type: 'table.item.add', tableId: 'B1', orderId: 'o-1', item: tostada });
+assert.equal(r.status, 200);
+r = await act({ type: 'table.item.add', tableId: 'B1', orderId: 'o-2', item: tostada });
+let orders = tableOrders(r.body.state, 'B1');
+assert.equal(orders.length, 1, 'el mismo producto se suma a la misma línea');
+assert.equal(orders[0].items[0].qty, 2);
+assert.equal(orders[0].total, 4.4);
+assert.equal(orders[0].status, 'ready');
+
+// Sin pago inmediato: va a una comanda nueva que se envía a cocina después.
+room.state.settings.instantPaymentAll = false;
+r = await act({ type: 'table.item.add', tableId: 'B1', orderId: 'o-3', item: ensalada });
+orders = tableOrders(r.body.state, 'B1');
+const kitchen = orders.find(o => !o.instant);
+assert.ok(kitchen && kitchen.status === 'new');
+
+// Quitar: baja una unidad; al quedar vacía, la comanda desaparece.
+const instant = orders.find(o => o.instant);
+r = await act({ type: 'table.item.remove', orderId: instant.id, index: 0 });
+assert.equal(tableOrders(r.body.state, 'B1').find(o => o.id === instant.id).total, 2.2);
+r = await act({ type: 'table.item.remove', orderId: instant.id, index: 0 });
+assert.ok(!tableOrders(r.body.state, 'B1').some(o => o.id === instant.id));
+
+// Datos malos: rechazados sin tocar nada.
+assert.equal((await act({ type: 'table.item.add', tableId: 'ZZ', item: tostada })).status, 400);
+assert.equal((await act({ type: 'table.item.add', tableId: 'B1', item: { itemId: 'x' } })).status, 400);
+assert.equal((await act({ type: 'table.item.remove', orderId: 'nope', index: 0 })).status, 400);
+
+// Cancelar la mesa: se borra todo y queda rastro de lo anulado (no es venta).
+r = await act({ type: 'table.cancel', tableId: 'B1' });
+assert.equal(tableOrders(r.body.state, 'B1').length, 0);
+assert.equal(r.body.state.voids[0].tableId, 'B1');
+assert.equal(r.body.state.voids[0].total, 7);
+assert.equal(r.body.state.paid.length, 0);
+
+// Cobrar cuando el cliente se va: el cobro queda con sus productos.
+await act({ type: 'table.item.add', tableId: 'B2', orderId: 'o-4', item: ensalada });
+await act({ type: 'table.item.add', tableId: 'B2', orderId: 'o-5', item: ensalada });
+r = await act({ type: 'table.item.add', tableId: 'B2', orderId: 'o-6', item: { ...tostada } });
+const ids = tableOrders(r.body.state, 'B2').map(o => o.id);
+r = await act({ type: 'table.account.close', tableId: 'B2', orderIds: ids, method: 'Efectivo' });
+assert.equal(r.status, 200, JSON.stringify(r.body));
+const paid = r.body.state.paid[0];
+assert.equal(paid.tableId, 'B2');
+assert.equal(paid.total, 16.2);
+assert.deepEqual(paid.items.map(i => [i.name, i.qty]).sort(), [['Ensalada de la casa', 2], ['Tostada con tomate', 1]]);
+assert.equal(tableOrders(r.body.state, 'B2').length, 0);
+
+// Persistencia: lo guardado sigue ahí al reiniciar el servidor.
+const again = new RestaurantRoom({ id: { toString: () => 'mesa' }, storage: createDiskStorage(tmp), blockConcurrencyWhile: fn => fn(), getWebSockets: () => [], acceptWebSocket() {} }, {});
+await again.ready;
+assert.equal(again.state.paid[0].total, 16.2);
+assert.equal(again.state.voids[0].tableId, 'B1');
+
+console.log('mesa: guardado al momento, quitar, cancelar y cobro con historial OK');
+process.exit(0);
