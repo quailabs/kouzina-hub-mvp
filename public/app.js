@@ -1818,7 +1818,8 @@
     }
     if (target.dataset.dismissCall) { await commit({ type:'call.dismiss', id:target.dataset.dismissCall }); return; }
     if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); if(staffTableMode) renderTableOrderModal(); else { closeModal(); renderCustomerOrder(); if(cart.length) openCart(); } return; }
-    if (target.dataset.method && target.dataset.action !== 'split-pay') {
+    // Cobro de una comanda suelta. La cuenta de mesa (table-account-close) y el pago dividido tienen su propio manejador.
+    if (target.dataset.method && target.dataset.id && (!target.dataset.action || target.dataset.action === 'pay')) {
       const result=await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
       if (result.error) { toast(`No se pudo registrar el cobro: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
       if (isCashMethod(target.dataset.method)) openCashDrawer({reason:'cobro'});
