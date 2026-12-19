@@ -3,7 +3,7 @@ import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatc
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { handleLoyalty } from './loyalty.js';
-import { normalizeFiscal, fiscalProblems, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
+import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -566,7 +566,7 @@ export class RestaurantRoom {
   // --- Remisión a la AEAT -------------------------------------------------
   aeatConfigProblem() {
     if (!this.env?.AEAT_CERT?.fetch) return 'Certificado de la AEAT no configurado (binding AEAT_CERT)';
-    if (!/^[0-9A-Z][0-9]{7}[0-9A-Z]$/.test(String(this.env.KOUZINA_PRODUCER_NIF || ''))) return 'Falta el NIF del productor (KOUZINA_PRODUCER_NIF)';
+    if (!nifValid(this.env.KOUZINA_PRODUCER_NIF)) return 'NIF del fabricante del software ausente o con la letra mal (KOUZINA_PRODUCER_NIF)';
     if (!this.env.KOUZINA_PRODUCER_NAME) return 'Falta la razón social del productor (KOUZINA_PRODUCER_NAME)';
     return '';
   }

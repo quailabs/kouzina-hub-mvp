@@ -7,9 +7,9 @@ import { RestaurantRoom } from '../src/worker.js';
 const respuesta = (lines, { estado = 'Correcto', wait = 60 } = {}) => `<?xml version="1.0" encoding="UTF-8"?>
 <env:Envelope xmlns:env="http://schemas.xmlsoap.org/soap/envelope/"><env:Body>
 <tikR:RespuestaRegFactuSistemaFacturacion xmlns:tikR="r" xmlns:tik="i">
-<tikR:CSV>A-ABCDEFGHIJ1234</tikR:CSV><tikR:DatosPresentacion><tik:NIFPresentador>B99999999</tik:NIFPresentador></tikR:DatosPresentacion>
+<tikR:CSV>A-ABCDEFGHIJ1234</tikR:CSV><tikR:DatosPresentacion><tik:NIFPresentador>B99999997</tik:NIFPresentador></tikR:DatosPresentacion>
 <tikR:TiempoEsperaEnvio>${wait}</tikR:TiempoEsperaEnvio><tikR:EstadoEnvio>${estado}</tikR:EstadoEnvio>
-${lines.map(([num, st, code = '', desc = '']) => `<tikR:RespuestaLinea><tikR:IDFactura><tik:IDEmisorFactura>B12345678</tik:IDEmisorFactura><tik:NumSerieFactura>${num}</tik:NumSerieFactura><tik:FechaExpedicionFactura>12-12-2026</tik:FechaExpedicionFactura></tikR:IDFactura><tikR:Operacion><tik:TipoOperacion>Alta</tik:TipoOperacion></tikR:Operacion><tikR:EstadoRegistro>${st}</tikR:EstadoRegistro>${code ? `<tikR:CodigoErrorRegistro>${code}</tikR:CodigoErrorRegistro><tikR:DescripcionErrorRegistro>${desc}</tikR:DescripcionErrorRegistro>` : ''}</tikR:RespuestaLinea>`).join('')}
+${lines.map(([num, st, code = '', desc = '']) => `<tikR:RespuestaLinea><tikR:IDFactura><tik:IDEmisorFactura>B12345674</tik:IDEmisorFactura><tik:NumSerieFactura>${num}</tik:NumSerieFactura><tik:FechaExpedicionFactura>12-12-2026</tik:FechaExpedicionFactura></tikR:IDFactura><tikR:Operacion><tik:TipoOperacion>Alta</tik:TipoOperacion></tikR:Operacion><tikR:EstadoRegistro>${st}</tikR:EstadoRegistro>${code ? `<tikR:CodigoErrorRegistro>${code}</tikR:CodigoErrorRegistro><tikR:DescripcionErrorRegistro>${desc}</tikR:DescripcionErrorRegistro>` : ''}</tikR:RespuestaLinea>`).join('')}
 </tikR:RespuestaRegFactuSistemaFacturacion></env:Body></env:Envelope>`;
 const fault = (code, msg) => `<env:Envelope xmlns:env="http://schemas.xmlsoap.org/soap/envelope/"><env:Body><env:Fault><faultcode>env:${code}</faultcode><faultstring>${msg}</faultstring></env:Fault></env:Body></env:Envelope>`;
 
@@ -29,10 +29,10 @@ const ctx = { id:{ toString:() => 'abcdef0123456789abcdef' },
     getAlarm:async () => alarmAt, setAlarm:async t => { alarmAt = t; } },
   blockConcurrencyWhile:fn => fn(), getWebSockets:() => [], acceptWebSocket() {} };
 const sent = []; let reply = null;
-const env = { KOUZINA_PRODUCER_NIF:'B99999999', KOUZINA_PRODUCER_NAME:'QuAI Labs SL', AEAT_CERT:{ fetch:async (url, init) => { sent.push({ url, body:init.body }); if (reply instanceof Error) throw reply; return new Response(reply, { status:200 }); } } };
+const env = { KOUZINA_PRODUCER_NIF:'B99999997', KOUZINA_PRODUCER_NAME:'QuAI Labs SL', AEAT_CERT:{ fetch:async (url, init) => { sent.push({ url, body:init.body }); if (reply instanceof Error) throw reply; return new Response(reply, { status:200 }); } } };
 const room = new RestaurantRoom(ctx, env); await room.ready;
 const call = async (path, body) => { const r = await room.fetch(new Request(`https://x${path}`, body ? { method:'POST', body:JSON.stringify(body) } : {})); return r.json(); };
-await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'B12345678', legalName:'El Rincón & Cía SL', tradeName:'El Rincón' } });
+await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'B12345674', legalName:'El Rincón & Cía SL', tradeName:'El Rincón' } });
 const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date());
 for (const [id, total] of [['o1', 3], ['o2', 12.5]]) {
   await call('/api/action', { type:'order.create', order:{ id, tableId:'B1', total, source:'staff', items:[{ itemId:'cafe', name:'Café <doble>', qty:1, lineTotal:total }] } });
@@ -43,7 +43,7 @@ assert.deepEqual(room.state.vfQueue, [n1, n2]);
 assert.ok(alarmAt !== null, 'se programa la alarma');
 
 // XML bien formado y con los datos clave
-const xml = buildSubmission([store.get(`inv:${n1}`), store.get(`inv:${n2}`)], { obligado:room.state.fiscal, producer:{ nif:'B99999999', name:'QuAI Labs SL' }, installationId:'KH-1' });
+const xml = buildSubmission([store.get(`inv:${n1}`), store.get(`inv:${n2}`)], { obligado:room.state.fiscal, producer:{ nif:'B99999997', name:'QuAI Labs SL' }, installationId:'KH-1' });
 execFileSync('python3', ['-c', 'import sys,xml.dom.minidom as m; m.parseString(sys.stdin.buffer.read())'], { input:xml });
 assert.match(xml, /<sum1:PrimerRegistro>S<\/sum1:PrimerRegistro>/);
 assert.match(xml, new RegExp(`<sum1:RegistroAnterior>.*<sum1:NumSerieFactura>${n1}</sum1:NumSerieFactura>`));
