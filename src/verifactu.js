@@ -105,6 +105,26 @@ export function normalizeFiscal(input = {}, previous = {}) {
   f.enabled = f.enabled === true;
   return f;
 }
+// Destinatario de una factura completa (F1): NIF español (con su letra) o,
+// para clientes extranjeros, documento del país (pasaporte, NIF-IVA…).
+export const ID_TYPES = { '02': 'NIF-IVA (UE)', '03': 'Pasaporte', '04': 'Documento oficial del país', '06': 'Otro documento' };
+export function normalizeCustomer(input) {
+  if (!input || typeof input !== 'object') return { error: 'Faltan los datos del cliente' };
+  const name = String(input.name || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const address = String(input.address || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+  if (!name) return { error: 'Falta el nombre o la razón social del cliente' };
+  if (!address) return { error: 'Falta la dirección del cliente' };
+  const country = String(input.country || 'ES').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2) || 'ES';
+  if (country === 'ES') {
+    const nif = String(input.nif || '').toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 9);
+    if (!nifValid(nif)) return { error: 'El NIF del cliente no es válido (revisa la letra)' };
+    return { customer: { name, address, country, nif } };
+  }
+  const idType = ID_TYPES[input.idType] ? input.idType : '03';
+  const id = String(input.nif || input.id || '').toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 20);
+  if (id.length < 3) return { error: 'Falta el número de documento del cliente' };
+  return { customer: { name, address, country, idType, id } };
+}
 export function defaultFiscal() {
   return { enabled:false, nif:'', legalName:'', tradeName:'', address:'', series:'T', defaultVatRate:10, entorno:'pruebas' };
 }
@@ -161,17 +181,19 @@ export function vatBreakdown(lines) {
 }
 
 // prev: { huella, numSerie, fecha } del último registro, o null si es el primero.
-export function createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds, discountPercent, prev }) {
+export function createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds, discountPercent, prev, customer = null, series }) {
+  const tipo = customer ? 'F1' : 'F2';
+  series = series || fiscal.series;
   const year = madridParts(now).year;
-  const numSerie = `${fiscal.series}${year}-${String(number).padStart(6, '0')}`;
+  const numSerie = `${series}${year}-${String(number).padStart(6, '0')}`;
   const fecha = fechaExpedicion(now);
   const desglose = vatBreakdown(lines);
   const cuotaTotal = amount(desglose.reduce((s, d) => s + d.cuota, 0));
   const importeTotal = amount(desglose.reduce((s, d) => s + d.total, 0));
   const ts = fechaHoraHuso(now);
-  const record = { nif: fiscal.nif, numSerie, fecha, tipo: 'F2', cuotaTotal, importeTotal, huellaAnterior: prev?.huella || '', fechaHoraHuso: ts };
+  const record = { nif: fiscal.nif, numSerie, fecha, tipo, cuotaTotal, importeTotal, huellaAnterior: prev?.huella || '', fechaHoraHuso: ts };
   return {
-    id: numSerie, numSerie, series: fiscal.series, number, year, issuedAt: now, fecha, tipo: 'F2',
+    id: numSerie, numSerie, series, number, year, issuedAt: now, fecha, tipo, ...(customer ? { customer } : {}),
     emisor: { nif: fiscal.nif, legalName: fiscal.legalName, tradeName: fiscal.tradeName, address: fiscal.address },
     lines, desglose, cuotaTotal: Number(cuotaTotal), importeTotal: Number(importeTotal),
     method: String(method || '').slice(0, 40), tableId, orderIds, discountPercent: Number(discountPercent) || 0,

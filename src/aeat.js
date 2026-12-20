@@ -31,7 +31,14 @@ export function xmlEscape(value) {
 const money = n => (Math.round(Number(n) * 100) / 100).toFixed(2);
 const el = (name, value) => `<sum1:${name}>${xmlEscape(value)}</sum1:${name}>`;
 
-// Un registro de alta (factura simplificada F2) en el formato de SuministroInformacion.xsd.
+// Factura completa (F1): el cliente va en Destinatarios, con NIF o, si es
+// extranjero, con IDOtro (país, tipo de documento y número).
+function destinatarios(c) {
+  if (!c) return '';
+  const id = c.nif ? el('NIF', c.nif) : '<sum1:IDOtro>' + el('CodigoPais', c.country) + el('IDType', c.idType) + el('ID', c.id) + '</sum1:IDOtro>';
+  return '<sum1:Destinatarios><sum1:IDDestinatario>' + el('NombreRazon', c.name) + id + '</sum1:IDDestinatario></sum1:Destinatarios>';
+}
+// Un registro de alta (factura simplificada F2 o completa F1) en el formato de SuministroInformacion.xsd.
 export function registroAltaXml(invoice, { producer, installationId }) {
   const v = invoice.verifactu;
   const desglose = invoice.desglose.map(d =>
@@ -55,6 +62,7 @@ export function registroAltaXml(invoice, { producer, installationId }) {
     (v.rechazoPrevio ? el('RechazoPrevio', v.rechazoPrevio) : '') +
     el('TipoFactura', invoice.tipo) +
     el('DescripcionOperacion', 'Servicio de hostelería') +
+    destinatarios(invoice.customer) +
     '<sum1:Desglose>' + desglose + '</sum1:Desglose>' +
     el('CuotaTotal', money(invoice.cuotaTotal)) +
     el('ImporteTotal', money(invoice.importeTotal)) +

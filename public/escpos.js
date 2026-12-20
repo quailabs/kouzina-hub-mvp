@@ -255,8 +255,11 @@
     const vat = invoice ? invoice.desglose.map(d => ({ rate:d.vatRate, base:d.base, cuota:d.cuota })) : vatOf(rows);
     const when = new Date(invoice?.issuedAt || sale.paidAt || Date.now());
     const table = invoice?.tableId || sale.tableId;
-    const pre = invoice ? ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
+    const c = invoice?.customer;
+    const pre = invoice ? [c ? 'FACTURA' : 'FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
     pre.push(`Fecha: ${stamp(when)}`);
+    // Factura completa: datos del cliente (destinatario).
+    if (c) pre.push('', 'Cliente:', c.name, c.nif ? `NIF ${c.nif}` : `${c.country} · Doc. ${c.id}`, c.address, '');
     pre.push(`Pago: ${invoice?.method || sale.method || '-'}`);
     const area = areaOf(tables, table);
     pre.push(table && table !== 'Para recoger' ? `Mesa: ${table}${area ? ` · ${area}` : ''}` : 'Para llevar');
