@@ -3,7 +3,7 @@ import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatc
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
-import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
+import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -58,6 +58,39 @@ function sanitizeOrderItem(item) {
     lineTotal:Math.max(0, Math.min(100000, round2(Number(item.lineTotal) || 0))), done:false };
 }
 function lineKey(line) { return JSON.stringify([line.itemId, line.modifiers || [], (line.courses || []).map(c => c.optionId)]); }
+// Alta, edición y baja de productos de la carta (también sin internet).
+function saveMenuItem(menu, action) {
+  const name = String(action.name || '').trim().slice(0, 80);
+  if (!name) return 'Invalid name';
+  const price = Math.round(Math.max(0, Math.min(100000, Number(action.price) || 0)) * 100) / 100;
+  const description = String(action.description || '').trim().slice(0, 300);
+  let cat = menu.find(c => c.id === action.categoryId);
+  if (!cat) {
+    const catName = String(action.categoryName || '').trim().slice(0, 40);
+    if (!catName) return 'Invalid category';
+    if (menu.length >= 40) return 'Too many categories';
+    let cid = catName.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
+    for (let n = 2; menu.some(c => c.id === cid); n++) cid = `${cid.replace(/-\d+$/, '')}-${n}`;
+    cat = { id:cid, name:catName, icon:'🍴', items:[] };
+    menu.push(cat);
+  }
+  let item = null, from = null;
+  for (const c of menu) { const found = c.items.find(i => i.id === action.id); if (found) { item = found; from = c; } }
+  if (!item) {
+    const id = String(action.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 60);
+    if (!id) return 'Invalid id';
+    if (menu.reduce((sum, c) => sum + c.items.length, 0) >= 500) return 'Too many items';
+    item = { id, name, price, description, modifiers:[] };
+    cat.items.push(item);
+  } else if (from !== cat) { from.items = from.items.filter(i => i !== item); cat.items.push(item); }
+  item.name = name; item.price = price; item.description = description;
+  if ([0, 4, 5, 10, 21].includes(Number(action.vatRate)) && action.vatRate !== '' && action.vatRate != null) item.vatRate = Number(action.vatRate); else delete item.vatRate;
+  return null;
+}
+function removeMenuItem(menu, id) {
+  for (const c of menu) { const before = c.items.length; c.items = c.items.filter(i => i.id !== id); if (c.items.length !== before) return null; }
+  return 'Menu item not found';
+}
 function paidItemsSummary(orders) {
   return orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
 }
@@ -397,7 +430,9 @@ export class RestaurantRoom {
         const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
         if(!Number.isFinite(gross) || gross<0) return 'Invalid account total';
         const alreadyPaid = this.state.paid.filter(p=>p.partial && ids.includes(p.id)).reduce((sum,p)=>sum+Number(p.total||0),0);
-        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now });
+        let customer = null;
+        if (action.customer && !courtesy) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
+        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now, customer });
         if (invoiceError) return invoiceError;
         this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),items:paidItemsSummary(orders)});
         for(const order of orders) this.consumeInventory(order);
@@ -408,7 +443,9 @@ export class RestaurantRoom {
         const index = this.state.orders.findIndex(item => item.id === action.id);
         if (index < 0) return 'Order not found';
         const pendingOrder = this.state.orders[index];
-        const invoiceError = this.issueInvoice({ orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
+        let customer = null;
+        if (action.customer) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
+        const invoiceError = this.issueInvoice({ customer, orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
         if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,items:paidItemsSummary([order])});
@@ -476,6 +513,8 @@ export class RestaurantRoom {
         }).filter(Boolean);
         break;
       }
+      case 'menu.item.save': { const error = saveMenuItem(this.state.menu, action); if (error) return error; break; }
+      case 'menu.item.remove': { const error = removeMenuItem(this.state.menu, String(action.id || '')); if (error) return error; this.state.recipes = (this.state.recipes || []).filter(r => r.menuItemId !== String(action.id)); break; }
       case 'menu.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
@@ -725,20 +764,23 @@ export class RestaurantRoom {
   // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
   // Devuelve un mensaje de error si la facturación está activa pero no se puede
   // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
-  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now }) {
+  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now, customer = null }) {
     const fiscal = this.state.fiscal;
+    if (customer && !fiscal?.enabled) return 'Para emitir factura con datos del cliente, activa la facturación en Configuración → Facturación';
     if (!fiscal?.enabled) return null;
-    if (!(Number(total) > 0)) return null;
+    if (!(Number(total) > 0)) return customer ? 'No se puede emitir una factura de 0 €' : null;
     const problems = fiscalProblems(fiscal);
     if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
     const menuItems = this.state.menu.flatMap(cat => cat.items || []);
     const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
     const lines = buildInvoiceLines(orders, Number(total), vatRateFor);
     const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
-    const counterKey = `${fiscal.series}${year}`;
+    // Las facturas completas (F1) llevan su propia serie: la de las simplificadas + «F».
+    const series = customer ? `${fiscal.series}F` : fiscal.series;
+    const counterKey = `${series}${year}`;
     const counters = this.state.invoiceCounters || (this.state.invoiceCounters = {});
     const number = (Number(counters[counterKey]) || 0) + 1;
-    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast });
+    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast, customer, series });
     counters[counterKey] = number;
     this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
     this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);

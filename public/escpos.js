@@ -24,8 +24,19 @@
       .replace(/€/g, 'EUR').replace(/[·•]/g, '-').replace(/[×]/g, 'x')
       .replace(/[^\x00-\x7E]/g, '?');
   }
+  // Impresoras chinas con el modo chino fijo en memoria (no hacen caso a FS .):
+  // se imprime en GBK, que tiene las vocales con tilde en minúscula y el €.
+  // Ocupan dos columnas; el resto se escribe sin tilde.
+  const GBK = { 'á':[0xa8,0xa2],'é':[0xa8,0xa6],'í':[0xa8,0xaa],'ó':[0xa8,0xae],'ú':[0xa8,0xb2],'ü':[0xa8,0xb9],'à':[0xa8,0xa4],'è':[0xa8,0xa8],'ì':[0xa8,0xac],'ò':[0xa8,0xb0],'ù':[0xa8,0xb4],'€':[0xa2,0xe3],'·':[0xa1,0xa4] };
+  let wideMode = false; // columnas de más en modo GBK, para alinear las tablas
+  const cols = text => { const t = String(text); if (!wideMode) return t.length; let n = 0; for (const ch of t.normalize('NFC')) n += GBK[ch] ? 2 : 1; return n; };
   function encodeText(text, codepage) {
     const clean = String(text || '').replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/•/g, '·');
+    if (codepage === 'gbk') {
+      const out = [];
+      for (const ch of clean.normalize('NFC')) out.push(...(GBK[ch] || [...new TextEncoder().encode(ch.codePointAt(0) < 0x80 ? ch : foldAscii(ch))]));
+      return out;
+    }
     const table = CODEPAGES[codepage];
     if (!table) return [...new TextEncoder().encode(foldAscii(clean))];
     const out = [];
@@ -46,8 +57,8 @@
   // con la página de códigos y el ancho de la estación de destino.
   // Números como en los tiques de bar: 12,50 (el símbolo va en el total).
   const num = value => Number(value || 0).toFixed(2).replace('.', ',');
-  const padR = (text, n) => String(text).slice(0, n).padEnd(n);
-  const padL = (text, n) => String(text).slice(-n).padStart(n);
+  const padR = (text, n) => { const t = String(text); return t + ' '.repeat(Math.max(0, n - cols(t))); };
+  const padL = (text, n) => { const t = String(text); return ' '.repeat(Math.max(0, n - cols(t))) + t; };
   // Tabla Producto · Ud. · PVP · Importe ajustada al ancho del papel. Los
   // nombres largos siguen en la línea de abajo, sin cortar las columnas.
   function tableLines(rows, width = 48) {
@@ -60,7 +71,7 @@
       const words = String(row.name || '').split(/\s+/);
       const chunks = []; let cur = '';
       for (const word of words) {
-        if ((cur ? cur + ' ' + word : word).length <= n - 1) cur = cur ? cur + ' ' + word : word;
+        if (cols(cur ? cur + ' ' + word : word) <= n - 1) cur = cur ? cur + ' ' + word : word;
         else { if (cur) chunks.push(cur); cur = word.slice(0, n - 1); }
       }
       chunks.push(cur);
@@ -102,20 +113,36 @@
     const codepage = options.codepage || 'cp858';
     const width = Number(options.width) || 32;
     const line = text => [...encodeText(text, codepage), 0x0a];
-    const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
+    // Las líneas largas (dirección, razón social) se parten por palabras.
+    const wrapped = text => {
+      const out = []; let cur = '';
+      for (const word of String(text ?? '').split(/\s+/)) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (cols(next) <= width) cur = next;
+        else { if (cur) out.push(cur); cur = word; while (cur.length > width) { out.push(cur.slice(0, width)); cur = cur.slice(width); } }
+      }
+      out.push(cur);
+      return out.flatMap(l => line(l));
+    };
+    // FS . desactiva el modo de caracteres chinos que traen de fábrica muchas
+    // impresoras (Premier, Xprinter…): sin esto, "é" se come la letra siguiente
+    // y salen caracteres chinos. En las Epson sin kanji se ignora.
+    // En modo GBK se activa el modo chino (FS &) en lugar de desactivarlo.
+    const bytes = [ESC, 0x40, ...(codepage === 'gbk' ? [0x1c, 0x26] : [0x1c, 0x2e]), ...selectCodepage(codepage)];
+    wideMode = codepage === 'gbk';
     if (logo && options.logo) bytes.push(...logoBytes(options.logo));
     bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
     if (bigTotal) bytes.push(GS, 0x21, 0x01);
     bytes.push(...line(header));
     if (bigTotal) bytes.push(GS, 0x21, 0x00);
     bytes.push(ESC, 0x45, 0x00);
-    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
+    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...wrapped(sub));
     // Comanda: la mesa en grande y subrayada, y el aviso ("MARCHAR YA").
     if (title) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x22, ...line(title), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
     if (note) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x11, ...line(note), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
     bytes.push(ESC, 0x61, 0x00);
     if (preLines?.length) bytes.push(0x0a);
-    for (const pre of preLines || []) bytes.push(...line(pre));
+    for (const pre of preLines || []) bytes.push(...wrapped(pre));
     if (!bigLines) bytes.push(...line('-'.repeat(width)));
     if (table) {
       const rows = tableLines(table, width);
@@ -128,6 +155,7 @@
       for (const item of lines || []) bytes.push(...line(item), 0x0a);
       bytes.push(GS, 0x21, 0x00);
       bytes.push(0x0a, 0x0a, 0x0a, GS, 0x56, 0x42, 0x00);
+      wideMode = false;
       return new Uint8Array(bytes);
     }
     for (const item of lines || []) bytes.push(...line(item));
@@ -137,9 +165,10 @@
       bytes.push(ESC, 0x61, 0x02, ESC, 0x45, 0x01, GS, 0x21, 0x11, ...line(`Total: ${money(total)}`), GS, 0x21, 0x00, ESC, 0x45, 0x00, ESC, 0x61, 0x00);
     } else if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
     if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
-    if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...line(foot)); bytes.push(ESC, 0x61, 0x00); }
+    if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...wrapped(foot)); bytes.push(ESC, 0x61, 0x00); }
     bytes.push(0x0a, 0x0a, 0x0a);
     bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
+    wideMode = false;
     return new Uint8Array(bytes);
   }
   // Código QR nativo ESC/POS (GS ( k, modelo 2), soportado por Epson TM y la
@@ -190,6 +219,11 @@
     };
   }
 
+  // Leyendas del pie, editables por el Owner en la estación Caja. Sin texto
+  // guardado se usa la de serie; con el campo vacío no se imprime nada.
+  const DEFAULT_SALE_FOOTER = 'IVA incluido\nGracias, vuelvan pronto';
+  const DEFAULT_ACCOUNT_FOOTER = 'Cuenta provisional\nNo válida como factura';
+  const footerLines = (text, fallback) => String(text ?? fallback).split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 6).map(l => l.slice(0, 120));
   // Reparte el total cobrado (con descuento) entre las líneas, como la factura.
   function allocate(rows, total) {
     const gross = rows.reduce((sum, r) => sum + r.total, 0);
@@ -209,7 +243,7 @@
   // Tique de caja al cobrar: logo, datos del local, mesa y forma de pago,
   // tabla de productos, desglose de IVA, total grande y despedida. Si el cobro
   // emitió factura simplificada, el mismo tique la incluye (número y QR).
-  function saleReceipt({ sale = {}, invoice = null, fiscal = {}, menu = [], tables = [] } = {}) {
+  function saleReceipt({ sale = {}, invoice = null, fiscal = {}, menu = [], tables = [], footerText } = {}) {
     const e = invoice?.emisor || fiscal || {};
     const defaultRate = [0,4,5,10,21].includes(Number(fiscal.defaultVatRate)) ? Number(fiscal.defaultVatRate) : 10;
     const items = (menu || []).flatMap(cat => cat.items || []);
@@ -221,15 +255,18 @@
     const vat = invoice ? invoice.desglose.map(d => ({ rate:d.vatRate, base:d.base, cuota:d.cuota })) : vatOf(rows);
     const when = new Date(invoice?.issuedAt || sale.paidAt || Date.now());
     const table = invoice?.tableId || sale.tableId;
-    const pre = invoice ? ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
+    const c = invoice?.customer;
+    const pre = invoice ? [c ? 'FACTURA' : 'FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
     pre.push(`Fecha: ${stamp(when)}`);
+    // Factura completa: datos del cliente (destinatario).
+    if (c) pre.push('', 'Cliente:', c.name, c.nif ? `NIF ${c.nif}` : `${c.country} · Doc. ${c.id}`, c.address, '');
     pre.push(`Pago: ${invoice?.method || sale.method || '-'}`);
     const area = areaOf(tables, table);
     pre.push(table && table !== 'Para recoger' ? `Mesa: ${table}${area ? ` · ${area}` : ''}` : 'Para llevar');
     const discount = Number(invoice?.discountPercent || sale.discountPercent || 0);
     const footer = [];
     if (invoice) footer.push('Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []));
-    footer.push('IVA incluido', fiscal.receiptFooter || 'Gracias, vuelvan pronto');
+    footer.push(...footerLines(footerText, DEFAULT_SALE_FOOTER));
     return {
       logo:true,
       header:e.tradeName || e.legalName || 'Kouzina Hub',
@@ -250,5 +287,5 @@
     return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
   }
 
-  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
+  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
 });

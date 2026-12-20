@@ -37,6 +37,7 @@ try {
   assert.equal(jobs.length, 2, 'tique de caja impreso por la única impresora');
   const t = jobs[1];
   for (const text of ['Producto', 'Importe', 'Ensalada de la casa', '7,00', '14,00', 'Base imp.', '10,00 %', 'Total base', 'Mesa: M2', 'Pago: Efectivo', 'Gracias, vuelvan pronto']) assert.ok(t.includes(Buffer.from(text)), `falta "${text}"`);
+  assert.ok(t.includes(Buffer.from([0x1b, 0x40, 0x1c, 0x2e])), 'desactiva el modo chino (FS .) para que las tildes salgan bien');
   assert.ok(t.includes(Buffer.from([0x1d, 0x76, 0x30, 0x00, 2, 0, 2, 0])), 'logo en mapa de bits');
   // Con el tique desactivado en Caja, cobrar no imprime nada.
   await api('/api/hub/hardware', { method: 'PUT', body: JSON.stringify([
