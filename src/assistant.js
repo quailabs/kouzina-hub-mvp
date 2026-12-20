@@ -5,6 +5,7 @@
 // Modelo: Workers AI por defecto (todo queda en Cloudflare). Con ASSISTANT_PROVIDER=muse usa
 // Muse Spark de Meta por su API compatible con OpenAI (MUSE_API_KEY). Ver docs/ASISTENTE.md.
 
+import { zinaRecommendations } from './zina.js';
 import { dishMargins, reorderSuggestions, dishesUsing, orderMessage, orderTotal } from './purchasing.js';
 
 export const GRAPH_VERSION = 'v27.0';
@@ -14,7 +15,7 @@ export const MUSE_URL = 'https://api.meta.ai/v1/chat/completions';
 export const APP_TEST_PHONE = '000000000000';
 const MAX_TOOL_ROUNDS = 4;
 
-export const SYSTEM_PROMPT = `Eres Kouzina, la asistente del restaurante {RESTAURANTE} dentro de Kouzina Hub. Hablas por WhatsApp con el dueño o el encargado.
+export const SYSTEM_PROMPT = `Eres Zina, la asistente del restaurante {RESTAURANTE} dentro de Kouzina Hub. Hablas por WhatsApp con el dueño o el encargado.
 
 Cómo respondes:
 - En español de España, breve y directo, como un buen encargado: 1 a 6 líneas. Sin Markdown complejo; puedes usar *negrita* de WhatsApp y viñetas con "•".
@@ -28,6 +29,7 @@ Qué puedes hacer:
 - Subidas de precio de ingredientes y platos afectados (alertas_precio).
 - Stock bajo y qué conviene pedir (stock_bajo).
 - Pedidos a proveedores: consultar (pedidos_compra) y preparar uno nuevo (preparar_pedido).
+- Recomendaciones de negocio: qué subir de precio, qué promocionar o quitar de la carta, qué pedir, qué caduca, mermas y descuadres (recomendaciones). Úsala cuando pregunten "¿qué me recomiendas?", "¿cómo voy?" o "¿qué hago esta semana?".
 - Marcar un plato como agotado o volver a mostrarlo en la carta QR (cambiar_disponibilidad).
 
 Reglas para acciones:
@@ -45,6 +47,7 @@ export const TOOLS = [
   { name:'stock_bajo', description:'Productos por debajo del mínimo o sin cobertura hasta la próxima entrega, agrupados por proveedor, con la cantidad sugerida.', parameters:{ type:'object', properties:{}, required:[] } },
   { name:'pedidos_compra', description:'Pedidos a proveedores con su estado (borrador, enviado, recibido, con incidencias).', parameters:{ type:'object', properties:{ estado:{ type:'string', enum:['draft','sent','received','partial','cancelled','todos'] } }, required:[] } },
   { name:'preparar_pedido', description:'Prepara un pedido a un proveedor (queda pendiente de confirmación). Sin líneas, usa lo sugerido por stock bajo para ese proveedor.', parameters:{ type:'object', properties:{ proveedor:{ type:'string' }, lineas:{ type:'array', items:{ type:'object', properties:{ producto:{ type:'string' }, cantidad:{ type:'number' }, unidad:{ type:'string' } }, required:['producto','cantidad'] } }, fecha_entrega:{ type:'string', description:'YYYY-MM-DD, opcional' } }, required:['proveedor'] } },
+  { name:'recomendaciones', description:'Recomendaciones de Zina para el dueño, ordenadas por prioridad e impacto en euros: precios, carta (ingeniería de menú), compras, caducidades, mermas, recuentos y ventas.', parameters:{ type:'object', properties:{ area:{ type:'string', enum:['todas','Márgenes','Carta','Compras','Inventario','Ventas'] } }, required:[] } },
   { name:'cambiar_disponibilidad', description:'Marca un plato como agotado (disponible=false) o lo vuelve a mostrar (true). Queda pendiente de confirmación.', parameters:{ type:'object', properties:{ plato:{ type:'string' }, disponible:{ type:'boolean' } }, required:['plato','disponible'] } }
 ];
 const openAiTools = TOOLS.map(t => ({ type:'function', function:t }));
@@ -94,6 +97,11 @@ export function runTool(name, args, state, now = Date.now()) {
     const order = { id:`po-${now}`, supplier:label, lines, note:'', deliveryDate:/^\d{4}-\d{2}-\d{2}$/.test(args.fecha_entrega || '') ? args.fecha_entrega : '', source:'assistant' };
     const summary = `Pedido a ${label}: ${lines.map(l => `${l.qty} ${l.unit} de ${l.name}`).join(', ')}${order.deliveryDate ? `, entrega ${order.deliveryDate}` : ''} (aprox. ${orderTotal(lines)} € sin IVA)`;
     return { pendienteDeConfirmar:true, resumen:summary, _pending:{ summary, actions:[{ type:'purchase.create', order }], kind:'purchase', supplierPhone:supplier?.phone || '', message:orderMessage({ ...order, createdAt:now }) } };
+  }
+  if (name === 'recomendaciones') {
+    const all = zinaRecommendations(state, now);
+    const list = args.area && args.area !== 'todas' ? all.filter(r => r.area === args.area) : all;
+    return { recomendaciones:list.slice(0, 8).map(({ action, ...r }) => r) };
   }
   if (name === 'cambiar_disponibilidad') {
     const items = (state.menu || []).flatMap(c => c.items || []);

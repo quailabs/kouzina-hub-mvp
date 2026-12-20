@@ -27,8 +27,10 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Worker API con Durable Object SQLite para estado persistente y difusión en tiempo real por WebSocket entre dispositivos.
 - Los QR se generan mediante un servicio externo de imágenes QR; sustituirlo por generación local o un proveedor propio antes de una operación con requisitos estrictos de privacidad/disponibilidad.
 
-- Compras y márgenes: margen por plato, alertas de subida de precio, proveedores, pedidos y recepción con foto del albarán comparada con el pedido.
-- Asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
+- Compras y márgenes: margen y escandallo por plato (con rendimiento), PVP sugerido, ingeniería de menú, alertas de subida de precio, proveedores, pedidos por WhatsApp o correo (los envía el usuario), albaranes por foto (con o sin pedido), mermas y recuentos.
+- IA con la clave del propio restaurante (Claude, OpenAI o Gemini) en Configuración › IA. Ver [docs/BACKOFFICE.md](docs/BACKOFFICE.md).
+- Zina recomienda al dueño qué hacer (precios, carta, compras, caducidades, mermas, descuadres) a partir de sus datos.
+- Zina, asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
 - Tarjeta de fidelidad (Marketing): tarjeta de sellos anónima en el móvil, Apple Wallet y Google Wallet, sellado en caja con QR o código, y avisos push de ofertas. Ver [docs/FIDELIDAD.md](docs/FIDELIDAD.md).
 - Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
 

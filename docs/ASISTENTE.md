@@ -1,4 +1,4 @@
-# Asistente de Kouzina Hub por WhatsApp
+# Zina, la asistente de Kouzina Hub por WhatsApp
 
 El dueño o el encargado escriben al número de WhatsApp del restaurante y el asistente responde con los datos de Kouzina Hub: ventas, márgenes por plato, subidas de precio, stock bajo y pedidos. También **prepara** acciones (un pedido a un proveedor, marcar un plato como agotado) que solo se ejecutan cuando el usuario contesta **SÍ**.
 
@@ -25,7 +25,7 @@ Situación de Muse en la UE (diciembre de 2026):
    - `npx wrangler secret put WHATSAPP_VERIFY_TOKEN`: una palabra que elijas tú.
    - Como variables: `WHATSAPP_PHONE_NUMBER_ID` y `WHATSAPP_SHOP` (el restaurante al que responde ese número, por ejemplo `el-rincon`).
 3. En Meta › WhatsApp › Configuración › Webhook: URL `https://<tu-worker>/api/whatsapp/webhook`, token de verificación = `WHATSAPP_VERIFY_TOKEN`, y suscríbete al campo `messages`. El webhook no pide la contraseña de staging, porque va firmado por Meta.
-4. En Kouzina Hub › Compras y márgenes › Asistente por WhatsApp, añade los **números autorizados**. El asistente ignora cualquier otro número.
+4. En Kouzina Hub › Compras y márgenes › Zina por WhatsApp, añade los **números autorizados**. El asistente ignora cualquier otro número.
 5. Desde ese mismo panel puedes probar el asistente sin WhatsApp.
 
 Limitaciones: solo texto (los audios y las fotos se contestan con un aviso). WhatsApp solo permite responder durante 24 h desde el último mensaje del usuario. El pedido no se envía solo al proveedor: queda creado en Compras y el asistente devuelve un enlace `wa.me` para enviarlo.
@@ -35,7 +35,7 @@ Limitaciones: solo texto (los audios y las fotos se contestan con un aviso). Wha
 Está en `SYSTEM_PROMPT` de `src/assistant.js`. `{RESTAURANTE}` y `{HOY}` se rellenan en cada mensaje:
 
 ```
-Eres Kouzina, la asistente del restaurante {RESTAURANTE} dentro de Kouzina Hub. Hablas por WhatsApp con el dueño o el encargado.
+Eres Zina, la asistente del restaurante {RESTAURANTE} dentro de Kouzina Hub. Hablas por WhatsApp con el dueño o el encargado.
 
 Cómo respondes:
 - En español de España, breve y directo, como un buen encargado: 1 a 6 líneas. Sin Markdown complejo; puedes usar *negrita* de WhatsApp y viñetas con "•".

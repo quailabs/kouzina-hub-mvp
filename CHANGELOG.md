@@ -1,3 +1,12 @@
+# Back-office tipo haddock: albaranes, inventario, escandallos, pedidos y Zina
+- **IA con la clave del restaurante**: Configuración › IA permite poner una clave de Claude (Anthropic), OpenAI o Gemini y elegir el modelo. Se prueba al guardar, se guarda fuera del estado (nunca llega a tablets ni a la carta) y la usan la lectura de albaranes, etiquetas y botellas, Insights y el análisis de Zina. Sin clave se sigue usando Workers AI.
+- **Albaranes sin pedido**: foto → la IA transcribe proveedor, número, fecha y líneas → se asigna cada línea a un producto (o se crea uno nuevo) → suma existencias, actualiza costes (con conversión g/kg, ml/l) y avisa de subidas. Histórico de albaranes y compras del mes por proveedor. Las recepciones de pedidos también quedan en el histórico.
+- **Inventario**: valor del stock, mermas con motivo y coste, recuentos con la diferencia frente al stock teórico en euros, stock mínimo, proveedor y rendimiento (%) por producto.
+- **Escandallos**: el coste de cada ingrediente tiene en cuenta el rendimiento y las unidades (g, kg, ml, cl, l, botellas por ml). Detalle del escandallo por plato, PVP sugerido para el food cost objetivo, y **cada venta descuenta del stock los ingredientes de su receta**.
+- **Ingeniería de menú** (30 días): estrella, caballo de batalla, puzzle y perro según lo que se vende y lo que deja.
+- **Pedidos**: mensaje con el nombre del contacto y del local y la fecha de entrega en palabras; botones WhatsApp (también sin número guardado) y Correo con asunto; el usuario lo envía desde su móvil. Proveedores con contacto, días de pedido y pedido mínimo; «Repetir» un pedido anterior.
+- **Zina** (antes «el asistente»): recomendaciones al dueño con datos reales, ordenadas por prioridad e impacto en euros (food cost alto y PVP sugerido, qué promocionar o quitar de la carta, subidas de precio, qué pedir hoy y pedido mínimo, pedidos sin recibir, caducidades, exceso de stock, mermas, descuadres de recuento, tendencia de ventas y compras frente a ventas). Panel en Compras y márgenes, «Pedir análisis a Zina» con la IA configurada y herramienta `recomendaciones` en WhatsApp.
+
 # Tarjeta de fidelidad: enlace público
 - Nueva página `/tarjeta?shop=<local>` para los clientes, sin login del equipo ni contraseña de staging. El QR de Marketing apunta a ella.
 - En staging quedan fuera de la contraseña solo las rutas del cliente (`/api/loyalty/public|join|card|pkpass|google`), `/wallet/` y `/media/`. Sellar, canjear, clientes y avisos siguen protegidos.
