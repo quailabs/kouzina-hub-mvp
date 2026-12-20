@@ -147,7 +147,10 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   if (!(await storage.get('__printed'))) for (const o of room.state.orders || []) printed.add(o.id);
 
   async function printToStation(stationId, payload) {
-    const st = loadHardware().find(s => s.id === stationId);
+    // Con una sola impresora configurada, se usa para todo (comandas, cuentas, facturas).
+    const all = loadHardware();
+    const known = ['cash', 'kitchen', 'bar'].includes(stationId);
+    const st = known ? [all.find(s => s.id === stationId), ...['cash', 'kitchen', 'bar'].map(id => all.find(s => s.id === id))].find(s => s?.enabled) : all.find(s => s.id === stationId);
     if (!st?.enabled) return { ok: false, error: `la estación ${stationId} no está configurada en el servidor` };
     // Con el diálogo de imprimir, imprime la tablet u ordenador que hace la acción, no el servidor.
     if (st.connection === 'browser') return { ok: false, browser: true, error: 'esta estación imprime desde el diálogo de imprimir del dispositivo' };
@@ -182,7 +185,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     // 3) Factura simplificada impresa al emitirse.
     for (const numSerie of invoices) {
       const invoice = (room.state.invoices || []).find(i => i.numSerie === numSerie);
-      if (invoice && loadHardware().find(s => s.id === 'cash')?.enabled) await printToStation('cash', Escpos.invoiceTicket(invoice));
+      if (invoice && loadHardware().some(s => s.enabled)) await printToStation('cash', Escpos.invoiceTicket(invoice));
     }
   }
   async function applyAction(action) {

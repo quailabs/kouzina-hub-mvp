@@ -723,7 +723,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     return job;
   }
   async function sendNow(stationId, payload, { interactive, silent }) {
-    const config = getHardwareConfig().find(item => item.id === stationId);
+    // Con una sola impresora configurada, se usa para todo (comandas, cuentas, facturas).
+    const hw = getHardwareConfig();
+    const config = [hw.find(item => item.id === stationId), ...['cash', 'kitchen', 'bar'].map(id => hw.find(item => item.id === id))].find(item => item?.enabled) || hw.find(item => item.id === stationId);
     if (config?.enabled && config.connection === 'browser') {
       // El cajón necesita una impresora de tiques: con el diálogo de imprimir no se puede abrir.
       if (payload instanceof Uint8Array) return false;
@@ -811,7 +813,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     for (const numSerie of numSeries) {
       const invoice = (state.invoices || []).find(inv => inv.numSerie === numSerie);
       if (!invoice) continue;
-      if (cash?.enabled) printInvoice(invoice);
+      if (cash?.enabled || getHardwareConfig().some(item => item.enabled)) printInvoice(invoice);
       else toast(`Factura ${numSerie} emitida. Configura la impresora de Caja para imprimirla.`);
     }
   }
