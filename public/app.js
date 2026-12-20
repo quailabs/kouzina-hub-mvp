@@ -158,7 +158,7 @@
 
   const VIEW_GROUPS = {
     stock: [{ id: 'inventory', label: 'Inventario + IA' }, { id: 'purchasing', label: 'Compras y márgenes' }],
-    config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }]
+    config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }, { id: 'ai', label: 'IA' }]
   };
   const lastSubView = {};
   function groupOf(id) { return Object.keys(VIEW_GROUPS).find(g => VIEW_GROUPS[g].some(sub => sub.id === id)); }
@@ -201,6 +201,7 @@
     else if (view === 'marketing' && edition === 'owner') window.KouzinaLoyalty?.renderMarketing($('#main'));
     else if (view === 'hardware' && edition === 'owner') renderHardware();
     else if (view === 'fiscal' && edition === 'owner') renderFiscal();
+    else if (view === 'ai' && edition === 'owner') renderAiSettings();
     else renderSalon();
     if (!customerMode && !loyaltyMode) renderSubnav();
     if (!customerMode) setTimeout(autoPrintKitchen, 0);
@@ -267,19 +268,7 @@
   }
 
   function recipeCost(recipe, inventory=state.inventory) {
-    return (recipe.ingredients||[]).reduce((sum,line)=>{
-      const item=inventory.find(i=>i.id===line.inventoryId);
-      if(!item) return sum;
-      const baseUnit=String(item.costUnit||item.unit||'g').toLowerCase();
-      const recipeUnit=String(line.unit||baseUnit).toLowerCase();
-      let factor=1;
-      if(['kg','kilogramo','kilogramos'].includes(baseUnit)&&['g','gramo','gramos'].includes(recipeUnit)) factor=0.001;
-      else if(['l','lt','litro','litros'].includes(baseUnit)&&['ml','mililitro','mililitros'].includes(recipeUnit)) factor=0.001;
-      else if(baseUnit!==recipeUnit) return sum;
-      const unitCost=Number(item.unitCost??item.costPerUnit??0);
-      const qty=Number(line.quantity||0);
-      return sum+qty*factor*unitCost;
-    },0);
+    return (recipe.ingredients||[]).reduce((sum,line)=>sum+(lineCostClient(line,inventory)||0),0);
   }
   function recipeAllergens(recipe) {
     return [...new Set((recipe.ingredients||[]).flatMap(line=>{
@@ -971,11 +960,19 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   function renderInventory() {
     const items = state.inventory || [];
     const bottles = items.filter(i=>i.kind==='bottle');
+    loadBackoffice();
+    const value = items.reduce((t,i)=>t+itemValue(i),0);
+    const monthAgo = Date.now()-30*86400000;
+    const waste = (state.waste||[]).filter(w=>Number(w.at)>=monthAgo);
+    const wasteCost = waste.reduce((t,w)=>t+Number(w.cost||0),0);
+    const lastCount = (state.stockCounts||[])[0];
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
-      <div class="summary-strip"><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
+      <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="buy-count">☑ Recuento</button><button class="btn" data-action="buy-note-new">📷 Albarán</button><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>Valor en stock</span><strong>${money(value)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Mermas 30 días</span><strong>${money(wasteCost)}</strong></div><div class="summary-icon">🗑</div></div><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
       <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="inline-note"><span><strong>Guía rápida:</strong> 1) fotografía la etiqueta o factura; 2) revisa nombre, lote, cantidad y caducidad; 3) confirma antes de guardar. La lectura automática es una propuesta, no un registro definitivo.</span></div><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>Cámara del móvil o archivo · JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Cámara del móvil o archivo · estima el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div class="form-field"><label for="barcodeInput">Código de barras (EAN/UPC) ⓘ</label><div class="form-row"><input id="barcodeInput" inputmode="numeric" autocomplete="off" placeholder="Introduce o pega el código"><button class="btn" type="button" data-action="barcode-add">Añadir código</button></div><small class="mod-label">Se guarda como referencia; no consulta aún un catálogo externo.</small></div><div id="scanResult" class="scan-result" hidden></div></section>
-      <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${esc(i.unit||'unidades')} · ${Number(i.quantity||0)} ${esc(i.unit||'')}</small>${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
+      <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${fmtQty(i.quantity)} ${esc(i.unit||'unidades')}${itemValue(i)?` · ${money(itemValue(i))}`:''}${unitCostOf(i)?` · ${money(unitCostOf(i))}/${esc(i.costUnit||i.unit||'')}`:''}${i.supplier?` · ${esc(i.supplier)}`:''}${Number(i.yieldPct)>0&&Number(i.yieldPct)<100?` · rendimiento ${Number(i.yieldPct)} %`:''}</small>${Number(i.minStock)>0&&Number(i.quantity||0)<=Number(i.minStock)?`<small class="expiry-alert">Por debajo del mínimo (${fmtQty(i.minStock)} ${esc(i.unit||'')})</small>`:''}${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><div class="row-actions"><button class="btn btn-small" data-action="buy-waste" data-id="${esc(i.id)}">Merma</button><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
+      <div class="management-grid"><section class="panel"><div class="menu-section-head"><h2>Mermas</h2><span class="mod-label">${money(wasteCost)} en 30 días</span></div>${waste.length?waste.slice(0,10).map(w=>`<div class="demo-line"><span>${esc(w.name)} · ${fmtQty(w.qty)} ${esc(w.unit)} · ${esc(w.reason)}<br><small class="mod-label">${new Date(w.at).toLocaleDateString('es-ES')}${w.note?' · '+esc(w.note):''}</small></span><strong>${money(w.cost)}</strong></div>`).join(''):'<div class="empty-state">Sin mermas registradas. Pulsa «Merma» en un producto cuando se tire algo.</div>'}</section>
+      <section class="panel"><div class="menu-section-head"><h2>Recuentos</h2><span class="mod-label">${lastCount?'Último: '+new Date(lastCount.at).toLocaleDateString('es-ES'):'Sin recuentos'}</span></div>${lastCount?`<div class="inline-note ${lastCount.diffValue<0?'is-warn':''}"><span>Diferencia con el stock teórico: <strong>${money(lastCount.diffValue)}</strong>${lastCount.note?' · '+esc(lastCount.note):''}</span></div>${lastCount.lines.filter(l=>l.diff).sort((a,b)=>a.value-b.value).slice(0,8).map(l=>`<div class="demo-line"><span>${esc(l.name)}: ${fmtQty(l.expected)} → ${fmtQty(l.counted)} ${esc(l.unit)}</span><strong class="${l.value<0?'buy-bad-text':''}">${money(l.value)}</strong></div>`).join('')}`:'<div class="empty-state">Haz un recuento (por ejemplo, cada lunes o a fin de mes) para ver lo que falta frente a lo que se ha vendido.</div>'}</section></div>
       <section class="panel"><div class="menu-section-head"><h2>Insights IA</h2><span class="mod-label">Recomendaciones, no decisiones automáticas</span></div><p class="panel-intro">Cruza caducidades, frescura relativa, existencias y ventas para sugerir qué promocionar o comprar menos.</p><button class="btn btn-primary" data-action="generate-insights">✦ Generar recomendaciones</button><div id="insightsResult" class="insights-result"></div></section>`;
   }
 
@@ -1282,19 +1279,50 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   const STATUS_LABEL = { draft:'Borrador', sent:'Enviado', received:'Recibido', partial:'Recibido con incidencias', cancelled:'Cancelado' };
   const pct = n => n === null || n === undefined ? '—' : `${String(n).replace('.', ',')} %`;
 
+  // Unidades compatibles y rendimiento: mismo criterio que src/purchasing.js.
+  const UNIT_ALIAS = { kg:'kg', kilo:'kg', kilos:'kg', kilogramo:'kg', kilogramos:'kg', g:'g', gr:'g', gramo:'g', gramos:'g', l:'l', lt:'l', litro:'l', litros:'l', ml:'ml', mililitro:'ml', mililitros:'ml', cl:'cl', u:'u', ud:'u', uds:'u', unidad:'u', unidades:'u', 'ud.':'u', 'uds.':'u', pieza:'u', piezas:'u', botella:'u', botellas:'u', caja:'caja', cajas:'caja' };
+  const UNIT_BASE = { kg:['g', 1000], g:['g', 1], l:['ml', 1000], cl:['ml', 10], ml:['ml', 1], u:['u', 1] };
+  const normUnit = u => { const k = String(u || '').trim().toLowerCase(); return UNIT_ALIAS[k] || k; };
+  function convertQty(qty, from, to) { const a = normUnit(from), b = normUnit(to); if (a === b) return Number(qty) || 0; const x = UNIT_BASE[a], y = UNIT_BASE[b]; if (!x || !y || x[0] !== y[0]) return null; return (Number(qty) || 0) * x[1] / y[1]; }
+  const yieldFactor = item => { const y = Number(item?.yieldPct); return y > 0 && y < 100 ? 100 / y : 1; };
+  const unitCostOf = item => Number(item?.unitCost ?? item?.costPerUnit ?? 0) || 0;
+  function lineCostClient(line, inventory = state.inventory) { const item = inventory.find(i => i.id === line.inventoryId); if (!item) return null; const base = item.costUnit || item.unit || 'g'; const q = convertQty(line.quantity, line.unit || base, base); if (q === null) { const ml = convertQty(line.quantity, line.unit, 'ml'); return ml !== null && Number(item.totalMl) > 0 && normUnit(base) === 'u' ? ml / Number(item.totalMl) * unitCostOf(item) : null; } return q * unitCostOf(item) * yieldFactor(item); }
+  function itemValue(item) { const base = item.costUnit || item.unit, q = convertQty(item.quantity, item.unit || base, base); return q === null ? 0 : q * unitCostOf(item); }
+  const suggestedPrice = (cost, target, vat) => cost > 0 && target > 0 ? Math.ceil(cost / (target / 100) * (1 + vat / 100) * 10 - 1e-9) / 10 : null;
+  const KLASS = { estrella:['⭐ Estrella', 'is-clear'], caballo:['🐴 Caballo', 'is-pending'], puzzle:['🧩 Puzzle', 'is-pending'], perro:['🐶 Perro', 'buy-bad'] };
+  const WASTE_REASONS = ['Caducado', 'Estropeado', 'Error de cocina', 'Devolución de cliente', 'Rotura', 'Consumo personal', 'Otro'];
+
+  // Datos calculados en el servidor: recomendaciones de Zina, ingeniería de menú y compras del mes.
+  let backoffice = null, backofficeAt = 0, backofficeLoading = false, zinaAnalysis = null, aiConfig = null;
+  async function loadBackoffice(force = false) {
+    if (backofficeLoading || (!force && Date.now() - backofficeAt < 4000)) return;
+    backofficeLoading = true; backofficeAt = Date.now();
+    try {
+      const res = await fetch(`/api/backoffice?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' } });
+      if (!res.ok) throw new Error(res.status);
+      const data = await res.json(); const changed = JSON.stringify(data) !== JSON.stringify(backoffice); backoffice = data;
+      const typing = document.activeElement && $('#main')?.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+      if (changed && !typing && !$('#modalRoot')?.innerHTML && ['purchasing', 'inventory'].includes(view)) render();
+    } catch (_) { /* sin conexión: la pantalla sigue con lo calculado en el dispositivo */ }
+    backofficeLoading = false;
+  }
+
   function dishMarginsClient() {
     const target = Number(state.settings?.targetFoodCostPct ?? 30);
     const vatDefault = Number(state.fiscal?.defaultVatRate ?? 10);
+    const eng = Object.fromEntries((backoffice?.engineering?.rows || []).map(r => [r.id, r]));
     const rows = [];
     for (const cat of state.menu) for (const item of cat.items || []) {
       const recipe = (state.recipes || []).find(r => r.menuItemId === item.id);
       const price = Number(item.price) || 0;
       if (!recipe) { rows.push({ item, cat, price, status:'sin-receta' }); continue; }
-      const missing = (recipe.ingredients || []).filter(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); return !inv || !(Number(inv.unitCost ?? inv.costPerUnit) > 0); }).map(l => state.inventory.find(i => i.id === l.inventoryId)?.name || l.inventoryId);
+      const missing = (recipe.ingredients || []).filter(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); return !inv || !(unitCostOf(inv) > 0) || lineCostClient(l) === null; }).map(l => state.inventory.find(i => i.id === l.inventoryId)?.name || l.inventoryId);
       const cost = recipeCost(recipe) / Math.max(1, Number(recipe.servings) || 1);
-      const net = price / (1 + Number(item.vatRate ?? vatDefault) / 100);
+      const vat = Number(item.vatRate ?? vatDefault);
+      const net = price / (1 + vat / 100);
       const fc = net > 0 ? Math.round(cost / net * 1000) / 10 : null;
-      rows.push({ item, cat, price, net, cost, margin:net - cost, fc, missing, status: missing.length ? 'faltan-costes' : fc > target ? 'alto' : 'ok' });
+      rows.push({ item, cat, recipe, price, net, cost, margin:net - cost, fc, missing, vat, suggested: missing.length ? null : suggestedPrice(cost, target, vat), sold:eng[item.id]?.sold, klass:eng[item.id]?.klass,
+        status: missing.length ? 'faltan-costes' : fc > target ? 'alto' : 'ok' });
     }
     return { target, rows };
   }
@@ -1308,13 +1336,32 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     return Object.entries(groups).map(([supplier, lines]) => ({ supplier, lines }));
   }
   const supplierByName = name => (state.suppliers || []).find(s => s.name.toLowerCase() === String(name || '').toLowerCase());
+  const shopName = () => state.fiscal?.tradeName || state.fiscal?.name || '';
+  const fmtQty = n => String(Math.round((Number(n) || 0) * 100) / 100).replace('.', ',');
+  const fmtLongDate = iso => { if (!iso) return ''; const d = new Date(String(iso).slice(0, 10) + 'T12:00:00Z'); return isNaN(d) ? String(iso) : d.toLocaleDateString('es-ES', { weekday:'long', day:'numeric', month:'long', timeZone:'UTC' }); };
+  // Mismo texto que orderMessage() de src/purchasing.js. Lo envía el usuario desde su WhatsApp o su correo.
   function orderText(order) {
-    return `Hola ${order.supplier}, os hacemos el siguiente pedido:\n\n${order.lines.map(l => `• ${l.qty} ${l.unit} de ${l.name}`).join('\n')}${order.deliveryDate ? `\n\nEntrega: ${order.deliveryDate}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\nGracias.`;
+    const sup = supplierByName(order.supplier), shopLabel = shopName();
+    const hello = sup?.contact ? `Hola ${sup.contact.split(' ')[0]}` : `Hola${order.supplier ? ' ' + order.supplier : ''}`;
+    return `${hello}, os hacemos el siguiente pedido${shopLabel ? ' para ' + shopLabel : ''}:\n\n${order.lines.map(l => `• ${fmtQty(l.qty)} ${l.unit} de ${l.name}`).join('\n')}${order.deliveryDate ? `\n\nEntrega: ${fmtLongDate(order.deliveryDate)}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\n¿Nos confirmáis, por favor? Gracias.`;
   }
+  const orderSubject = order => `Pedido${shopName() ? ' de ' + shopName() : ''}${order.deliveryDate ? ' para el ' + fmtLongDate(order.deliveryDate) : ''}`;
+  // Sin número guardado, wa.me deja elegir el contacto en el propio WhatsApp.
   const waLink = (phone, text) => `https://wa.me/${String(phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
   const mailLink = (email, subject, text) => `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
 
+  function renderZinaPanel() {
+    const recs = backoffice?.recommendations;
+    const prio = { 1:['Urgente', 'buy-bad'], 2:['Importante', 'is-pending'], 3:['Para saber', 'is-clear'] };
+    const body = !backoffice ? '<div class="empty-state">Cargando recomendaciones… (necesita conexión)</div>'
+      : !recs.length ? '<div class="empty-state">Todo en orden. Cuando haya recetas, costes y ventas, Zina te dirá qué subir, qué pedir y qué promocionar.</div>'
+      : recs.slice(0, 8).map(r => `<div class="supplier-demo zina-rec"><div><strong>${esc(r.title)}</strong><small>${esc(r.detail)}</small><small class="mod-label">${esc(r.area)}${r.impact > 0 ? ` · ${money(r.impact)} en juego` : ''}</small></div><div class="supplier-meta"><span class="allergen-status ${prio[r.priority][1]}">${prio[r.priority][0]}</span>${r.action?.type === 'recipe' ? ((state.recipes || []).some(x => x.menuItemId === r.action.menuItemId) ? `<button class="btn btn-small" data-action="buy-escandallo" data-menu-id="${esc(r.action.menuItemId)}">Ver escandallo</button>` : `<button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(r.action.menuItemId)}">Crear receta</button>`) : r.action?.type === 'order' ? `<button class="btn btn-small btn-primary" data-action="buy-order-for" data-supplier="${esc(r.action.supplier)}">Preparar pedido</button>` : ''}</div></div>`).join('') + (recs.length > 8 ? `<small class="mod-label">Y ${recs.length - 8} más. Pregúntale a Zina por WhatsApp: «¿qué me recomiendas?».</small>` : '');
+    return `<section class="panel management-section zina-panel"><div class="management-head"><div><h2>✦ Zina recomienda</h2><p class="panel-intro">Calculado con tus recetas, albaranes, mermas, recuentos y ventas. Ordenado por lo que más dinero mueve.</p></div><button class="btn btn-small" data-action="buy-zina-analysis">${zinaAnalysis === '…' ? 'Pensando…' : 'Pedir análisis a Zina'}</button></div>
+      ${zinaAnalysis && zinaAnalysis !== '…' ? `<div class="inline-note" style="white-space:pre-wrap">${esc(zinaAnalysis)}</div>` : ''}${body}</section>`;
+  }
+
   function renderPurchasing() {
+    loadBackoffice();
     const { target, rows } = dishMarginsClient();
     const costed = rows.filter(r => r.status === 'ok' || r.status === 'alto');
     const avgFc = costed.length ? Math.round(costed.reduce((s, r) => s + r.fc, 0) / costed.length * 10) / 10 : null;
@@ -1324,47 +1371,164 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const suggestions = reorderClient();
     const suppliers = state.suppliers || [];
     const knownNames = [...new Set([...suppliers.map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    const notes = state.deliveryNotes || [];
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const monthNotes = notes.filter(n => String(n.date).slice(0, 7) === monthKey);
+    const bySupplier = {}; monthNotes.forEach(n => { bySupplier[n.supplier || 'Sin proveedor'] = (bySupplier[n.supplier || 'Sin proveedor'] || 0) + Number(n.total || 0); });
     const statusCell = r => r.status === 'sin-receta' ? '<span class="allergen-status is-pending">Sin receta</span>' : r.status === 'faltan-costes' ? `<span class="allergen-status is-pending" title="${esc(r.missing.join(', '))}">Faltan costes</span>` : r.status === 'alto' ? '<span class="allergen-status buy-bad">Por encima del objetivo</span>' : '<span class="allergen-status is-clear">OK</span>';
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Edición Owner · Compras</div><h1 class="page-title">Compras y márgenes</h1><p class="page-subtitle">Margen real de cada plato, subidas de precio, pedidos a proveedores y recepción con foto del albarán.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button><button class="btn" data-view="menu">Recetas en Carta</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Compras</div><h1 class="page-title">Compras y márgenes</h1><p class="page-subtitle">Margen real de cada plato, albaranes, pedidos a proveedores por WhatsApp o correo, y lo que Zina te recomienda.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario</button><button class="btn btn-primary" data-action="buy-note-new">📷 Registrar albarán</button></div></div>
       <div class="summary-strip">
         <div class="summary-card"><div><span>Food cost medio</span><strong>${pct(avgFc)}</strong></div><div class="summary-icon">%</div></div>
         <div class="summary-card"><div><span>Platos por encima del ${target} %</span><strong>${rows.filter(r => r.status === 'alto').length}</strong></div><div class="summary-icon">!</div></div>
-        <div class="summary-card"><div><span>Subidas de precio</span><strong>${alerts.length}</strong></div><div class="summary-icon">↗</div></div>
+        <div class="summary-card"><div><span>Compras del mes</span><strong>${money(monthNotes.reduce((s, n) => s + Number(n.total || 0), 0))}</strong></div><div class="summary-icon">€</div></div>
         <div class="summary-card"><div><span>Pedidos abiertos</span><strong>${open.length}</strong></div><div class="summary-icon">▤</div></div>
       </div>
-      <section class="panel management-section"><div class="management-head"><div><h2>Margen por plato</h2><p class="panel-intro">Coste de la receta con el último precio de compra, sobre el precio sin IVA. Se actualiza solo cuando cambia un coste o llega un albarán.</p></div><div class="form-row" style="align-items:end"><div class="form-field"><label>Objetivo food cost (%)</label><input id="targetFoodCost" type="number" min="5" max="90" value="${target}" style="width:90px"></div><button class="btn btn-small" data-action="buy-target-save">Guardar</button></div></div>
-        <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Plato</th><th>PVP</th><th>Sin IVA</th><th>Coste</th><th>Margen</th><th>Food cost</th><th>Estado</th><th></th></tr></thead><tbody>
-        ${rows.map(r => `<tr><td><strong>${esc(r.item.name)}</strong><br><small class="mod-label">${esc(r.cat.name)}</small></td><td>${money(r.price)}</td><td>${r.net !== undefined ? money(r.net) : '—'}</td><td>${r.cost !== undefined ? money(r.cost) : '—'}</td><td>${r.margin !== undefined ? money(r.margin) : '—'}</td><td>${pct(r.fc)}</td><td>${statusCell(r)}</td><td><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(r.item.id)}">${r.status === 'sin-receta' ? 'Crear receta' : 'Receta'}</button></td></tr>`).join('')}
+      ${renderZinaPanel()}
+      <section class="panel management-section"><div class="management-head"><div><h2>Margen por plato</h2><p class="panel-intro">Coste del escandallo con el último precio de compra y el rendimiento de cada ingrediente, sobre el precio sin IVA. «Clase» cruza lo que se vende (30 días) con lo que deja: ⭐ estrella, 🐴 se vende mucho pero deja poco, 🧩 deja mucho pero se vende poco, 🐶 ni una cosa ni otra.</p></div><div class="form-row" style="align-items:end"><div class="form-field"><label>Objetivo food cost (%)</label><input id="targetFoodCost" type="number" min="5" max="90" value="${target}" style="width:90px"></div><button class="btn btn-small" data-action="buy-target-save">Guardar</button></div></div>
+        <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Plato</th><th>PVP</th><th>Coste</th><th>Margen</th><th>Food cost</th><th>PVP sugerido</th><th>Vendidos 30 d</th><th>Clase</th><th>Estado</th><th></th></tr></thead><tbody>
+        ${rows.map(r => `<tr><td><strong>${esc(r.item.name)}</strong><br><small class="mod-label">${esc(r.cat.name)}</small></td><td>${money(r.price)}</td><td>${r.cost !== undefined ? money(r.cost) : '—'}</td><td>${r.margin !== undefined ? money(r.margin) : '—'}</td><td>${pct(r.fc)}</td><td>${r.suggested ? `<span class="${r.suggested > r.price ? 'buy-bad-text' : ''}">${money(r.suggested)}</span>` : '—'}</td><td>${r.sold ?? '—'}</td><td>${r.klass ? `<span class="allergen-status ${KLASS[r.klass][1]}">${KLASS[r.klass][0]}</span>` : '—'}</td><td>${statusCell(r)}</td><td class="row-actions">${r.recipe ? `<button class="btn btn-small" data-action="buy-escandallo" data-menu-id="${esc(r.item.id)}">Escandallo</button>` : ''}<button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(r.item.id)}">${r.status === 'sin-receta' ? 'Crear receta' : 'Receta'}</button></td></tr>`).join('')}
         </tbody></table></div></section>
       <div class="management-grid">
-        <section class="panel"><div class="management-head"><div><h2>Subidas de precio</h2><p class="panel-intro">Cuando un ingrediente sube un 3 % o más (al editarlo o al recibir un albarán).</p></div></div>
-          ${alerts.length ? alerts.slice(0, 20).map(a => { const dishes = (state.recipes || []).filter(r => (r.ingredients || []).some(l => l.inventoryId === a.inventoryId)).map(r => findMenuItem(r.menuItemId)?.name).filter(Boolean); return `<div class="supplier-demo"><div><strong>${esc(a.name)} +${String(a.pct).replace('.', ',')} %</strong><small>${money(a.oldCost)} → ${money(a.newCost)} /${esc(a.unit)} · ${esc(a.source || '')} · ${new Date(a.at).toLocaleDateString('es-ES')}</small><small>${dishes.length ? 'Afecta a: ' + esc(dishes.join(', ')) : 'No se usa en ninguna receta'}</small></div><div class="supplier-meta"><button class="btn btn-small" data-action="buy-alert-dismiss" data-id="${esc(a.id)}">Visto</button></div></div>`; }).join('') : '<div class="empty-state">Sin subidas de precio registradas.</div>'}
-        </section>
-        <section class="panel"><div class="management-head"><div><h2>Pedidos sugeridos</h2><p class="panel-intro">Según stock mínimo, consumo semanal y plazo de entrega (configúralos en Informes).</p></div></div>
-          ${suggestions.length ? suggestions.map((g, i) => `<div class="supplier-demo"><div><strong>${esc(g.supplier)}</strong><small>${g.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small></div><div class="supplier-meta"><button class="btn btn-small btn-primary" data-action="buy-order-suggested" data-index="${i}">Crear pedido</button></div></div>`).join('') : '<div class="empty-state">Nada por pedir ahora mismo.</div>'}
+        <section class="panel"><div class="management-head"><div><h2>Pedidos sugeridos</h2><p class="panel-intro">Según stock mínimo, consumo semanal y plazo de entrega (configúralos en Inventario e Informes).</p></div></div>
+          ${suggestions.length ? suggestions.map((g, i) => `<div class="supplier-demo"><div><strong>${esc(g.supplier)}</strong><small>${g.lines.map(l => `${fmtQty(l.qty)} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small></div><div class="supplier-meta"><button class="btn btn-small btn-primary" data-action="buy-order-suggested" data-index="${i}">Crear pedido</button></div></div>`).join('') : '<div class="empty-state">Nada por pedir ahora mismo.</div>'}
           <button class="btn btn-small" data-action="buy-order-new" style="margin-top:10px">＋ Pedido manual</button>
         </section>
+        <section class="panel"><div class="management-head"><div><h2>Subidas de precio</h2><p class="panel-intro">Cuando un ingrediente sube un 3 % o más (al editarlo o al registrar un albarán).</p></div></div>
+          ${alerts.length ? alerts.slice(0, 20).map(a => { const dishes = (state.recipes || []).filter(r => (r.ingredients || []).some(l => l.inventoryId === a.inventoryId)).map(r => findMenuItem(r.menuItemId)?.name).filter(Boolean); return `<div class="supplier-demo"><div><strong>${esc(a.name)} +${String(a.pct).replace('.', ',')} %</strong><small>${money(a.oldCost)} → ${money(a.newCost)} /${esc(a.unit)} · ${esc(a.source || '')} · ${new Date(a.at).toLocaleDateString('es-ES')}</small><small>${dishes.length ? 'Afecta a: ' + esc(dishes.join(', ')) : 'No se usa en ninguna receta'}</small></div><div class="supplier-meta"><button class="btn btn-small" data-action="buy-alert-dismiss" data-id="${esc(a.id)}">Visto</button></div></div>`; }).join('') : '<div class="empty-state">Sin subidas de precio registradas.</div>'}
+        </section>
       </div>
-      <section class="panel management-section"><div class="management-head"><div><h2>Pedidos a proveedores</h2><p class="panel-intro">Envíalo por WhatsApp o email y, al llegar, compáralo con el albarán haciéndole una foto.</p></div></div>
-        ${orders.length ? orders.slice(0, 30).map(o => { const sup = supplierByName(o.supplier); return `<div class="supplier-demo buy-order"><div><strong>${esc(o.supplier || 'Sin proveedor')} · ${money(o.total)}</strong><small>${esc(STATUS_LABEL[o.status] || o.status)} · ${new Date(o.createdAt).toLocaleDateString('es-ES')}${o.source === 'assistant' ? ' · creado por WhatsApp' : ''}</small><small>${o.lines.map(l => `${l.qty} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small>${(o.incidents || []).length ? `<small class="buy-bad-text">⚠️ ${esc(o.incidents.join(' · '))}</small>` : ''}</div><div class="row-actions">
-          ${['draft', 'sent'].includes(o.status) ? `${sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="whatsapp">WhatsApp</a>` : ''}${sup?.email ? `<a class="btn btn-small" href="${esc(mailLink(sup.email, 'Pedido', orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="email">Email</a>` : ''}<button class="btn btn-small" data-action="buy-copy" data-id="${esc(o.id)}">Copiar texto</button>${o.status === 'draft' ? `<button class="btn btn-small" data-action="buy-mark-sent" data-id="${esc(o.id)}">Marcar enviado</button>` : ''}<button class="btn btn-small btn-primary" data-action="buy-receive" data-id="${esc(o.id)}">Recibir</button><button class="btn btn-small" data-action="buy-cancel" data-id="${esc(o.id)}">Cancelar</button>` : ''}
-          ${o.status === 'partial' && sup?.phone ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup.phone, o.claim || ('Hola ' + o.supplier + ', en el último pedido hemos encontrado estas diferencias:\n' + (o.incidents || []).map(t => '• ' + t).join('\n'))))}">Reclamar</a>` : ''}
+      <section class="panel management-section"><div class="management-head"><div><h2>Pedidos a proveedores</h2><p class="panel-intro">Kouzina Hub escribe el mensaje; tú lo mandas desde tu WhatsApp o tu correo. Al llegar, recíbelo con una foto del albarán.</p></div></div>
+        ${orders.length ? orders.slice(0, 30).map(o => { const sup = supplierByName(o.supplier); const below = sup?.minOrder > 0 && o.total < sup.minOrder; return `<div class="supplier-demo buy-order"><div><strong>${esc(o.supplier || 'Sin proveedor')} · ${money(o.total)}</strong><small>${esc(STATUS_LABEL[o.status] || o.status)} · ${new Date(o.createdAt).toLocaleDateString('es-ES')}${o.sentVia ? ' · enviado por ' + esc(o.sentVia === 'email' ? 'correo' : o.sentVia) : ''}${o.source === 'assistant' ? ' · creado por Zina' : ''}</small><small>${o.lines.map(l => `${fmtQty(l.qty)} ${esc(l.unit)} ${esc(l.name)}`).join(' · ')}</small>${below && ['draft', 'sent'].includes(o.status) ? `<small class="buy-bad-text">No llega al pedido mínimo de ${money(sup.minOrder)}</small>` : ''}${(o.incidents || []).length ? `<small class="buy-bad-text">⚠️ ${esc(o.incidents.join(' · '))}</small>` : ''}</div><div class="row-actions">
+          ${['draft', 'sent'].includes(o.status) ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup?.phone, orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="whatsapp" title="${sup?.phone ? 'Abre WhatsApp con el mensaje escrito' : 'Sin número guardado: elegirás el contacto en WhatsApp'}">WhatsApp</a><a class="btn btn-small" href="${esc(mailLink(sup?.email, orderSubject(o), orderText(o)))}" data-sent-order="${esc(o.id)}" data-via="email">Correo</a><button class="btn btn-small" data-action="buy-copy" data-id="${esc(o.id)}">Copiar texto</button>${o.status === 'draft' ? `<button class="btn btn-small" data-action="buy-mark-sent" data-id="${esc(o.id)}">Marcar enviado</button>` : ''}<button class="btn btn-small btn-primary" data-action="buy-receive" data-id="${esc(o.id)}">Recibir</button><button class="btn btn-small" data-action="buy-cancel" data-id="${esc(o.id)}">Cancelar</button>` : `<button class="btn btn-small" data-action="buy-repeat" data-id="${esc(o.id)}">Repetir</button>`}
+          ${o.status === 'partial' ? `<a class="btn btn-small" target="_blank" rel="noopener" href="${esc(waLink(sup?.phone, o.claim || ('Hola ' + o.supplier + ', en el último pedido hemos encontrado estas diferencias:\n' + (o.incidents || []).map(t => '• ' + t).join('\n'))))}">Reclamar</a>` : ''}
         </div></div>`; }).join('') : '<div class="empty-state">Todavía no hay pedidos.</div>'}
       </section>
-      <div class="management-grid">
-        <section class="panel"><div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">El WhatsApp y el email se usan para enviar pedidos y reclamaciones.</p></div></div>
-          <div class="management-table-wrap"><table class="management-table" style="min-width:520px"><thead><tr><th>Nombre</th><th>WhatsApp</th><th>Email</th></tr></thead><tbody>
-          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td></tr>`).join('')}
+      <section class="panel management-section"><div class="management-head"><div><h2>Albaranes</h2><p class="panel-intro">Cada albarán suma existencias y actualiza el coste de los ingredientes (y con él, el margen de los platos). Los que llegan sin pedido se registran con «Registrar albarán».</p></div><button class="btn btn-small btn-primary" data-action="buy-note-new">📷 Registrar albarán</button></div>
+        ${Object.keys(bySupplier).length ? `<div class="form-row" style="flex-wrap:wrap;gap:8px">${Object.entries(bySupplier).sort((a, b) => b[1] - a[1]).map(([n, v]) => `<span class="allergen-status is-clear">${esc(n)}: ${money(v)} este mes</span>`).join('')}</div>` : ''}
+        ${notes.length ? notes.slice(0, 15).map(n => `<div class="supplier-demo"><div><strong>${esc(n.supplier || 'Sin proveedor')}${n.number ? ' · nº ' + esc(n.number) : ''} · ${money(n.total)}</strong><small>${esc(n.date)}${n.orderId ? ' · de un pedido' : ' · sin pedido'}${n.source === 'foto' ? ' · leído de la foto' : ''}${n.declaredTotal && Math.abs(n.declaredTotal - n.total) > 0.05 ? ` · <span class="buy-bad-text">el albarán dice ${money(n.declaredTotal)}</span>` : ''}</small><small>${(n.lines || []).map(l => `${fmtQty(l.qty)} ${esc(l.unit)} ${esc(l.name)}${l.unitPrice ? ' a ' + money(l.unitPrice) : ''}`).join(' · ')}</small>${(n.incidents || []).length ? `<small class="buy-bad-text">⚠️ ${esc(n.incidents.join(' · '))}</small>` : ''}</div></div>`).join('') : '<div class="empty-state">Todavía no hay albaranes.</div>'}
+      </section>
+      <section class="panel management-section"><div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">El WhatsApp y el correo se usan para enviar pedidos y reclamaciones. Los días de pedido (L, M, X, J, V, S, D) y el pedido mínimo los usa Zina para avisarte.</p></div></div>
+          <div class="management-table-wrap"><table class="management-table" style="min-width:760px"><thead><tr><th>Nombre</th><th>Contacto</th><th>WhatsApp</th><th>Correo</th><th>Días de pedido</th><th>Mínimo €</th></tr></thead><tbody>
+          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="contact" value="${esc(s.contact || '')}" placeholder="Ana" style="width:100px"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel" style="width:130px"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td><td><input data-sup="orderDays" value="${esc(s.orderDays || '')}" placeholder="L, X, V" style="width:80px"></td><td><input data-sup="minOrder" type="number" min="0" step="1" value="${s.minOrder || ''}" style="width:70px"></td></tr>`).join('')}
           </tbody></table></div><button class="btn btn-small btn-primary" data-action="buy-suppliers-save" style="margin-top:10px">Guardar proveedores</button>
-        </section>
-        <section class="panel"><div class="management-head"><div><h2>Asistente por WhatsApp</h2><p class="panel-intro">Pregúntale por ventas, márgenes, stock o pídele que prepare un pedido. Solo responde a estos números.</p></div></div>
+      </section>
+      <div class="management-grid">
+        <section class="panel" style="grid-column:1/-1"><div class="management-head"><div><h2>Zina · tu asistente por WhatsApp</h2><p class="panel-intro">Pregúntale por ventas, márgenes, stock, qué te recomienda o pídele que prepare un pedido. Solo responde a estos números.</p></div></div>
           <div class="form-field"><label>Números autorizados (con prefijo, separados por coma)</label><input id="assistantPhones" value="${esc((state.settings?.assistantPhones || []).join(', '))}" placeholder="34600111222, 34600333444"></div>
           <button class="btn btn-small" data-action="buy-phones-save">Guardar números</button>
-          <div class="assistant-test">${assistantLog.map(m => `<div class="assistant-msg ${m.me ? 'is-me' : ''}">${esc(m.text)}</div>`).join('') || '<div class="mod-label">Pruébalo aquí: «¿cuánto vendimos ayer?», «¿qué plato tiene peor margen?», «prepara el pedido de la frutería».</div>'}</div>
+          <div class="assistant-test">${assistantLog.map(m => `<div class="assistant-msg ${m.me ? 'is-me' : ''}">${esc(m.text)}</div>`).join('') || '<div class="mod-label">Pruébalo aquí: «¿qué me recomiendas esta semana?», «¿qué plato tiene peor margen?», «prepara el pedido de la frutería».</div>'}</div>
           <div class="form-row"><input id="assistantInput" placeholder="Escribe como si fuera WhatsApp…" style="flex:1"><button class="btn btn-primary btn-small" data-action="buy-assistant-send">Enviar</button></div>
         </section>
       </div>`;
+  }
+
+  function openEscandallo(menuItemId) {
+    const item = findMenuItem(menuItemId), recipe = (state.recipes || []).find(r => r.menuItemId === menuItemId); if (!item || !recipe) return;
+    const row = dishMarginsClient().rows.find(r => r.item.id === menuItemId);
+    const servings = Math.max(1, Number(recipe.servings) || 1);
+    const lines = (recipe.ingredients || []).map(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); const c = lineCostClient(l); return { name:inv?.name || l.inventoryId, qty:l.quantity, unit:l.unit, yieldPct:Number(inv?.yieldPct) || 100, unitCost:inv ? `${money(unitCostOf(inv))}/${esc(inv.costUnit || inv.unit || '')}` : '—', cost:c === null ? null : c / servings }; });
+    const total = lines.reduce((s, l) => s + (l.cost || 0), 0);
+    showModal(`<div class="modal-head"><div><h2>Escandallo · ${esc(item.name)}</h2><p>${servings > 1 ? `Receta para ${servings} raciones; costes por ración.` : 'Coste por ración.'} Precios del último albarán.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Cantidad</th><th>Precio compra</th><th>Rendimiento</th><th>Coste</th><th>% del coste</th></tr></thead><tbody>
+      ${lines.sort((a, b) => (b.cost || 0) - (a.cost || 0)).map(l => `<tr><td>${esc(l.name)}</td><td>${fmtQty(l.qty)} ${esc(l.unit)}</td><td>${l.unitCost}</td><td>${l.yieldPct} %</td><td>${l.cost === null ? '<span class="buy-bad-text">sin coste</span>' : money(l.cost)}</td><td>${l.cost && total ? pct(Math.round(l.cost / total * 1000) / 10) : '—'}</td></tr>`).join('')}
+      <tr><td><strong>Total</strong></td><td></td><td></td><td></td><td><strong>${money(total)}</strong></td><td></td></tr></tbody></table></div>
+      <div class="summary-strip"><div class="summary-card"><div><span>PVP (con IVA)</span><strong>${money(row?.price)}</strong></div></div><div class="summary-card"><div><span>Margen por ración</span><strong>${money(row?.margin)}</strong></div></div><div class="summary-card"><div><span>Food cost</span><strong>${pct(row?.fc)}</strong></div></div><div class="summary-card"><div><span>PVP para el ${row ? dishMarginsClient().target : 30} %</span><strong>${row?.suggested ? money(row.suggested) : '—'}</strong></div></div></div>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar</button><button class="btn btn-primary" data-action="recipe-edit" data-menu-id="${esc(menuItemId)}">Editar receta</button></div>`, true);
+  }
+
+  // ── Albarán sin pedido ──
+  let noteDraft = null; // { supplier, number, date, lines:[{inventoryId,name,qty,unit,unitPrice,newItem}], reading, fromPhoto, declaredTotal }
+  function openNoteEditor() {
+    const d = noteDraft;
+    const names = [...new Set([...(state.suppliers || []).map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
+    const opts = sel => `<option value="">— Elegir producto —</option><option value="__new" ${sel === '__new' ? 'selected' : ''}>＋ Producto nuevo</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === sel ? 'selected' : ''}>${esc(inv.name)} (${esc(inv.unit || '')})</option>`).join('')}`;
+    const total = d.lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0);
+    showModal(`<div class="modal-head"><div><h2>Registrar albarán</h2><p>Hazle una foto y la IA lo transcribe; revisa cada línea y asígnala a un producto del inventario antes de guardar.</p></div><button class="icon-close" data-action="buy-note-close">×</button></div>
+      <div class="form-row"><label class="upload-card" style="min-height:70px">📷 <strong>${d.fromPhoto ? 'Repetir foto' : 'Foto del albarán'}</strong><small>Se lee con IA · necesita conexión</small><input type="file" accept="image/*" capture="environment" data-note-upload hidden></label>
+        <div class="form-field"><label>Proveedor</label><input id="noteSupplier" list="noteSupplierList" value="${esc(d.supplier)}"><datalist id="noteSupplierList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div>
+        <div class="form-field"><label>Nº de albarán</label><input id="noteNumber" value="${esc(d.number)}" style="width:110px"></div><div class="form-field"><label>Fecha</label><input id="noteDate" type="date" value="${esc(d.date)}"></div></div>
+      ${d.reading ? '<div class="inline-note">⏳ <span>Leyendo el albarán…</span></div>' : ''}
+      <div class="management-table-wrap"><table class="management-table"><thead><tr><th>En el albarán</th><th>Producto del inventario</th><th>Cantidad</th><th>Unidad</th><th>€/ud. sin IVA</th><th></th></tr></thead><tbody id="noteLines">
+      ${d.lines.map((l, i) => `<tr data-note-line="${i}"><td><input data-nl="name" value="${esc(l.name)}" placeholder="Nombre en el albarán" style="width:140px"></td><td><select data-nl="inventoryId" style="max-width:160px">${opts(l.newItem ? '__new' : l.inventoryId)}</select></td><td><input data-nl="qty" type="number" step="0.01" min="0" value="${l.qty || ''}" style="width:70px"></td><td><input data-nl="unit" value="${esc(l.unit || '')}" style="width:60px"></td><td><input data-nl="unitPrice" type="number" step="0.0001" min="0" value="${l.unitPrice || ''}" style="width:80px"></td><td><button class="btn btn-small" data-action="buy-note-line-remove" data-i="${i}">✕</button></td></tr>`).join('')}
+      </tbody></table></div>
+      <button class="btn btn-small" data-action="buy-note-line-add">＋ Línea</button>
+      <div class="inline-note"><span>Total calculado: <strong id="noteTotal">${money(total)}</strong>${d.declaredTotal ? ` · el albarán dice ${money(d.declaredTotal)}` : ''}</span></div>
+      <label class="check-row"><input id="noteUpdateCosts" type="checkbox" checked> Actualizar el coste de los ingredientes con estos precios (recalcula márgenes y avisa de subidas)</label>
+      <div class="modal-actions"><button class="btn" data-action="buy-note-close">Cancelar</button><button class="btn btn-primary" data-action="buy-note-save">Guardar albarán</button></div>`, true);
+  }
+  function syncNoteDraft() {
+    const d = noteDraft; if (!d || !$('#noteSupplier')) return;
+    d.supplier = $('#noteSupplier').value.trim(); d.number = $('#noteNumber').value.trim(); d.date = $('#noteDate').value;
+    d.lines = $$('[data-note-line]').map(row => { const sel = $('[data-nl="inventoryId"]', row).value; return { name:$('[data-nl="name"]', row).value.trim(), inventoryId: sel === '__new' ? '' : sel, newItem: sel === '__new', qty:Number($('[data-nl="qty"]', row).value) || 0, unit:$('[data-nl="unit"]', row).value.trim(), unitPrice:Number($('[data-nl="unitPrice"]', row).value) || 0 }; });
+  }
+  const normName = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  function guessInventory(name) {
+    const q = normName(name); if (!q) return null;
+    const words = q.split(' ').filter(w => w.length > 2);
+    let best = null, score = 0;
+    for (const inv of state.inventory) { const n = normName(inv.name); const s = n === q ? 1 : (n.includes(q) || q.includes(n)) ? 0.85 : (() => { const w = n.split(' ').filter(x => x.length > 2); const c = words.filter(x => w.includes(x)).length; return c ? c / Math.max(words.length, w.length) : 0; })(); if (s > score) { score = s; best = inv; } }
+    return score >= 0.5 ? best : null;
+  }
+  async function readNotePhoto(file) {
+    const d = noteDraft; if (!d || !file) return;
+    syncNoteDraft(); d.reading = true; openNoteEditor();
+    try {
+      const blob = await prepareMenuPhoto(file);
+      const base64 = await new Promise((resolve, reject) => { const fr = new FileReader(); fr.onload = () => resolve(String(fr.result).split(',')[1]); fr.onerror = reject; fr.readAsDataURL(blob); });
+      const res = await fetch(`/api/ai/albaran?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ image:base64, mimeType:blob.type || 'image/jpeg' }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+      const r = data.result || {};
+      d.fromPhoto = true; d.supplier = d.supplier || r.supplier || ''; d.number = r.number || d.number; if (/^\d{4}-\d{2}-\d{2}$/.test(r.date || '')) d.date = r.date; d.declaredTotal = r.totalAmount || null;
+      d.lines = (r.lines || []).map(l => { const inv = guessInventory(l.name); return { name:l.name, inventoryId:inv?.id || '', newItem:!inv, qty:Number(l.quantity) || 0, unit:l.unit || inv?.unit || 'unidades', unitPrice:Number(l.unitPrice) || (l.total && l.quantity ? Math.round(l.total / l.quantity * 10000) / 10000 : 0) }; });
+      toast(r.confidence === 'low' ? 'Leído con poca seguridad: revisa cantidades y precios.' : 'Albarán leído: revisa y guarda', r.confidence === 'low');
+    } catch (e) { toast(`No se pudo leer el albarán: ${e.message}`, true); }
+    d.reading = false; openNoteEditor();
+  }
+
+  // ── Inventario: mermas y recuento ──
+  function openWaste(id) {
+    const item = state.inventory.find(i => i.id === id); if (!item) return;
+    const bottle = item.kind === 'bottle';
+    showModal(`<div class="modal-head"><div><h2>Merma · ${esc(item.name)}</h2><p>Lo que se tira o no se vende. Se descuenta del stock y suma al coste de mermas.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-row"><div class="form-field"><label>Cantidad</label><input id="wasteQty" type="number" min="0" step="0.01" autofocus></div><div class="form-field"><label>Unidad</label><input id="wasteUnit" value="${esc(bottle ? 'ml' : item.unit || '')}" style="width:90px"></div>
+      <div class="form-field"><label>Motivo</label><select id="wasteReason">${WASTE_REASONS.map(r => `<option>${r}</option>`).join('')}</select></div></div>
+      <div class="form-field"><label>Nota (opcional)</label><input id="wasteNote" placeholder="Ej. cámara 2 sin frío"></div>
+      <small class="mod-label">Stock actual: ${bottle ? `${Number(item.remainingMl || 0)} ml` : `${fmtQty(item.quantity)} ${esc(item.unit || '')}`}${unitCostOf(item) ? ` · ${money(unitCostOf(item))}/${esc(item.costUnit || item.unit || '')}` : ''}</small>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-waste-save" data-id="${esc(id)}">Registrar merma</button></div>`);
+  }
+  function openCount() {
+    showModal(`<div class="modal-head"><div><h2>Recuento de inventario</h2><p>Cuenta lo que hay de verdad. Deja en blanco lo que no cuentes. La diferencia con el stock teórico (compras − ventas − mermas) se guarda en euros.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Producto</th><th>Teórico</th><th>Contado</th><th>Diferencia</th></tr></thead><tbody>
+      ${state.inventory.map(i => { const bottle = i.kind === 'bottle'; const exp = bottle ? Number(i.remainingMl || 0) : Number(i.quantity || 0); return `<tr><td>${esc(i.name)}</td><td>${fmtQty(exp)} ${esc(bottle ? 'ml' : i.unit || '')}</td><td><input type="number" min="0" step="0.01" data-count-id="${esc(i.id)}" data-expected="${exp}" style="width:90px"></td><td data-count-diff="${esc(i.id)}">—</td></tr>`; }).join('')}
+      </tbody></table></div>
+      <div class="form-field"><label>Nota</label><input id="countNote" placeholder="Ej. cierre de mes"></div>
+      <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-count-save">Guardar recuento</button></div>`, true);
+  }
+
+  // ── Configuración → IA ──
+  async function loadAiConfig() {
+    try { const res = await fetch(`/api/ai/config?shop=${encodeURIComponent(shop)}`); aiConfig = res.ok ? await res.json() : { error:`Error ${res.status}` }; }
+    catch (e) { aiConfig = { error:'Sin conexión' }; }
+    if (view === 'ai') render();
+  }
+  function renderAiSettings() {
+    if (!aiConfig) { loadAiConfig(); aiConfig = { loading:true }; }
+    const c = aiConfig, providers = c.providers || {};
+    const current = c.provider || 'anthropic';
+    $('#main').innerHTML = `
+      <div class="page-head"><div><div class="page-kicker">Configuración</div><h1 class="page-title">Inteligencia artificial</h1><p class="page-subtitle">Zina y la lectura de albaranes, etiquetas y botellas usan la IA que elijas, con tu propia clave. Pagas directamente a ese proveedor lo que uses.</p></div></div>
+      ${c.loading ? '<div class="empty-state">Cargando…</div>' : c.error ? `<div class="inline-note is-warn"><span>${esc(c.error)}</span></div>` : `
+      <section class="panel management-section"><div class="management-head"><div><h2>Estado</h2></div></div>
+        ${c.keySet ? `<div class="inline-note">✓ <span>Usando <strong>${esc(providers[c.provider]?.label || c.provider)}</strong> · modelo <code>${esc(c.model)}</code> · clave terminada en <code>…${esc(c.keyEnd)}</code></span></div>` : c.workersAi ? '<div class="inline-note"><span>Sin clave propia: se usa la IA de Cloudflare incluida (más limitada leyendo albaranes). Recomendado: pon una clave de Claude, OpenAI o Gemini.</span></div>' : '<div class="inline-note is-warn"><span>No hay IA configurada. Pon una clave para leer albaranes por foto y para los análisis de Zina.</span></div>'}
+      </section>
+      <section class="panel management-section"><div class="management-head"><div><h2>${c.keySet ? 'Cambiar' : 'Poner'} la clave</h2><p class="panel-intro">La clave se guarda solo en el servidor de tu restaurante. Nunca se envía a las tablets, a la carta ni a otros dispositivos. Al guardar se prueba con una petición mínima.</p></div></div>
+        <div class="form-row"><div class="form-field"><label>Proveedor</label><select id="aiProvider">${Object.entries(providers).map(([k, p]) => `<option value="${k}" ${k === current ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}</select></div>
+        <div class="form-field"><label>Modelo</label><input id="aiModel" value="${esc(c.provider === current && c.model ? c.model : providers[current]?.defaultModel || '')}" placeholder="${esc(providers[current]?.defaultModel || '')}"></div></div>
+        <div class="form-field"><label>Clave de la API</label><input id="aiKey" type="password" autocomplete="off" placeholder="${c.keySet ? 'Déjala en blanco para mantener la actual' : esc(providers[current]?.keyHint || '')}"><small class="mod-label">Consíguela en <a href="${esc(providers[current]?.keyUrl || '#')}" target="_blank" rel="noopener" id="aiKeyUrl">${esc(providers[current]?.keyUrl || '')}</a>. Recomendado: Claude o Gemini para leer albaranes escritos a mano.</small></div>
+        <div class="modal-actions" style="justify-content:flex-start"><button class="btn btn-primary" data-action="buy-ai-save">Probar y guardar</button>${c.keySet ? '<button class="btn" data-action="buy-ai-clear">Quitar clave</button>' : ''}</div>
+      </section>`}`;
   }
 
   function openOrderEditor(draft) {
@@ -1374,7 +1538,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="form-row"><div class="form-field"><label>Proveedor</label><input id="poSupplier" list="poSupplierList" value="${esc(draft.supplier || '')}"><datalist id="poSupplierList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Entrega</label><input id="poDelivery" type="date"></div></div>
       <div id="poLines">${lines.map((l, i) => `<div class="form-row po-line"><select data-po="inventoryId"><option value="">— Producto —</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === l.inventoryId ? 'selected' : ''}>${esc(inv.name)}</option>`).join('')}</select><input data-po="qty" type="number" min="0" step="0.1" value="${Number(l.qty) || ''}" placeholder="Cant." style="width:80px"><input data-po="unit" value="${esc(l.unit || 'unidades')}" style="width:90px"><input data-po="unitPrice" type="number" min="0" step="0.0001" value="${Number(l.unitPrice) || ''}" placeholder="€ pactado" style="width:100px"></div>`).join('')}</div>
       <button class="btn btn-small" data-action="buy-line-add">＋ Línea</button>
-      <div class="form-field"><label>Nota para el proveedor</label><input id="poNote" placeholder="Ej. entregar antes de las 10:00"></div>
+      <div class="form-field"><label>Nota para el proveedor</label><input id="poNote" value="${esc(draft.note || '')}" placeholder="Ej. entregar antes de las 10:00"></div>
       <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-order-save">Guardar pedido</button></div>`, true);
   }
   function readOrderLines() {
@@ -1438,6 +1602,55 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (a === 'buy-alert-dismiss') { await commit({ type:'priceAlert.dismiss', id:button.dataset.id }); return true; }
     if (a === 'buy-order-suggested') { const g = reorderClient()[Number(button.dataset.index)]; if (g) openOrderEditor({ supplier:g.supplier === 'Sin proveedor' ? '' : g.supplier, lines:g.lines }); return true; }
     if (a === 'buy-order-new') { openOrderEditor({ supplier:'', lines:[] }); return true; }
+    if (a === 'buy-order-for') { const g = reorderClient().find(x => x.supplier === button.dataset.supplier); openOrderEditor({ supplier:button.dataset.supplier === 'Sin proveedor' ? '' : button.dataset.supplier, lines:g?.lines || [] }); return true; }
+    if (a === 'buy-repeat') { const o = state.purchaseOrders.find(x => x.id === button.dataset.id); if (o) openOrderEditor({ supplier:o.supplier, lines:o.lines.map(l => ({ ...l, unitPrice:Number(state.inventory.find(i => i.id === l.inventoryId)?.costPerUnit) || l.unitPrice })), note:o.note }); return true; }
+    if (a === 'buy-escandallo') { openEscandallo(button.dataset.menuId); return true; }
+    if (a === 'buy-zina-analysis') {
+      zinaAnalysis = '…'; render();
+      try { const res = await fetch(`/api/ai/zina?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:'{}' }); const data = await res.json().catch(() => ({})); zinaAnalysis = res.ok ? data.analysis : `⚠️ ${data.error || 'Error ' + res.status}`; }
+      catch (e) { zinaAnalysis = '⚠️ Sin conexión: el análisis de Zina necesita internet.'; }
+      render(); return true;
+    }
+    if (a === 'buy-note-new') { noteDraft = { supplier:'', number:'', date:new Date().toISOString().slice(0, 10), lines:[{ name:'', inventoryId:'', qty:0, unit:'', unitPrice:0 }], reading:false, fromPhoto:false, declaredTotal:null }; openNoteEditor(); return true; }
+    if (a === 'buy-note-close') { noteDraft = null; closeModal(); return true; }
+    if (a === 'buy-note-line-add') { syncNoteDraft(); noteDraft.lines.push({ name:'', inventoryId:'', qty:0, unit:'', unitPrice:0 }); openNoteEditor(); return true; }
+    if (a === 'buy-note-line-remove') { syncNoteDraft(); noteDraft.lines.splice(Number(button.dataset.i), 1); openNoteEditor(); return true; }
+    if (a === 'buy-note-save') {
+      syncNoteDraft(); const d = noteDraft;
+      const lines = d.lines.map(l => { const inv = state.inventory.find(i => i.id === l.inventoryId); return { ...l, name:l.name || inv?.name || '', unit:l.unit || inv?.unit || 'unidades' }; }).filter(l => l.name && l.qty > 0);
+      if (!d.supplier) { toast('Indica el proveedor.', true); return true; }
+      if (!lines.length) { toast('Añade al menos una línea con cantidad.', true); return true; }
+      const loose = lines.filter(l => !l.inventoryId && !l.newItem);
+      if (loose.length) { toast(`Elige el producto del inventario para: ${loose.map(l => l.name).join(', ')}`, true); return true; }
+      const res = await commit({ type:'delivery.record', note:{ id:`alb-${Date.now()}`, supplier:d.supplier, number:d.number, date:d.date, lines, fromPhoto:d.fromPhoto, declaredTotal:d.declaredTotal, updateCosts:$('#noteUpdateCosts').checked } });
+      if (!res?.error) { noteDraft = null; closeModal(); toast('Albarán guardado · stock y costes actualizados'); loadBackoffice(true); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-waste') { openWaste(button.dataset.id); return true; }
+    if (a === 'buy-waste-save') {
+      const qty = Number($('#wasteQty').value) || 0; if (!qty) { toast('Indica la cantidad.', true); return true; }
+      const res = await commit({ type:'inventory.waste', id:`mer-${Date.now()}`, inventoryId:button.dataset.id, qty, unit:$('#wasteUnit').value.trim(), reason:$('#wasteReason').value, note:$('#wasteNote').value.trim() });
+      if (!res?.error) { closeModal(); toast('Merma registrada'); loadBackoffice(true); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-count') { openCount(); return true; }
+    if (a === 'buy-count-save') {
+      const counts = $$('[data-count-id]').filter(i => i.value !== '').map(i => ({ id:i.dataset.countId, qty:Number(i.value) }));
+      if (!counts.length) { toast('No has contado nada.', true); return true; }
+      const res = await commit({ type:'inventory.count', id:`cnt-${Date.now()}`, counts, note:$('#countNote').value.trim() });
+      if (!res?.error) { closeModal(); const c = state.stockCounts?.[0]; toast(c ? `Recuento guardado · diferencia ${money(c.diffValue)}` : 'Recuento guardado'); loadBackoffice(true); } else toast(res.serverError || 'No se pudo guardar', true);
+      return true;
+    }
+    if (a === 'buy-ai-save' || a === 'buy-ai-clear') {
+      const body = a === 'buy-ai-clear' ? { clear:true } : { provider:$('#aiProvider').value, model:$('#aiModel').value.trim(), apiKey:$('#aiKey').value.trim() };
+      if (a === 'buy-ai-clear' && !confirm('¿Quitar la clave de IA?')) return true;
+      button.disabled = true; button.textContent = 'Probando…';
+      try { const res = await fetch(`/api/ai/config?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) }); const data = await res.json().catch(() => ({}));
+        if (!res.ok) { toast(data.error || `Error ${res.status}`, true); button.disabled = false; button.textContent = 'Probar y guardar'; return true; }
+        aiConfig = data; toast(a === 'buy-ai-clear' ? 'Clave quitada' : 'IA configurada y probada'); render();
+      } catch (e) { toast('Sin conexión', true); button.disabled = false; button.textContent = 'Probar y guardar'; }
+      return true;
+    }
     if (a === 'buy-line-add') { const first = $('#poLines .po-line'); if (first) { const row = first.cloneNode(true); $$('input', row).forEach(i => { i.value = i.dataset.po === 'unit' ? 'unidades' : ''; }); $('select', row).value = ''; $('#poLines').append(row); } return true; }
     if (a === 'buy-order-save') {
       const lines = readOrderLines(); const supplier = $('#poSupplier').value.trim();
@@ -1462,7 +1675,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       return true;
     }
     if (a === 'buy-suppliers-save') {
-      const suppliers = $$('[data-supplier-row]').map(row => ({ name:$('[data-sup="name"]', row).value.trim(), phone:$('[data-sup="phone"]', row).value.trim(), email:$('[data-sup="email"]', row).value.trim() })).filter(s => s.name);
+      const suppliers = $$('[data-supplier-row]').map(row => ({ ...(supplierByName($('[data-sup="name"]', row).value.trim()) || {}), ...Object.fromEntries(['name', 'contact', 'phone', 'email', 'orderDays', 'minOrder'].map(k => [k, $(`[data-sup="${k}"]`, row).value.trim()])) })).filter(s => s.name);
       await commit({ type:'suppliers.update', suppliers }); toast('Proveedores guardados'); return true;
     }
     if (a === 'buy-phones-save') { await commit({ type:'settings.update', patch:{ assistantPhones:$('#assistantPhones').value.split(/[,;\s]+/).filter(Boolean) } }); toast('Números guardados'); return true; }
@@ -1481,6 +1694,11 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   document.addEventListener('change', event => {
     const albaran = event.target.closest('[data-albaran-upload]');
     if (albaran) { readDeliveryNote(albaran.files?.[0]); return; }
+    const notePhoto = event.target.closest('[data-note-upload]');
+    if (notePhoto) { readNotePhoto(notePhoto.files?.[0]); return; }
+    if (event.target.id === 'aiProvider') { const p = aiConfig?.providers?.[event.target.value]; if (p) { $('#aiModel').value = aiConfig.provider === event.target.value ? aiConfig.model : p.defaultModel; $('#aiKey').placeholder = aiConfig.provider === event.target.value && aiConfig.keySet ? 'Déjala en blanco para mantener la actual' : p.keyHint; const link = $('#aiKeyUrl'); if (link) { link.href = p.keyUrl; link.textContent = p.keyUrl; } } return; }
+    const nl = event.target.closest('[data-nl]');
+    if (nl && noteDraft) { syncNoteDraft(); const t = $('#noteTotal'); if (t) t.textContent = money(noteDraft.lines.reduce((s, l) => s + l.qty * l.unitPrice, 0)); if (nl.dataset.nl === 'inventoryId') { const inv = state.inventory.find(i => i.id === nl.value); const row = nl.closest('tr'); if (inv && !$('[data-nl="unit"]', row).value) $('[data-nl="unit"]', row).value = inv.unit || ''; } return; }
     const rcv = event.target.closest('[data-rcv]');
     if (rcv && receiving) {
       // Actualización en el sitio: re-renderizar el modal aquí se come el clic del botón que provocó el blur.
@@ -1494,6 +1712,15 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   document.addEventListener('click', event => {
     const link = event.target.closest('[data-sent-order]');
     if (link) { const o = (state.purchaseOrders || []).find(x => x.id === link.dataset.sentOrder); if (o?.status === 'draft') commit({ type:'purchase.status', id:o.id, status:'sent', via:link.dataset.via }); }
+  });
+  document.addEventListener('input', event => {
+    const c = event.target.closest('[data-count-id]'); if (!c) return;
+    const cell = $(`[data-count-diff="${c.dataset.countId}"]`); if (!cell) return;
+    if (c.value === '') { cell.textContent = '—'; return; }
+    const diff = Math.round((Number(c.value) - Number(c.dataset.expected)) * 1000) / 1000;
+    const item = state.inventory.find(i => i.id === c.dataset.countId);
+    const value = item && item.kind !== 'bottle' ? (convertQty(diff, item.unit, item.costUnit || item.unit) ?? 0) * unitCostOf(item) : 0;
+    cell.innerHTML = `<span class="${diff < 0 ? 'buy-bad-text' : ''}">${diff > 0 ? '+' : ''}${fmtQty(diff)}${value ? ' · ' + money(value) : ''}</span>`;
   });
   document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.id === 'assistantInput') $('[data-action="buy-assistant-send"]')?.click(); });
 
@@ -2095,7 +2322,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         else if (action === 'inventory-add') openInventoryEditor();
     else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
     else if (action === 'recipe-edit') openRecipeEditor(button.dataset.menuId);
-    else if (action === 'save-inventory-item') { const previous=state.inventory.find(i=>i.id===button.dataset.id)||{}; const item={...previous,id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
+    else if (action === 'save-inventory-item') { const previous=state.inventory.find(i=>i.id===button.dataset.id)||{}; const item={...previous,id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',supplier:$('#invSupplier')?.value.trim()??previous.supplier??'',minStock:Number($('#invMinStock')?.value||0),yieldPct:Number($('#invYield')?.value||100),opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
     else if (action === 'inventory-scan') { $('#inventoryImage')?.click(); }
     else if (action === 'barcode-add') { const code=$('#barcodeInput')?.value.trim(); if(!code){toast('Introduce un código de barras.',true);return;} openInventoryEditor(null,{id:'barcode-'+Date.now(),name:'',kind:'food',unit:'unidades',quantity:1,expiry:'',lot:'',barcode:code}); }
     else if (action === 'generate-insights') await generateInsights();
@@ -2134,7 +2361,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
 
   function openInventoryEditor(id=null, draft=null) {
     const item = draft || state.inventory.find(i=>i.id===id) || {id:`inv-${Date.now()}`,name:'',kind:'food',unit:'unidades',quantity:0,expiry:'',opened:'',postOpenDays:0,avgPerDay:0};
-    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${item.quantity??''}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${item.totalMl??''}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${item.servingMl??''}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${item.remainingMl??item.totalMl??''}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" type="number" min="0" step="0.0001" value="${item.costPerUnit??''}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(esc).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${item.quantity??''}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${item.totalMl??''}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${item.servingMl??''}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${item.remainingMl??item.totalMl??''}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" type="number" min="0" step="0.0001" value="${item.costPerUnit??''}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-row"><div class="form-field"><label>Proveedor habitual</label><input id="invSupplier" list="invSupplierList" value="${esc(item.supplier||'')}"><datalist id="invSupplierList">${[...new Set([...(state.suppliers||[]).map(x=>x.name),...state.inventory.map(x=>x.supplier).filter(Boolean)])].map(n=>`<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Stock mínimo</label><input id="invMinStock" type="number" min="0" step="0.1" value="${item.minStock||''}"></div><div class="form-field"><label>Rendimiento (%) ⓘ</label><input id="invYield" type="number" min="1" max="100" value="${Number(item.yieldPct)||100}" title="Parte aprovechable tras limpiar, pelar o cocinar. Ej. patata pelada 80 %"></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(esc).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
   }
 
   async function readBarcodeFromImage(file) {

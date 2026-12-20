@@ -1,7 +1,9 @@
 import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
 import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
-import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage } from './purchasing.js';
+import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage, sanitizeDeliveryLines, slugId, convertQty, costOfQty, recipeConsumption, WASTE_REASONS } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
+import { backofficeSummary } from './zina.js';
+import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfig, publicAiConfig } from './ai.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
 import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer } from './verifactu.js';
 const DEFAULT_MENU = [
@@ -122,41 +124,48 @@ export default {
       const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
       const id = env.RESTAURANT_ROOM.idFromName(shop);
       const room = env.RESTAURANT_ROOM.get(id);
-      if (url.pathname === '/api/ai/inventory' && request.method === 'POST') return handleInventoryVision(request, env);
       if (url.pathname === '/api/media') return handleMedia(request, env, room, shop);
-      if (url.pathname === '/api/ai/albaran' && request.method === 'POST') return handleDeliveryNoteVision(request, env);
       if (url.pathname === '/api/whatsapp/webhook') return handleWhatsApp(request, env, ctx, (name) => env.RESTAURANT_ROOM.get(env.RESTAURANT_ROOM.idFromName(name)), shop);
       if (url.pathname === '/api/assistant/test' && request.method === 'POST') return handleAssistantTest(request, env, room);
       if (url.pathname === '/api/ai/video' && request.method === 'POST') return startVideoJob(request, env, room, shop);
       if (url.pathname === '/api/ai/video/status' && request.method === 'GET') return pollVideoJob(request, env, room, shop);
-      if (url.pathname === '/api/ai/insights' && request.method === 'POST') {
-        if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
-        const body = await request.json().catch(()=>({}));
-        const prompt = `Eres un asesor de operaciones de hostelería. Analiza estos datos y devuelve recomendaciones breves en español, separadas en: 1) caducidades/merma, 2) compra próxima, 3) productos a promocionar, 4) alertas de inventario/botellas. No inventes datos ni afirmes que una caducidad legal cambia por abrir un envase. Distingue estimaciones de hechos. Nunca ejecutes acciones. Datos: ${JSON.stringify({inventory:body.inventory||[],paid:(body.paid||[]).slice(0,100),orders:(body.orders||[]).slice(0,100),menu:body.menu||[]}).slice(0,18000)}`;
-        try { const out=await env.AI.run('@cf/meta/llama-3.2-11b-vision-instruct',{messages:[{role:'user',content:prompt}]}); return json({insights:out.response||out.result||JSON.stringify(out)}); }
-        catch(e){return json({error:`No se pudo generar Insights: ${e.message}`},502);}
-      }
       return room.fetch(request);
     }
     return env.ASSETS.fetch(request);
   }
 };
 
+async function handleInsights(request, env, cfg) {
+  const body = await request.json().catch(()=>({}));
+  const prompt = `Eres un asesor de operaciones de hostelería. Analiza estos datos y devuelve recomendaciones breves en español, separadas en: 1) caducidades/merma, 2) compra próxima, 3) productos a promocionar, 4) alertas de inventario/botellas. No inventes datos ni afirmes que una caducidad legal cambia por abrir un envase. Distingue estimaciones de hechos. Nunca ejecutes acciones. Datos: ${JSON.stringify({inventory:body.inventory||[],paid:(body.paid||[]).slice(0,100),orders:(body.orders||[]).slice(0,100),menu:body.menu||[]}).slice(0,18000)}`;
+  try { const out=await aiComplete({cfg,env,system:'Eres un asesor de operaciones de hostelería en España.',text:prompt,maxTokens:1500}); return json({insights:out.text,model:out.model}); }
+  catch(e){return json({error:`No se pudo generar Insights: ${e.message}`},502);}
+}
+
+// Zina redacta un análisis a partir de las recomendaciones calculadas (no inventa cifras).
+async function handleZinaAnalysis(state, env, cfg) {
+  const s = backofficeSummary(state);
+  const data = { restaurante: state.fiscal?.tradeName || '', valorStock: s.stockValue, mermas30d: s.wasteCost30, comprasMes: s.purchasesMonth, comprasPorProveedor: s.purchasesBySupplier,
+    recomendaciones: s.recommendations.map(r => ({ prioridad: r.priority, area: r.area, titulo: r.title, detalle: r.detail, impactoEuros: r.impact })),
+    platos: s.engineering.rows.map(r => ({ plato: r.name, pvp: r.price, coste: r.cost, margen: r.margin, foodCost: r.foodCostPct, vendidos30d: r.sold, clase: r.klass })) };
+  const system = 'Eres Zina, la asistente de negocio de un restaurante en España (Kouzina Hub). Hablas al dueño de tú, en español de España, claro y directo.';
+  const text = `Con estos datos reales, escribe un análisis breve (máximo 12 líneas) con las 3 a 5 cosas que más dinero le harían ganar o ahorrar esta semana, en orden. Para cada una: qué hacer, por qué y cuánto aproximadamente. Usa solo las cifras que aparecen; si falta un dato (recetas, costes), dilo. Sin Markdown complejo, viñetas con "•".\n\n${JSON.stringify(data).slice(0, 16000)}`;
+  try { const out = await aiComplete({ cfg, env, system, text, maxTokens:1200 }); return json({ analysis: out.text, model: out.model }); }
+  catch (e) { return json({ error: e.message }, 502); }
+}
+
 // Albarán o factura de proveedor por foto → líneas estructuradas para compararlas con el pedido.
-async function handleDeliveryNoteVision(request, env) {
-  if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
+async function handleDeliveryNoteVision(request, env, cfg) {
   let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
   const expected=Array.isArray(body.order?.lines)?body.order.lines.slice(0,60).map(l=>String(l.name||'').slice(0,80)).filter(Boolean):[];
   const system='Eres un asistente que transcribe albaranes y facturas de proveedores de restaurantes en España. Lee la tabla de productos de la imagen y transcribe solo lo que se pueda leer. No inventes líneas, cantidades ni precios: si algo no se lee, pon null. Ten en cuenta notas escritas a mano (por ejemplo "no viene", tachones o cantidades corregidas) y aplícalas a la cantidad recibida, explicándolo en note. Devuelve exclusivamente JSON válido con las claves: supplier, number, date (YYYY-MM-DD o null), lines (lista de {name, quantity, unit, unitPrice, total, note}), totalAmount, handwrittenNotes, confidence (high|medium|low). unitPrice es el precio unitario sin IVA si aparece.';
   const hint=expected.length?` Productos que se pidieron (pueden aparecer con otro nombre): ${expected.join(', ')}.`:'';
-  const model='@cf/qwen/qwen3.8-27b';
   try {
-    const output=await env.AI.run(model,{messages:[{role:'system',content:system},{role:'user',content:[{type:'text',text:'Transcribe este albarán.'+hint},{type:'image_url',image_url:{url:`data:${mime};base64,${body.image}`}}]}],response_format:{type:'json_object'},max_completion_tokens:2000,temperature:0.1,reasoning_effort:'medium'});
-    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
-    const match=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').match(/\{[\s\S]*\}/);
-    let parsed=null; if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    const out=await aiComplete({cfg,env,system,text:'Transcribe este albarán.'+hint,image:body.image,mimeType:mime,json:true,maxTokens:3000});
+    const raw=out.text, model=out.model;
+    const parsed=parseJsonLoose(raw);
     if(!parsed||!Array.isArray(parsed.lines)) return json({error:'No se pudo leer el albarán. Prueba con una foto más recta y con buena luz.',rawText:raw,model},502);
     const n=v=>v===null||v===undefined||v===''?null:Number(String(v).replace(',','.'))||null;
     const result={supplier:parsed.supplier??null,number:parsed.number??null,date:parsed.date??null,totalAmount:n(parsed.totalAmount),handwrittenNotes:parsed.handwrittenNotes??null,confidence:parsed.confidence??'low',
@@ -171,8 +180,7 @@ async function handleDeliveryNoteVision(request, env) {
   } catch(e){ return json({error:`Error leyendo el albarán: ${e.message}`},502); }
 }
 
-async function handleInventoryVision(request, env) {
-  if (!env.AI) return json({error:'Workers AI no está configurado. Añade el binding AI en Cloudflare.'},503);
+async function handleInventoryVision(request, env, cfg) {
   let body; try { body=await request.json(); } catch (_) { return json({error:'JSON inválido'},400); }
   if (!body.image || typeof body.image!=='string' || body.image.length>7_000_000) return json({error:'Imagen ausente o demasiado grande (máximo 5 MB)'},400);
   const mime=['image/jpeg','image/png','image/webp'].includes(body.mimeType)?body.mimeType:'image/jpeg';
@@ -183,26 +191,11 @@ async function handleInventoryVision(request, env) {
     : 'Analiza la etiqueta o envase de alimento. Lee marca, nombre exacto, descripción, cantidad por envase, peso neto, peso escurrido, volumen, ingredientes destacados, lote, fecha de caducidad o consumo preferente y código EAN/UPC si son visibles. Distingue claramente peso neto de peso escurrido y fecha de fabricación de fecha de caducidad.';
   const system='Eres un asistente experto en lectura visual de etiquetas comerciales y productos alimentarios para inventario de restaurantes. Inspecciona cuidadosamente la imagen, amplía mentalmente las zonas con texto pequeño y transcribe solo lo que puedas leer. No inventes ni completes datos. Si algo no se ve, devuelve null. Devuelve exclusivamente JSON válido, sin Markdown ni comentarios, con las claves: name, brand, description, quantity, unit, netWeightG, drainedWeightG, totalMl, alcoholPercent, expiry, lot, barcode, ingredients, remainingPercent, confidence, notes. quantity, netWeightG, drainedWeightG, totalMl, alcoholPercent y remainingPercent deben ser números o null. expiry debe ser YYYY-MM-DD solo si la fecha y su tipo son inequívocos; de lo contrario null. confidence debe ser high, medium o low. notes debe explicar brevemente qué no se pudo leer.';
   try {
-    const output=await env.AI.run('@cf/qwen/qwen3.8-27b',{
-      messages:[
-        {role:'system',content:system},
-        {role:'user',content:[
-          {type:'text',text:instructions+' Devuelve todos los campos solicitados. Conserva los textos y códigos exactamente como aparecen impresos.'},
-          {type:'image_url',image_url:{url:dataUrl}}
-        ]}
-      ],
-      response_format:{type:'json_object'},
-      max_completion_tokens:1400,
-      temperature:0.1,
-      reasoning_effort:'medium'
-    });
-    const raw=String(output.choices?.[0]?.message?.content||output.response||'').trim();
-    const cleaned=raw.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
-    const match=cleaned.match(/\{[\s\S]*\}/);
-    let parsed=null;
-    if(match){try{parsed=JSON.parse(match[0]);}catch(_){}}
+    const out=await aiComplete({cfg,env,system,text:instructions+' Devuelve todos los campos solicitados. Conserva los textos y códigos exactamente como aparecen impresos.',image:body.image,mimeType:mime,json:true,maxTokens:1400});
+    const raw=out.text, model=out.model;
+    const parsed=parseJsonLoose(raw);
     if(!parsed || typeof parsed!=='object' || Array.isArray(parsed)){
-      return json({error:'El modelo visual no devolvió JSON interpretable.',rawText:raw,model:'@cf/qwen/qwen3.8-27b'},502);
+      return json({error:'El modelo visual no devolvió JSON interpretable.',rawText:raw,model},502);
     }
     const result={
       name:parsed.name??null,brand:parsed.brand??null,description:parsed.description??null,
@@ -213,8 +206,8 @@ async function handleInventoryVision(request, env) {
       confidence:parsed.confidence??'low',notes:parsed.notes??null,rawText:raw,
       ingredients:parsed.ingredients??null
     };
-    return json({result,model:'@cf/qwen/qwen3.8-27b',reviewRequired:true,structured:true,usage:output.usage||null});
-  } catch(e){ return json({error:`Error de análisis visual con Qwen 3.8: ${e.message}`},502); }
+    return json({result,model,reviewRequired:true,structured:true});
+  } catch(e){ return json({error:`Error de análisis visual: ${e.message}`},502); }
 }
 
 export class RestaurantRoom {
@@ -250,6 +243,8 @@ export class RestaurantRoom {
       return new Response(null, { status:101, webSocket:client });
     }
     if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
+    if (url.pathname === '/api/backoffice' && request.method === 'GET') return json(backofficeSummary(this.state));
+    if (url.pathname.startsWith('/api/ai/') && ['/api/ai/config','/api/ai/inventory','/api/ai/albaran','/api/ai/insights','/api/ai/zina'].includes(url.pathname)) return this.handleAi(request, url);
     if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
     if (url.pathname.startsWith('/api/loyalty/') || url.pathname.startsWith('/wallet/')) {
       const shop = url.pathname.startsWith('/wallet/') ? url.pathname.split('/')[2] : (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
@@ -298,6 +293,14 @@ export class RestaurantRoom {
       return json(verifyChain(all));
     }
     return json({error:'Not found'},404);
+  }
+
+  addDeliveryNote(note, now) {
+    const lines = note.lines || [];
+    const total = Math.round(lines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice || 0), 0) * 100) / 100;
+    this.state.deliveryNotes = [{ id:note.id, supplier:String(note.supplier || '').slice(0, 120), number:String(note.number || '').slice(0, 60),
+      date:String(note.date || new Date(now).toISOString().slice(0, 10)).slice(0, 10), lines, total, declaredTotal:Number(note.declaredTotal) || null,
+      orderId:note.orderId || '', incidents:note.incidents || [], source:note.source || 'manual', createdAt:now }, ...(this.state.deliveryNotes || []).filter(n => n.id !== note.id)].slice(0, 400);
   }
 
   addPriceAlerts(alerts) {
@@ -581,6 +584,68 @@ export class RestaurantRoom {
         order.received = received; order.receivedAt = now; order.incidents = incidents;
         order.deliveryNoteNumber = String(action.deliveryNoteNumber || '').slice(0, 60);
         order.status = incidents.length ? 'partial' : 'received';
+        this.addDeliveryNote({ id:`alb-${order.id}`, supplier:order.supplier, number:order.deliveryNoteNumber, date:new Date(now).toISOString().slice(0, 10), lines:received, orderId:order.id, incidents, source:action.fromPhoto ? 'foto' : 'manual' }, now);
+        break;
+      }
+      case 'delivery.record': {
+        // Albarán sin pedido previo: suma existencias, actualiza costes y queda en el histórico.
+        const d = action.note || {};
+        const lines = sanitizeDeliveryLines(d.lines);
+        if (!lines.length) return 'El albarán no tiene líneas';
+        const id = String(d.id || `alb-${now}`).slice(0, 60);
+        if ((this.state.deliveryNotes || []).some(n => n.id === id)) return null;
+        const supplier = String(d.supplier || '').trim().slice(0, 120);
+        const before = structuredClone(this.state.inventory);
+        const taken = new Set(this.state.inventory.map(i => i.id));
+        for (const line of lines) {
+          let item = this.state.inventory.find(i => i.id === line.inventoryId);
+          if (!item && line.newItem) {
+            if (this.state.inventory.length >= 300) return 'El inventario está lleno (300 referencias)';
+            item = { id:slugId(line.name, taken), name:line.name, kind:'food', unit:line.unit, quantity:0, costPerUnit:0, costUnit:line.unit, supplier, minStock:0, yieldPct:100 };
+            taken.add(item.id); this.state.inventory.push(item);
+          }
+          if (!item) continue;
+          line.inventoryId = item.id;
+          const q = convertQty(line.qty, line.unit, item.unit || line.unit);
+          item.quantity = Math.round(((Number(item.quantity) || 0) + (q ?? line.qty)) * 1000) / 1000;
+          if (line.unitPrice > 0 && d.updateCosts !== false) {
+            const per = convertQty(1, item.costUnit || item.unit, line.unit); // precio por unidad del albarán → unidad del coste
+            item.costPerUnit = Math.round(line.unitPrice * (per ?? 1) * 10000) / 10000;
+          }
+          if (supplier && !item.supplier) item.supplier = supplier;
+        }
+        this.addPriceAlerts(priceChanges(before, this.state.inventory, now, `albarán ${supplier}`.trim()));
+        this.addDeliveryNote({ id, supplier, number:d.number, date:d.date, lines:lines.map(({ newItem, ...l }) => l), incidents:[], source:d.fromPhoto ? 'foto' : 'manual', declaredTotal:d.declaredTotal }, now);
+        break;
+      }
+      case 'inventory.count': {
+        // Recuento físico: fija las existencias y guarda la diferencia (en unidades y en euros).
+        const counts = (Array.isArray(action.counts) ? action.counts : []).slice(0, 300);
+        const lines = [];
+        for (const c of counts) {
+          const item = this.state.inventory.find(i => i.id === c.id); if (!item) continue;
+          const counted = Math.max(0, Math.round((Number(c.qty) || 0) * 1000) / 1000);
+          const field = item.kind === 'bottle' ? 'remainingMl' : 'quantity', unit = item.kind === 'bottle' ? 'ml' : (item.unit || '');
+          const expected = Number(item[field]) || 0, diff = Math.round((counted - expected) * 1000) / 1000;
+          item[field] = counted;
+          lines.push({ inventoryId:item.id, name:item.name, unit, expected, counted, diff, value: item.kind === 'bottle' ? 0 : costOfQty(item, diff, item.unit) });
+        }
+        if (!lines.length) return 'No hay nada que contar';
+        this.state.stockCounts = [{ id:String(action.id || `cnt-${now}`).slice(0, 60), at:now, note:String(action.note || '').slice(0, 300), lines,
+          diffValue: Math.round(lines.reduce((s, l) => s + l.value, 0) * 100) / 100 }, ...(this.state.stockCounts || [])].slice(0, 60);
+        break;
+      }
+      case 'inventory.waste': {
+        const item = this.state.inventory.find(i => i.id === action.inventoryId);
+        if (!item) return 'Producto no encontrado';
+        const unit = String(action.unit || item.unit || '').slice(0, 20);
+        const qty = Math.max(0, Number(action.qty) || 0); if (!qty) return 'Indica la cantidad';
+        const inStock = convertQty(qty, unit, item.unit || unit);
+        if (item.kind === 'bottle' && ['ml', 'cl', 'l'].includes(String(unit).toLowerCase())) item.remainingMl = Math.max(0, (Number(item.remainingMl) || 0) - (convertQty(qty, unit, 'ml') || 0));
+        else item.quantity = Math.max(0, Math.round(((Number(item.quantity) || 0) - (inStock ?? qty)) * 1000) / 1000);
+        const reason = WASTE_REASONS.includes(action.reason) ? action.reason : 'Otro';
+        this.state.waste = [{ id:String(action.id || `mer-${now}`).slice(0, 60), at:now, inventoryId:item.id, name:item.name, qty, unit, reason,
+          note:String(action.note || '').slice(0, 200), cost: item.kind === 'bottle' && !inStock ? 0 : costOfQty(item, qty, unit) }, ...(this.state.waste || [])].slice(0, 500);
         break;
       }
       case 'priceAlert.dismiss': {
@@ -637,7 +702,7 @@ export class RestaurantRoom {
       case 'inventory.update':
         if (!Array.isArray(action.inventory)) return 'Invalid inventory';
         var inventoryBefore = this.state.inventory;
-        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20),avgWeeklyUse:Math.max(0,Number(item.avgWeeklyUse)||0),deliveryDays:Math.max(0,Math.min(90,Number(item.deliveryDays??7))),alertDays:Math.max(0,Math.min(60,Number(item.alertDays??2))),supplier:String(item.supplier||'').slice(0,120),minStock:Number(item.minStock)||0}));
+        this.state.inventory = action.inventory.slice(0,300).map(item => ({id:String(item.id).slice(0,40),name:String(item.name).slice(0,120),kind:item.kind==='bottle'?'bottle':'food',unit:String(item.unit||'unidades').slice(0,30),quantity:Number(item.quantity)||0,expiry:String(item.expiry||'').slice(0,10),opened:String(item.opened || '').slice(0,10),postOpenDays:Number(item.postOpenDays)||0,avgPerDay:Number(item.avgPerDay)||0,totalMl:Number(item.totalMl)||0,servingMl:Number(item.servingMl)||50,remainingMl:Number(item.remainingMl)||0,menuItemId:String(item.menuItemId||'').slice(0,80),consumptionMlPerSale:Number(item.consumptionMlPerSale)||Number(item.servingMl)||50,lot:String(item.lot||'').slice(0,60),barcode:String(item.barcode||'').slice(0,32),ingredients:String(item.ingredients||'').slice(0,5000),allergens:Array.isArray(item.allergens)?item.allergens.slice(0,14).map(a=>({id:String(a.id||'').slice(0,30),label:String(a.label||'').slice(0,100),source:'ingredients_text'})):[],allergenVerified:item.allergenVerified===true,costPerUnit:Number(item.costPerUnit)||0,costUnit:String(item.costUnit||'g').slice(0,20),avgWeeklyUse:Math.max(0,Number(item.avgWeeklyUse)||0),deliveryDays:Math.max(0,Math.min(90,Number(item.deliveryDays??7))),alertDays:Math.max(0,Math.min(60,Number(item.alertDays??2))),supplier:String(item.supplier||'').slice(0,120),minStock:Number(item.minStock)||0,yieldPct:Math.max(1,Math.min(100,Number(item.yieldPct)||100))}));
         this.addPriceAlerts(priceChanges(inventoryBefore, this.state.inventory, now));
         break;
       default: return 'Unsupported action';
@@ -789,8 +854,40 @@ export class RestaurantRoom {
     return null;
   }
 
+  // IA con la clave del restaurante (Claude, OpenAI o Gemini). La clave vive fuera de this.state.
+  async handleAi(request, url) {
+    const cfg = await loadAiConfig(this.ctx.storage);
+    if (url.pathname === '/api/ai/config') {
+      if (request.method === 'GET') return json(publicAiConfig(cfg, this.env));
+      if (request.method !== 'POST') return json({ error:'Method not allowed' }, 405);
+      const body = await request.json().catch(() => ({}));
+      const next = body.clear === true ? null : sanitizeAiConfig(body, cfg || {});
+      if (body.clear !== true && !next) return json({ error:'Elige el proveedor y pega la clave.' }, 400);
+      if (next && body.test !== false) {
+        try { await aiComplete({ cfg:next, env:this.env, system:'Responde solo con OK.', text:'Di OK', maxTokens:20 }); }
+        catch (e) { return json({ error:e.message }, 400); }
+      }
+      await saveAiConfig(this.ctx.storage, next);
+      return json(publicAiConfig(next, this.env));
+    }
+    if (request.method !== 'POST') return json({ error:'Method not allowed' }, 405);
+    const env = this.env;
+    if (url.pathname === '/api/ai/inventory') return handleInventoryVision(request, env, cfg);
+    if (url.pathname === '/api/ai/albaran') return handleDeliveryNoteVision(request, env, cfg);
+    if (url.pathname === '/api/ai/zina') return handleZinaAnalysis(this.state, env, cfg);
+    return handleInsights(request, env, cfg);
+  }
+
   consumeInventory(order) {
     for (const line of (order.items||[])) {
+      // Con escandallo: cada venta descuenta sus ingredientes (stock teórico).
+      const recipe=(this.state.recipes||[]).find(r=>r.menuItemId===line.itemId && (r.ingredients||[]).length);
+      if (recipe) {
+        for (const { item, field, qty } of recipeConsumption(recipe, this.state.inventory, Number(line.qty||1))) item[field]=Math.max(0,Math.round((Number(item[field]||0)-qty)*1000)/1000);
+        const viaRecipe=new Set(recipe.ingredients.map(l=>l.inventoryId));
+        for (const item of this.state.inventory.filter(i=>i.menuItemId===line.itemId && i.kind==='bottle' && !viaRecipe.has(i.id))) item.remainingMl=Math.max(0,Number(item.remainingMl||0)-Number(item.consumptionMlPerSale||item.servingMl||50)*Number(line.qty||1));
+        continue;
+      }
       const linked=this.state.inventory.filter(item=>item.menuItemId && item.menuItemId===line.itemId);
       for (const item of linked) {
         if (item.kind==='bottle') item.remainingMl=Math.max(0,Number(item.remainingMl||0)-Number(item.consumptionMlPerSale||item.servingMl||50)*Number(line.qty||1));

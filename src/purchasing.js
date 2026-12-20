@@ -8,17 +8,67 @@ const round2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
 const num = (v, min = 0, max = 1e9) => Math.max(min, Math.min(max, Number(v) || 0));
 
+// Conversión entre unidades compatibles (g↔kg, ml↔l, unidades). null si no se puede.
+const UNIT_ALIAS = { kg:'kg', kilo:'kg', kilos:'kg', kilogramo:'kg', kilogramos:'kg', g:'g', gr:'g', gramo:'g', gramos:'g',
+  l:'l', lt:'l', litro:'l', litros:'l', ml:'ml', mililitro:'ml', mililitros:'ml', cl:'cl',
+  u:'u', ud:'u', uds:'u', unidad:'u', unidades:'u', 'ud.':'u', 'uds.':'u', pieza:'u', piezas:'u', botella:'u', botellas:'u', caja:'caja', cajas:'caja' };
+const UNIT_BASE = { kg:['g', 1000], g:['g', 1], l:['ml', 1000], cl:['ml', 10], ml:['ml', 1], u:['u', 1] };
+export function normUnit(u) { const k = String(u || '').trim().toLowerCase(); return UNIT_ALIAS[k] || k; }
+export function convertQty(qty, from, to) {
+  const a = normUnit(from), b = normUnit(to);
+  if (a === b) return Number(qty) || 0;
+  const x = UNIT_BASE[a], y = UNIT_BASE[b];
+  if (!x || !y || x[0] !== y[0]) return null;
+  return (Number(qty) || 0) * x[1] / y[1];
+}
+// Rendimiento (merma de limpieza/cocción): con un 80 %, cada kg útil cuesta 1/0,8.
+export function yieldFactor(item) { const y = Number(item?.yieldPct); return y > 0 && y < 100 ? 100 / y : 1; }
+export function unitCostOf(item) { return Number(item?.unitCost ?? item?.costPerUnit ?? 0) || 0; }
+
 // Mismo criterio que recipeCost() de public/app.js.
 export function lineCost(line, inventory) {
   const item = inventory.find(i => i.id === line.inventoryId);
   if (!item) return null;
-  const base = String(item.costUnit || item.unit || 'g').toLowerCase();
-  const unit = String(line.unit || base).toLowerCase();
-  let factor = 1;
-  if (['kg','kilogramo','kilogramos'].includes(base) && ['g','gramo','gramos'].includes(unit)) factor = 0.001;
-  else if (['l','lt','litro','litros'].includes(base) && ['ml','mililitro','mililitros'].includes(unit)) factor = 0.001;
-  else if (base !== unit) return null;
-  return Number(line.quantity || 0) * factor * Number(item.unitCost ?? item.costPerUnit ?? 0);
+  const base = item.costUnit || item.unit || 'g';
+  const qty = convertQty(line.quantity, line.unit || base, base);
+  if (qty === null) {
+    // Botella con precio por botella y receta en ml/cl: coste proporcional al volumen.
+    const ml = convertQty(line.quantity, line.unit, 'ml');
+    if (ml !== null && Number(item.totalMl) > 0 && normUnit(base) === 'u') return ml / Number(item.totalMl) * unitCostOf(item);
+    return null;
+  }
+  return qty * unitCostOf(item) * yieldFactor(item);
+}
+
+// Precio de venta (con IVA) para llegar al food cost objetivo, redondeado a 0,10 € hacia arriba.
+export function suggestedPrice(cost, targetPct, vatPct = 10) {
+  if (!(cost > 0) || !(targetPct > 0)) return null;
+  return Math.ceil(cost / (targetPct / 100) * (1 + vatPct / 100) * 10 - 1e-9) / 10;
+}
+
+// Desglose del escandallo de un plato.
+export function recipeBreakdown(recipe, inventory) {
+  const servings = Math.max(1, Number(recipe?.servings) || 1);
+  return (recipe?.ingredients || []).map(line => {
+    const item = inventory.find(i => i.id === line.inventoryId);
+    const c = lineCost(line, inventory);
+    return { inventoryId:line.inventoryId, name:item?.name || line.inventoryId, quantity:Number(line.quantity) || 0, unit:line.unit || '',
+      yieldPct:Number(item?.yieldPct) || 100, cost: c === null ? null : round2(c / servings) };
+  });
+}
+
+// Lo que gasta una venta en el inventario según la receta (en la unidad del stock de cada ingrediente).
+export function recipeConsumption(recipe, inventory, portions = 1) {
+  const servings = Math.max(1, Number(recipe?.servings) || 1), out = [];
+  for (const line of recipe?.ingredients || []) {
+    const item = inventory.find(i => i.id === line.inventoryId);
+    if (!item) continue;
+    const bottle = item.kind === 'bottle';
+    const qty = convertQty(line.quantity, line.unit || item.unit, bottle ? 'ml' : (item.unit || line.unit));
+    if (qty === null) continue;
+    out.push({ item, field: bottle ? 'remainingMl' : 'quantity', qty: qty * (bottle ? 1 : yieldFactor(item)) * portions / servings });
+  }
+  return out;
 }
 
 export function dishMargins(state) {
@@ -34,7 +84,7 @@ export function dishMargins(state) {
     for (const line of recipe.ingredients || []) {
       const c = lineCost(line, inventory);
       const inv = inventory.find(i => i.id === line.inventoryId);
-      if (c === null || !(Number(inv?.unitCost ?? inv?.costPerUnit) > 0)) missing.push(inv?.name || line.inventoryId);
+      if (c === null || !(unitCostOf(inv) > 0)) missing.push(inv?.name || line.inventoryId);
       else total += c;
     }
     const cost = total / servings;
@@ -42,7 +92,8 @@ export function dishMargins(state) {
     const vat = Number(item.vatRate ?? state.fiscal?.defaultVatRate ?? 10);
     const net = price / (1 + vat / 100);
     const foodCostPct = net > 0 ? cost / net * 100 : null;
-    rows.push({ id:item.id, name:item.name, category:cat.name, price, net:round2(net), cost:round2(cost), margin:round2(net - cost),
+    rows.push({ id:item.id, name:item.name, category:cat.name, price, net:round2(net), cost:round2(cost), margin:round2(net - cost), vat,
+      suggestedPrice: missing.length ? null : suggestedPrice(cost, target, vat),
       foodCostPct: foodCostPct === null ? null : Math.round(foodCostPct * 10) / 10, missing,
       status: missing.length ? 'faltan-costes' : foodCostPct > target ? 'alto' : 'ok',
       ingredients:(recipe.ingredients || []).map(l => l.inventoryId) });
@@ -89,19 +140,14 @@ export function sanitizeSupplier(s) {
   const name = str(s?.name, 120); if (!name) return null;
   return { id: str(s.id, 60) || `sup-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`, name,
     email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str(s.email, 160)) ? str(s.email, 160) : '',
-    phone: str(s.phone, 20).replace(/[^\d+]/g, ''), contact: str(s.contact, 120), notes: str(s.notes, 500) };
+    phone: str(s.phone, 20).replace(/[^\d+]/g, ''), contact: str(s.contact, 120), notes: str(s.notes, 500),
+    orderDays: str(s.orderDays, 60), minOrder: round2(num(s.minOrder, 0, 100000)) };
 }
 export function sanitizeLines(lines) {
   return (Array.isArray(lines) ? lines : []).slice(0, 100).map(l => ({ inventoryId:str(l.inventoryId, 80), name:str(l.name, 120),
     qty:round2(num(l.qty, 0, 100000)), unit:str(l.unit, 30) || 'unidades', unitPrice:Math.round(num(l.unitPrice, 0, 100000) * 10000) / 10000 })).filter(l => l.name && l.qty > 0);
 }
 export function orderTotal(lines) { return round2((lines || []).reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice || 0), 0)); }
-
-// Texto del pedido para WhatsApp o email.
-export function orderMessage(order, shopName = '') {
-  const lines = order.lines.map(l => `• ${l.qty} ${l.unit} de ${l.name}`).join('\n');
-  return `Hola${order.supplier ? ' ' + order.supplier : ''}, os hacemos el siguiente pedido${shopName ? ' para ' + shopName : ''}:\n\n${lines}${order.deliveryDate ? `\n\nEntrega: ${order.deliveryDate}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\nGracias.`;
-}
 
 // Compara lo pedido con lo que dice el albarán. Empareja por inventoryId o por nombre parecido.
 const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -136,4 +182,69 @@ export function compareDelivery(order, noteLines, tolerancePct = 1) {
 export function claimMessage(order, comparison) {
   const items = [...comparison.rows.filter(r => r.issues.length).map(r => `• ${r.name}: ${r.issues.join('; ')}`), ...comparison.extras.map(e => `• ${e.name}: no estaba en el pedido`)];
   return `Hola${order.supplier ? ' ' + order.supplier : ''}, en el pedido del ${new Date(order.createdAt).toLocaleDateString('es-ES')}${order.deliveryNoteNumber ? ` (albarán ${order.deliveryNoteNumber})` : ''} hemos encontrado estas diferencias:\n\n${items.join('\n')}\n\n¿Nos enviáis el abono o la reposición, por favor? Gracias.`;
+}
+
+// ── Ingeniería de menú (popularidad × margen, método Kasavana-Smith) ──
+// Popular: vende ≥ 70 % de la cuota media. Rentable: margen ≥ margen medio ponderado.
+export const MENU_CLASS = { estrella:'Estrella', caballo:'Caballo de batalla', puzzle:'Puzzle', perro:'Perro' };
+export function salesByItem(state, days = 30, now = Date.now()) {
+  const from = now - days * 86400000, out = {};
+  for (const o of state.paid || []) {
+    const at = Number(o.paidAt || o.createdAt || 0); if (at && at < from) continue;
+    for (const l of o.items || []) { const id = l.itemId || l.id; if (id) out[id] = (out[id] || 0) + (Number(l.qty) || 1); }
+  }
+  return out;
+}
+export function menuEngineering(state, days = 30, now = Date.now()) {
+  const sales = salesByItem(state, days, now);
+  const rows = dishMargins(state).rows.filter(r => r.status === 'ok' || r.status === 'alto').map(r => ({ ...r, sold: sales[r.id] || 0 }));
+  const totalSold = rows.reduce((s, r) => s + r.sold, 0);
+  if (!rows.length || !totalSold) return { days, totalSold, rows: rows.map(r => ({ ...r, klass:null })) };
+  const popLine = 0.7 / rows.length;
+  const avgMargin = rows.reduce((s, r) => s + r.margin * r.sold, 0) / totalSold;
+  return { days, totalSold, avgMargin: round2(avgMargin), rows: rows.map(r => {
+    const popular = r.sold / totalSold >= popLine, profitable = r.margin >= avgMargin;
+    const klass = popular && profitable ? 'estrella' : popular ? 'caballo' : profitable ? 'puzzle' : 'perro';
+    return { ...r, contribution: round2(r.margin * r.sold), klass };
+  }) };
+}
+
+// ── Inventario: valor, recuentos y mermas ──
+export function itemValue(item) {
+  const base = item.costUnit || item.unit, q = convertQty(item.quantity, item.unit || base, base);
+  return q === null ? 0 : q * unitCostOf(item);
+}
+export function stockValue(inventory) { return round2((inventory || []).reduce((s, i) => s + itemValue(i), 0)); }
+export function costOfQty(item, qty, unit) {
+  const base = item.costUnit || item.unit, q = convertQty(qty, unit || item.unit, base);
+  return q === null ? 0 : round2(q * unitCostOf(item));
+}
+export const WASTE_REASONS = ['Caducado', 'Estropeado', 'Error de cocina', 'Devolución de cliente', 'Rotura', 'Consumo personal', 'Otro'];
+
+// ── Albaranes ──
+export function sanitizeDeliveryLines(lines) {
+  return (Array.isArray(lines) ? lines : []).slice(0, 150).map(l => ({ inventoryId:str(l.inventoryId, 80), name:str(l.name, 120),
+    qty:round2(num(l.qty ?? l.quantity, 0, 100000)), unit:str(l.unit, 30) || 'unidades', unitPrice:Math.round(num(l.unitPrice, 0, 100000) * 10000) / 10000,
+    newItem: l.newItem === true })).filter(l => l.name && l.qty > 0);
+}
+export function slugId(name, taken) {
+  let id = 'inv-' + (norm(name).replace(/ /g, '-').slice(0, 34) || 'producto');
+  for (let n = 2; taken.has(id); n++) id = id.replace(/-\d+$/, '') + '-' + n;
+  return id;
+}
+
+// ── Mensaje de pedido para WhatsApp o correo (lo envía el usuario desde su móvil) ──
+const fmtQty = n => String(Math.round((Number(n) || 0) * 100) / 100).replace('.', ',');
+export function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(String(iso).slice(0, 10) + 'T12:00:00Z'); if (isNaN(d)) return String(iso);
+  return d.toLocaleDateString('es-ES', { weekday:'long', day:'numeric', month:'long', timeZone:'UTC' });
+}
+export function orderMessage(order, shopName = '', supplier = null) {
+  const hello = supplier?.contact ? `Hola ${supplier.contact.split(' ')[0]}` : `Hola${order.supplier ? ' ' + order.supplier : ''}`;
+  const lines = order.lines.map(l => `• ${fmtQty(l.qty)} ${l.unit} de ${l.name}`).join('\n');
+  return `${hello}, os hacemos el siguiente pedido${shopName ? ' para ' + shopName : ''}:\n\n${lines}${order.deliveryDate ? `\n\nEntrega: ${fmtDate(order.deliveryDate)}` : ''}${order.note ? `\n\n${order.note}` : ''}\n\n¿Nos confirmáis, por favor? Gracias.`;
+}
+export function orderSubject(order, shopName = '') {
+  return `Pedido${shopName ? ' de ' + shopName : ''}${order.deliveryDate ? ' para el ' + fmtDate(order.deliveryDate) : ''}`;
 }
