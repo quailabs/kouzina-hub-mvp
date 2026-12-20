@@ -903,7 +903,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <p class="management-footnote">El IVA se aplica con precios IVA incluido. Si un producto lleva otro tipo, indícalo en su ficha de carta (campo IVA).</p>
         </section>
         <section class="panel"><div class="management-head"><div><h2>Últimas facturas</h2><p class="panel-intro">${invoices.length ? `Última: ${esc(invoices[0].numSerie)}` : 'Todavía no hay facturas.'}</p></div><button class="btn btn-small" data-action="verify-chain">Verificar cadena</button></div>
-          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}${inv.verifactu?.codigoError?` · error ${esc(inv.verifactu.codigoError)}: ${esc(inv.verifactu.descripcionError||'')}`:''}${inv.verifactu?.csv?` · CSV ${esc(inv.verifactu.csv)}`:''}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
+          ${invoices.slice(0,20).map(inv=>`<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(inv.numSerie)} · ${money(inv.importeTotal)}${inv.customer ? ` · Factura a ${esc(inv.customer.name)}` : ''}</strong><span>${esc(new Date(inv.issuedAt).toLocaleString('es-ES'))} · ${esc(inv.method||'')} · ${esc(VF_STATUS[inv.verifactu?.estado]||inv.verifactu?.estado||'')}${inv.verifactu?.codigoError?` · error ${esc(inv.verifactu.codigoError)}: ${esc(inv.verifactu.descripcionError||'')}`:''}${inv.verifactu?.csv?` · CSV ${esc(inv.verifactu.csv)}`:''}</span></div><button class="btn btn-small" data-action="print-invoice" data-invoice="${esc(inv.numSerie)}">🖶 Reimprimir</button></div>`).join('')}
           <div class="modal-actions"><a class="btn btn-small" href="/api/invoices?shop=${encodeURIComponent(shop)}" target="_blank" rel="noopener">Exportar registro completo (JSON)</a></div>
         </section>
       </div>`;
@@ -1752,6 +1752,43 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qr}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">Este QR abre la carta con la mesa ya seleccionada. Puedes copiar el enlace o imprimir esta ficha.</p><div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
   }
 
+  // Factura completa (F1): el cliente da su NIF (o documento extranjero),
+  // nombre o razón social y dirección. Se registra en VERI*FACTU.
+  const CUSTOMER_COUNTRIES = [['ES','España'],['PT','Portugal'],['FR','Francia'],['DE','Alemania'],['IT','Italia'],['GB','Reino Unido'],['NL','Países Bajos'],['BE','Bélgica'],['IE','Irlanda'],['US','Estados Unidos'],['MX','México'],['AR','Argentina'],['CO','Colombia']];
+  function customerInvoiceFields() {
+    const off = !state.fiscal?.enabled;
+    return `<div id="customerInvoice" class="panel" style="margin:10px 0;padding:12px" hidden>
+      ${off ? '<div class="inline-note">⚠️ <span>Para emitir facturas activa la facturación en <strong>Configuración → Facturación</strong>.</span></div>' : ''}
+      <div class="form-row"><div class="form-field"><label for="custCountry">País del cliente</label><select id="custCountry">${CUSTOMER_COUNTRIES.map(([c,n])=>`<option value="${c}">${n}</option>`).join('')}<option value="__other">Otro país…</option></select></div>
+      <div class="form-field" id="custOtherField" hidden><label for="custOther">Código del país (2 letras)</label><input id="custOther" maxlength="2" placeholder="Ej. CH"></div>
+      <div class="form-field" id="custTypeField" hidden><label for="custIdType">Documento</label><select id="custIdType"><option value="03">Pasaporte</option><option value="02">NIF-IVA (UE)</option><option value="04">Documento oficial del país</option><option value="06">Otro</option></select></div></div>
+      <div class="form-row"><div class="form-field"><label for="custNif" id="custNifLabel">NIF / CIF</label><input id="custNif" maxlength="20" autocomplete="off" placeholder="Ej. B12345674"></div>
+      <div class="form-field"><label for="custName">Nombre o razón social</label><input id="custName" maxlength="120" autocomplete="off"></div></div>
+      <div class="form-field"><label for="custAddress">Dirección</label><input id="custAddress" maxlength="200" autocomplete="off" placeholder="Calle, número, CP y ciudad"></div>
+    </div>`;
+  }
+  function wireCustomerInvoice() {
+    const toggle = $('#tableInvoice'), box = $('#customerInvoice');
+    if (!toggle || !box) return;
+    toggle.addEventListener('change', () => { box.hidden = !toggle.checked; if (toggle.checked) $('#custNif')?.focus(); });
+    $('#custCountry')?.addEventListener('change', e => {
+      const foreign = e.target.value !== 'ES';
+      $('#custTypeField').hidden = !foreign; $('#custOtherField').hidden = e.target.value !== '__other';
+      $('#custNifLabel').textContent = foreign ? 'Número de documento' : 'NIF / CIF';
+    });
+  }
+  function readCustomerInvoice() {
+    if (!$('#tableInvoice')?.checked) return { customer:null };
+    if (!state.fiscal?.enabled) return { error:'Activa la facturación en Configuración → Facturación para emitir facturas.' };
+    let country = $('#custCountry')?.value || 'ES';
+    if (country === '__other') country = String($('#custOther')?.value || '').toUpperCase();
+    const customer = { country, nif:$('#custNif')?.value || '', idType:$('#custIdType')?.value, name:$('#custName')?.value || '', address:$('#custAddress')?.value || '' };
+    if (!/^[A-Z]{2}$/.test(country)) return { error:'Indica el país del cliente (2 letras).' };
+    if (!customer.nif.trim()) return { error:country === 'ES' ? 'Falta el NIF del cliente.' : 'Falta el número de documento del cliente.' };
+    if (!customer.name.trim()) return { error:'Falta el nombre o la razón social del cliente.' };
+    if (!customer.address.trim()) return { error:'Falta la dirección del cliente.' };
+    return { customer };
+  }
   function openTableAccount(tableId) {
     const orders = getOrdersForTable(tableId);
     if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
@@ -1760,10 +1797,11 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="modal-actions" style="justify-content:flex-start;margin-top:0"><button class="btn" data-action="back-to-table" data-table="${esc(tableId)}">← Volver a la mesa</button></div>
       ${orders.map(o=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(o.id.slice(-6).toUpperCase())}</strong><span>${o.instant?'⚡ Pago inmediato':o.status==='ready'?'Lista':o.status==='preparing'?'En cocina':'Pendiente'}</span></div>${(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)}${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(o.remainingTotal ?? o.total)}</strong></div></section>`).join('')}
       <div class="cart-total"><span>Total antes de descuento</span><strong>${money(gross)}</strong></div>
-      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Solicitar / registrar factura</label></div></div>
-      <p class="panel-intro">La factura queda marcada para gestión; esta demo no emite una factura fiscal.</p>
+      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Factura con datos del cliente</label></div></div>
+      ${customerInvoiceFields()}
       <details class="panel" style="margin:10px 0;padding:12px"><summary><strong>Ya cobrado hoy en esta mesa · ${money(paidToday(tableId).reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></summary>${tableHistoryMarkup(tableId)}</details>
       <div class="modal-actions"><button class="btn" data-action="print-account" data-table="${esc(tableId)}">🖶 Imprimir cuenta</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar al cliente · cortesía 100%</button></div>`, true);
+    wireCustomerInvoice();
   }
 
   function openTable(tableId) {
@@ -2233,8 +2271,11 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const total = Math.round(gross*(1-discount/100)*100)/100;
       const courtesy = button.dataset.kind === 'courtesy';
       const method = courtesy ? 'Invitación / cortesía' : button.dataset.method;
-      const invoiceRequested = Boolean($('#tableInvoice')?.checked);
-      const result=await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested});
+      const invoiceRequested = Boolean($('#tableInvoice')?.checked) && !courtesy;
+      const cust = courtesy ? { customer:null } : readCustomerInvoice();
+      if (cust.error) { toast(cust.error, true); return; }
+      if (cust.customer && offline) { toast('Sin conexión con el servidor no se puede emitir la factura. Cóbrala cuando vuelva la conexión.', true); return; }
+      const result=await commit({type:'table.account.close', tableId, orderIds:orders.map(o=>o.id), gross, discountPercent:discount, total, method, courtesy, invoiceRequested, ...(cust.customer ? { customer:cust.customer } : {})});
       if (result.error) {
         toast(`No se pudo cerrar la cuenta: ${result.serverError||result.error.message||'error del servidor'}. La mesa sigue abierta.`, true);
         return;

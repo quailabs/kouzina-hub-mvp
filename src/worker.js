@@ -5,7 +5,7 @@ import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { backofficeSummary } from './zina.js';
 import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfig, publicAiConfig } from './ai.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
-import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal } from './verifactu.js';
+import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer } from './verifactu.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -433,7 +433,9 @@ export class RestaurantRoom {
         const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
         if(!Number.isFinite(gross) || gross<0) return 'Invalid account total';
         const alreadyPaid = this.state.paid.filter(p=>p.partial && ids.includes(p.id)).reduce((sum,p)=>sum+Number(p.total||0),0);
-        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now });
+        let customer = null;
+        if (action.customer && !courtesy) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
+        const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now, customer });
         if (invoiceError) return invoiceError;
         this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),items:paidItemsSummary(orders)});
         for(const order of orders) this.consumeInventory(order);
@@ -444,7 +446,9 @@ export class RestaurantRoom {
         const index = this.state.orders.findIndex(item => item.id === action.id);
         if (index < 0) return 'Order not found';
         const pendingOrder = this.state.orders[index];
-        const invoiceError = this.issueInvoice({ orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
+        let customer = null;
+        if (action.customer) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
+        const invoiceError = this.issueInvoice({ customer, orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
         if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
         this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,items:paidItemsSummary([order])});
@@ -825,20 +829,23 @@ export class RestaurantRoom {
   // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
   // Devuelve un mensaje de error si la facturación está activa pero no se puede
   // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
-  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now }) {
+  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now, customer = null }) {
     const fiscal = this.state.fiscal;
+    if (customer && !fiscal?.enabled) return 'Para emitir factura con datos del cliente, activa la facturación en Configuración → Facturación';
     if (!fiscal?.enabled) return null;
-    if (!(Number(total) > 0)) return null;
+    if (!(Number(total) > 0)) return customer ? 'No se puede emitir una factura de 0 €' : null;
     const problems = fiscalProblems(fiscal);
     if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
     const menuItems = this.state.menu.flatMap(cat => cat.items || []);
     const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
     const lines = buildInvoiceLines(orders, Number(total), vatRateFor);
     const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
-    const counterKey = `${fiscal.series}${year}`;
+    // Las facturas completas (F1) llevan su propia serie: la de las simplificadas + «F».
+    const series = customer ? `${fiscal.series}F` : fiscal.series;
+    const counterKey = `${series}${year}`;
     const counters = this.state.invoiceCounters || (this.state.invoiceCounters = {});
     const number = (Number(counters[counterKey]) || 0) + 1;
-    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast });
+    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast, customer, series });
     counters[counterKey] = number;
     this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
     this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
