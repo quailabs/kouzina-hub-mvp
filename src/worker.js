@@ -58,6 +58,39 @@ function sanitizeOrderItem(item) {
     lineTotal:Math.max(0, Math.min(100000, round2(Number(item.lineTotal) || 0))), done:false };
 }
 function lineKey(line) { return JSON.stringify([line.itemId, line.modifiers || [], (line.courses || []).map(c => c.optionId)]); }
+// Alta, edición y baja de productos de la carta (también sin internet).
+function saveMenuItem(menu, action) {
+  const name = String(action.name || '').trim().slice(0, 80);
+  if (!name) return 'Invalid name';
+  const price = Math.round(Math.max(0, Math.min(100000, Number(action.price) || 0)) * 100) / 100;
+  const description = String(action.description || '').trim().slice(0, 300);
+  let cat = menu.find(c => c.id === action.categoryId);
+  if (!cat) {
+    const catName = String(action.categoryName || '').trim().slice(0, 40);
+    if (!catName) return 'Invalid category';
+    if (menu.length >= 40) return 'Too many categories';
+    let cid = catName.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
+    for (let n = 2; menu.some(c => c.id === cid); n++) cid = `${cid.replace(/-\d+$/, '')}-${n}`;
+    cat = { id:cid, name:catName, icon:'🍴', items:[] };
+    menu.push(cat);
+  }
+  let item = null, from = null;
+  for (const c of menu) { const found = c.items.find(i => i.id === action.id); if (found) { item = found; from = c; } }
+  if (!item) {
+    const id = String(action.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 60);
+    if (!id) return 'Invalid id';
+    if (menu.reduce((sum, c) => sum + c.items.length, 0) >= 500) return 'Too many items';
+    item = { id, name, price, description, modifiers:[] };
+    cat.items.push(item);
+  } else if (from !== cat) { from.items = from.items.filter(i => i !== item); cat.items.push(item); }
+  item.name = name; item.price = price; item.description = description;
+  if ([0, 4, 5, 10, 21].includes(Number(action.vatRate)) && action.vatRate !== '' && action.vatRate != null) item.vatRate = Number(action.vatRate); else delete item.vatRate;
+  return null;
+}
+function removeMenuItem(menu, id) {
+  for (const c of menu) { const before = c.items.length; c.items = c.items.filter(i => i.id !== id); if (c.items.length !== before) return null; }
+  return 'Menu item not found';
+}
 function paidItemsSummary(orders) {
   return orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
 }
@@ -476,6 +509,8 @@ export class RestaurantRoom {
         }).filter(Boolean);
         break;
       }
+      case 'menu.item.save': { const error = saveMenuItem(this.state.menu, action); if (error) return error; break; }
+      case 'menu.item.remove': { const error = removeMenuItem(this.state.menu, String(action.id || '')); if (error) return error; this.state.recipes = (this.state.recipes || []).filter(r => r.menuItemId !== String(action.id)); break; }
       case 'menu.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);

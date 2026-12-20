@@ -391,11 +391,11 @@
   function renderMenuAdmin() {
     const items = state.menu.flatMap(cat => cat.items.map(item => ({ ...item, categoryName:cat.name })));
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="menu-item-new">＋ Nuevo producto</button><button class="btn" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
       <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
       <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
         ${state.settings?.instantPaymentAll ? '<div class="inline-note">⚡ <span><strong>Pago inmediato activado para toda la carta</strong> (desde Control básico). Los interruptores de abajo no hacen falta mientras esté activo.</span></div>' : ''}
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="menu-extras" data-menu-id="${esc(item.id)}">＋ Extras${(item.modifiers || []).length ? ` (${item.modifiers.length})` : ''}</button><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
+        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="menu-item-edit" data-menu-id="${esc(item.id)}">✎ Editar</button><button class="btn btn-small" data-action="menu-extras" data-menu-id="${esc(item.id)}">＋ Extras${(item.modifiers || []).length ? ` (${item.modifiers.length})` : ''}</button><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
       </div>
     `;
   }
@@ -467,6 +467,8 @@
       baud:Number(document.getElementById(p+'baud')?.value||9600),
       drawer:document.getElementById(p+'drawer')?.checked||false,
       receiptOnPay:station.id==='cash' ? (document.getElementById('hw-cash-receipt')?.checked ?? true) : undefined,
+      footerSale:station.id==='cash' ? (document.getElementById('hw-cash-footer-sale')?.value ?? getHardwareConfig().find(x=>x.id==='cash')?.footerSale) : undefined,
+      footerAccount:station.id==='cash' ? (document.getElementById('hw-cash-footer-account')?.value ?? getHardwareConfig().find(x=>x.id==='cash')?.footerAccount) : undefined,
       logo:station.id==='cash' ? (pendingLogo === null ? undefined : pendingLogo || getHardwareConfig().find(x=>x.id==='cash')?.logo) : undefined};});
     pendingLogo = undefined;
     if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
@@ -541,11 +543,13 @@
 ${item.connection==='browser'?'':`          <div class="form-field"><label for="hw-${item.id}-address">${item.connection==='system'?'Nombre de la impresora en el ordenador':'IP / identificador local'}</label><input id="hw-${item.id}-address" value="${esc(item.address)}" placeholder="Ej. 192.168.1.120"></div>
           <div class="form-field"><label for="hw-${item.id}-port">Puerto de red</label><input id="hw-${item.id}-port" value="${esc(item.port)}" inputmode="numeric" placeholder="9100"></div>`}
           <div class="form-field"><label for="hw-${item.id}-protocol">Protocolo</label><select id="hw-${item.id}-protocol"><option value="escpos" ${item.protocol==='escpos'?'selected':''}>ESC/POS</option><option value="windows" ${item.protocol==='windows'?'selected':''}>Driver / cola del sistema</option><option value="vendor" ${item.protocol==='vendor'?'selected':''}>SDK / protocolo del fabricante</option></select></div>
-          <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
+          <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="gbk" ${item.codepage==='gbk'?'selected':''}>Impresora china (si con CP858 salen huecos o letras chinas)</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-width">Ancho de papel</label><select id="hw-${item.id}-width"><option value="32" ${Number(item.width)===32?'selected':''}>58 mm (32 caracteres)</option><option value="42" ${Number(item.width)===42?'selected':''}>80 mm (42 caracteres)</option><option value="48" ${Number(item.width)===48?'selected':''}>80 mm (48 caracteres)</option><option value="a4" ${item.width==='a4'?'selected':''}>Hoja A4 (impresora normal)</option></select></div>
           ${['usb','serial'].includes(item.connection)?`<div class="form-field"><label for="hw-${item.id}-baud">Velocidad (baudios)</label><select id="hw-${item.id}-baud">${[9600,19200,38400,115200].map(b=>`<option value="${b}" ${Number(item.baud)===b?'selected':''}>${b}</option>`).join('')}</select></div>`:''}
           ${item.id==='cash'?`<label class="mod-label" style="margin-top:8px"><input id="hw-cash-drawer" type="checkbox" ${item.drawer?'checked':''}> Cajón portamonedas conectado a esta impresora (puerto DK)</label>
           <label class="mod-label"><input id="hw-cash-receipt" type="checkbox" ${item.receiptOnPay!==false?'checked':''}> Imprimir el tique al cobrar</label>
+          <div class="form-field"><label for="hw-cash-footer-sale">Pie del tique al cobrar <span class="management-footnote">(una línea por renglón; vacío = sin pie)</span></label><textarea id="hw-cash-footer-sale" rows="2" maxlength="500">${esc(item.footerSale ?? window.KouzinaEscpos.DEFAULT_SALE_FOOTER)}</textarea></div>
+          <div class="form-field"><label for="hw-cash-footer-account">Pie de la cuenta provisional <span class="management-footnote">(vacío = sin pie)</span></label><textarea id="hw-cash-footer-account" rows="2" maxlength="500">${esc(item.footerAccount ?? window.KouzinaEscpos.DEFAULT_ACCOUNT_FOOTER)}</textarea></div>
           <div class="form-field"><label>Logo del tique</label><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${item.logo?`<canvas data-logo-preview width="${item.logo.width}" height="${item.logo.height}" style="max-width:160px;background:#fff;border:1px solid #ddd"></canvas>`:'<span class="management-footnote">Sin logo</span>'}<button class="btn btn-small" data-action="logo-pick">Elegir imagen…</button>${item.logo?'<button class="btn btn-small" data-action="logo-clear">Quitar</button>':''}</div><input id="hw-logo-file" type="file" accept="image/*" hidden></div>`:''}
           ${item.connection==='browser'?`<div class="inline-note"><span><strong>Plan B:</strong> el tique se abre en el diálogo de imprimir de este dispositivo y eliges la impresora. Funciona con cualquier impresora instalada, pero no abre el cajón ni corta el papel. En Chrome, si lo arrancas con <code>--kiosk-printing</code>, imprime sin preguntar.</span></div>`:''}
           <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
@@ -625,7 +629,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
 
   const { encodeText, buildTicketBytes, qrBytes, drawerKickBytes, orderNeedsKitchenTicket, saleReceipt, tableLines, vatLines } = window.KouzinaEscpos;
-  const receiptContext = () => ({ fiscal:state.fiscal || {}, menu:state.menu, tables:state.tables });
+  const receiptContext = () => ({ fiscal:state.fiscal || {}, menu:state.menu, tables:state.tables, footerText:getHardwareConfig().find(item => item.id === 'cash')?.footerSale });
   const kitchenTicketBytes = order => window.KouzinaEscpos.kitchenTicketBytes(order, { tables:state.tables });
   const invoiceTicket = invoice => saleReceipt({ ...receiptContext(), invoice });
   // Cuenta provisional (antes de cobrar): mismo diseño que el tique de caja.
@@ -633,7 +637,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const items = orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:i.name, qty:i.qty, lineTotal:i.lineTotal })));
     const ticket = saleReceipt({ ...receiptContext(), sale:{ tableId, items, total, paidAt:Date.now(), method:'pendiente' } });
     ticket.preLines = ticket.preLines.filter(l => !/^Pago:/.test(l)); ticket.preLines[0] = 'Cuenta provisional';
-    ticket.footer = ['Cuenta provisional', 'No válida como factura'];
+    ticket.footer = window.KouzinaEscpos.footerLines(getHardwareConfig().find(item => item.id === 'cash')?.footerAccount, window.KouzinaEscpos.DEFAULT_ACCOUNT_FOOTER);
     return ticket;
   };
   // Tras un cobro completo sin factura: tique de caja, si la Caja lo tiene activado.
@@ -1012,6 +1016,39 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
 
   function cartTotal() { return cart.reduce((sum, item) => sum + item.total * item.qty, 0); }
+  // Alta, edición y baja de productos de la carta (también sin internet).
+  function saveMenuItem(menu, action) {
+    const name = String(action.name || '').trim().slice(0, 80);
+    if (!name) return 'Invalid name';
+    const price = Math.round(Math.max(0, Math.min(100000, Number(action.price) || 0)) * 100) / 100;
+    const description = String(action.description || '').trim().slice(0, 300);
+    let cat = menu.find(c => c.id === action.categoryId);
+    if (!cat) {
+      const catName = String(action.categoryName || '').trim().slice(0, 40);
+      if (!catName) return 'Invalid category';
+      if (menu.length >= 40) return 'Too many categories';
+      let cid = catName.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
+      for (let n = 2; menu.some(c => c.id === cid); n++) cid = `${cid.replace(/-\d+$/, '')}-${n}`;
+      cat = { id:cid, name:catName, icon:'🍴', items:[] };
+      menu.push(cat);
+    }
+    let item = null, from = null;
+    for (const c of menu) { const found = c.items.find(i => i.id === action.id); if (found) { item = found; from = c; } }
+    if (!item) {
+      const id = String(action.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 60);
+      if (!id) return 'Invalid id';
+      if (menu.reduce((sum, c) => sum + c.items.length, 0) >= 500) return 'Too many items';
+      item = { id, name, price, description, modifiers:[] };
+      cat.items.push(item);
+    } else if (from !== cat) { from.items = from.items.filter(i => i !== item); cat.items.push(item); }
+    item.name = name; item.price = price; item.description = description;
+    if ([0, 4, 5, 10, 21].includes(Number(action.vatRate)) && action.vatRate !== '' && action.vatRate != null) item.vatRate = Number(action.vatRate); else delete item.vatRate;
+    return null;
+  }
+  function removeMenuItem(menu, id) {
+    for (const c of menu) { const before = c.items.length; c.items = c.items.filter(i => i.id !== id); if (c.items.length !== before) return null; }
+    return 'Menu item not found';
+  }
   function findMenuItem(itemId) { for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found; } return null; }
 
   function addItem(itemId, special = null) {
@@ -1544,6 +1581,36 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <details class="panel" style="margin-top:16px;padding:14px"><summary><strong>Historial de hoy de esta mesa</strong></summary>${tableHistoryMarkup(activeTable)}</details>
       <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar (se queda guardado)</button></div>`,true);
   }
+  function openMenuItemEditor(itemId = null) {
+    const item = itemId ? findMenuItem(itemId) : null;
+    const currentCat = item ? state.menu.find(c => c.items.includes(item))?.id : (activeCategory || state.menu[0]?.id);
+    const vat = item?.vatRate;
+    showModal(`<div class="modal-head"><div><h2>${item ? 'Editar producto' : 'Nuevo producto'}</h2><p>Se guarda en la carta, en el comandero y en la carta QR.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-field"><label for="miName">Nombre</label><input id="miName" maxlength="80" value="${esc(item?.name || '')}" placeholder="Ej. Café con leche"></div>
+      <div class="form-row"><div class="form-field"><label for="miPrice">Precio (IVA incluido)</label><input id="miPrice" inputmode="decimal" value="${item ? String(item.price).replace('.', ',') : ''}" placeholder="1,80"></div>
+      <div class="form-field"><label for="miVat">IVA</label><select id="miVat"><option value="">El de Facturación (${state.fiscal?.defaultVatRate ?? 10} %)</option>${[0,4,5,10,21].map(r => `<option value="${r}" ${vat === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div></div>
+      <div class="form-row"><div class="form-field"><label for="miCat">Categoría</label><select id="miCat">${state.menu.map(c => `<option value="${esc(c.id)}" ${c.id === currentCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="__new">＋ Nueva categoría…</option></select></div>
+      <div class="form-field" id="miNewCatField" hidden><label for="miNewCat">Nombre de la categoría</label><input id="miNewCat" maxlength="40" placeholder="Ej. Bebidas"></div></div>
+      <div class="form-field"><label for="miDesc">Descripción (opcional)</label><input id="miDesc" maxlength="300" value="${esc(item?.description || '')}"></div>
+      <div class="modal-actions">${item ? `<button type="button" class="btn" data-action="menu-item-remove" data-menu-id="${esc(item.id)}">Eliminar</button>` : ''}<button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="menu-item-save" data-menu-id="${esc(item?.id || '')}">${item ? 'Guardar' : 'Añadir a la carta'}</button></div>`);
+    $('#miCat')?.addEventListener('change', e => { $('#miNewCatField').hidden = e.target.value !== '__new'; });
+  }
+  async function saveMenuItemFromModal(itemId) {
+    const name = $('#miName')?.value.trim();
+    const price = Number(String($('#miPrice')?.value || '').replace(',', '.'));
+    if (!name) { toast('Escribe el nombre del producto.', true); return; }
+    if (!Number.isFinite(price) || price < 0) { toast('Revisa el precio (por ejemplo 1,80).', true); return; }
+    const cat = $('#miCat')?.value;
+    const slug = name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto';
+    const id = itemId || `${slug}-${Math.random().toString(36).slice(2, 6)}`;
+    const action = { type:'menu.item.save', id, name, price, vatRate:$('#miVat')?.value, description:$('#miDesc')?.value || '', categoryId:cat === '__new' ? '' : cat, categoryName:cat === '__new' ? $('#miNewCat')?.value : '' };
+    if (cat === '__new' && !action.categoryName?.trim()) { toast('Escribe el nombre de la nueva categoría.', true); return; }
+    const r = await commit(action);
+    if (r?.error) { toast(`No se pudo guardar: ${r.serverError || 'error del servidor'}`, true); return; }
+    const saved = state.menu.find(c => c.items.some(i => i.id === id));
+    if (saved) activeCategory = saved.id;
+    closeModal(); render(); toast(itemId ? 'Producto actualizado' : 'Producto añadido a la carta');
+  }
   function openAddTable(area = 'Sala') {
     showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
   }
@@ -1644,6 +1711,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         if (order) order.pickupArrived = true;
         break;
       }
+      case 'menu.item.save': saveMenuItem(state.menu, action); break;
+      case 'menu.item.remove': removeMenuItem(state.menu, action.id); state.recipes = (state.recipes || []).filter(r => r.menuItemId !== action.id); break;
       case 'menu.toggle': {
         const item = findMenuItem(action.id);
         if (item) item.available = item.available === false ? true : false;
@@ -1875,6 +1944,10 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       await printEscPos('cash', accountReceiptBytes(tableId, orders, total));
     }
     else if (action === 'add-table') openAddTable(button.dataset.area || 'Sala');
+    else if (action === 'menu-item-new') openMenuItemEditor();
+    else if (action === 'menu-item-edit') openMenuItemEditor(button.dataset.menuId);
+    else if (action === 'menu-item-save') await saveMenuItemFromModal(button.dataset.menuId);
+    else if (action === 'menu-item-remove') { const it = findMenuItem(button.dataset.menuId); if (it && confirm(`¿Eliminar «${it.name}» de la carta?`)) { const r = await commit({ type:'menu.item.remove', id:it.id }); if (r?.error) toast('No se pudo eliminar.', true); else { closeModal(); render(); toast('Producto eliminado'); } } }
     else if (action === 'save-new-table') await createTable({ id:$('#newTableId')?.value, area:$('#newTableArea')?.value });
     else if (action === 'pickup-kiosk') showModal(`<div class="modal-head"><div><h2>Tótem de recogida</h2><p>El cliente introduce el código corto de su pedido al llegar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label for="pickupCodeInput">Código de recogida</label><input id="pickupCodeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Ej. 4821" required></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="confirm-pickup">Confirmar llegada</button></div>`);
     else if (action === 'show-qr') openQr(button.dataset.table || null);

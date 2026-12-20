@@ -73,7 +73,7 @@
       // Bucket propio de staging, creado también en el primer deploy.
       // IA opcional: npx wrangler secret put FAL_KEY --env staging
       "r2_buckets": [
-        { "binding": "MEDIA" }
+        { "binding": "MEDIA", "bucket_name": "kouzina-hub-mvp-staging-media" }
       ],
       "durable_objects": {
         "bindings": [
