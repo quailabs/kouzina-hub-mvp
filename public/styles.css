@@ -12,14 +12,14 @@ button,input,select{font:inherit}
 button{cursor:pointer}
 button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid rgba(33,102,79,.25);outline-offset:2px}
 .app-shell{min-height:100dvh;display:flex;flex-direction:column}
-.topbar{height:76px;display:flex;align-items:center;gap:28px;padding:0 clamp(18px,4vw,58px);background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:15}
+.topbar{min-height:76px;display:flex;align-items:center;gap:28px;padding:0 clamp(18px,4vw,58px);background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:15}
 .brand-lockup{display:flex;align-items:center;gap:11px;min-width:205px}
 .brand-mark{width:39px;height:39px;border-radius:12px;background:var(--green-dark);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;letter-spacing:-2px;font-family:Georgia,serif}
 .brand-mark span{color:#c3d8c8}
 .brand-copy{display:flex;flex-direction:column;gap:1px;letter-spacing:.08em}
 .brand-copy strong{font-size:12px;font-weight:800}
 .brand-copy span{font-size:9px;letter-spacing:.13em;color:var(--muted);font-weight:700}
-.top-nav{display:flex;align-items:center;gap:5px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none}
+.top-nav{display:flex;align-items:center;gap:5px;flex:1;min-width:0;flex-wrap:wrap;row-gap:2px;padding:6px 0}
 .nav-btn{border:0;background:transparent;color:var(--muted);padding:10px 14px;border-radius:10px;font-weight:700;font-size:13px;white-space:nowrap}
 .nav-btn:hover{background:var(--paper-2);color:var(--ink)}
 .nav-btn.is-active{background:var(--green-soft);color:var(--green-dark)}
@@ -342,3 +342,4 @@ body.reels-open{overflow:hidden}
 .special-extra-row input,.extras-row input{min-width:0}
 .special-save{margin-top:6px;font-size:12px}
 .extras-row{display:grid;grid-template-columns:minmax(0,1fr) 110px auto;gap:8px;margin-bottom:8px}
+@media(max-width:1640px){.topbar{height:auto;min-height:68px;flex-wrap:wrap;row-gap:4px;padding-top:10px;padding-bottom:6px}.brand-lockup{flex:1}.top-nav{order:3;flex-basis:100%;gap:2px}.nav-btn{padding:8px 11px}}
