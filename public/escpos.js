@@ -24,8 +24,19 @@
       .replace(/€/g, 'EUR').replace(/[·•]/g, '-').replace(/[×]/g, 'x')
       .replace(/[^\x00-\x7E]/g, '?');
   }
+  // Impresoras chinas con el modo chino fijo en memoria (no hacen caso a FS .):
+  // se imprime en GBK, que tiene las vocales con tilde en minúscula y el €.
+  // Ocupan dos columnas; el resto se escribe sin tilde.
+  const GBK = { 'á':[0xa8,0xa2],'é':[0xa8,0xa6],'í':[0xa8,0xaa],'ó':[0xa8,0xae],'ú':[0xa8,0xb2],'ü':[0xa8,0xb9],'à':[0xa8,0xa4],'è':[0xa8,0xa8],'ì':[0xa8,0xac],'ò':[0xa8,0xb0],'ù':[0xa8,0xb4],'€':[0xa2,0xe3],'·':[0xa1,0xa4] };
+  let wideMode = false; // columnas de más en modo GBK, para alinear las tablas
+  const cols = text => { const t = String(text); if (!wideMode) return t.length; let n = 0; for (const ch of t.normalize('NFC')) n += GBK[ch] ? 2 : 1; return n; };
   function encodeText(text, codepage) {
     const clean = String(text || '').replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-').replace(/•/g, '·');
+    if (codepage === 'gbk') {
+      const out = [];
+      for (const ch of clean.normalize('NFC')) out.push(...(GBK[ch] || [...new TextEncoder().encode(ch.codePointAt(0) < 0x80 ? ch : foldAscii(ch))]));
+      return out;
+    }
     const table = CODEPAGES[codepage];
     if (!table) return [...new TextEncoder().encode(foldAscii(clean))];
     const out = [];
@@ -46,8 +57,8 @@
   // con la página de códigos y el ancho de la estación de destino.
   // Números como en los tiques de bar: 12,50 (el símbolo va en el total).
   const num = value => Number(value || 0).toFixed(2).replace('.', ',');
-  const padR = (text, n) => String(text).slice(0, n).padEnd(n);
-  const padL = (text, n) => String(text).slice(-n).padStart(n);
+  const padR = (text, n) => { const t = String(text); return t + ' '.repeat(Math.max(0, n - cols(t))); };
+  const padL = (text, n) => { const t = String(text); return ' '.repeat(Math.max(0, n - cols(t))) + t; };
   // Tabla Producto · Ud. · PVP · Importe ajustada al ancho del papel. Los
   // nombres largos siguen en la línea de abajo, sin cortar las columnas.
   function tableLines(rows, width = 48) {
@@ -60,7 +71,7 @@
       const words = String(row.name || '').split(/\s+/);
       const chunks = []; let cur = '';
       for (const word of words) {
-        if ((cur ? cur + ' ' + word : word).length <= n - 1) cur = cur ? cur + ' ' + word : word;
+        if (cols(cur ? cur + ' ' + word : word) <= n - 1) cur = cur ? cur + ' ' + word : word;
         else { if (cur) chunks.push(cur); cur = word.slice(0, n - 1); }
       }
       chunks.push(cur);
@@ -107,7 +118,7 @@
       const out = []; let cur = '';
       for (const word of String(text ?? '').split(/\s+/)) {
         const next = cur ? `${cur} ${word}` : word;
-        if (next.length <= width) cur = next;
+        if (cols(next) <= width) cur = next;
         else { if (cur) out.push(cur); cur = word; while (cur.length > width) { out.push(cur.slice(0, width)); cur = cur.slice(width); } }
       }
       out.push(cur);
@@ -116,7 +127,9 @@
     // FS . desactiva el modo de caracteres chinos que traen de fábrica muchas
     // impresoras (Premier, Xprinter…): sin esto, "é" se come la letra siguiente
     // y salen caracteres chinos. En las Epson sin kanji se ignora.
-    const bytes = [ESC, 0x40, 0x1c, 0x2e, ...selectCodepage(codepage)];
+    // En modo GBK se activa el modo chino (FS &) en lugar de desactivarlo.
+    const bytes = [ESC, 0x40, ...(codepage === 'gbk' ? [0x1c, 0x26] : [0x1c, 0x2e]), ...selectCodepage(codepage)];
+    wideMode = codepage === 'gbk';
     if (logo && options.logo) bytes.push(...logoBytes(options.logo));
     bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
     if (bigTotal) bytes.push(GS, 0x21, 0x01);
@@ -142,6 +155,7 @@
       for (const item of lines || []) bytes.push(...line(item), 0x0a);
       bytes.push(GS, 0x21, 0x00);
       bytes.push(0x0a, 0x0a, 0x0a, GS, 0x56, 0x42, 0x00);
+      wideMode = false;
       return new Uint8Array(bytes);
     }
     for (const item of lines || []) bytes.push(...line(item));
@@ -154,6 +168,7 @@
     if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...wrapped(foot)); bytes.push(ESC, 0x61, 0x00); }
     bytes.push(0x0a, 0x0a, 0x0a);
     bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
+    wideMode = false;
     return new Uint8Array(bytes);
   }
   // Código QR nativo ESC/POS (GS ( k, modelo 2), soportado por Epson TM y la
