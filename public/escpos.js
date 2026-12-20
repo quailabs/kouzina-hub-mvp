@@ -204,6 +204,11 @@
     };
   }
 
+  // Leyendas del pie, editables por el Owner en la estación Caja. Sin texto
+  // guardado se usa la de serie; con el campo vacío no se imprime nada.
+  const DEFAULT_SALE_FOOTER = 'IVA incluido\nGracias, vuelvan pronto';
+  const DEFAULT_ACCOUNT_FOOTER = 'Cuenta provisional\nNo válida como factura';
+  const footerLines = (text, fallback) => String(text ?? fallback).split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(0, 6).map(l => l.slice(0, 120));
   // Reparte el total cobrado (con descuento) entre las líneas, como la factura.
   function allocate(rows, total) {
     const gross = rows.reduce((sum, r) => sum + r.total, 0);
@@ -223,7 +228,7 @@
   // Tique de caja al cobrar: logo, datos del local, mesa y forma de pago,
   // tabla de productos, desglose de IVA, total grande y despedida. Si el cobro
   // emitió factura simplificada, el mismo tique la incluye (número y QR).
-  function saleReceipt({ sale = {}, invoice = null, fiscal = {}, menu = [], tables = [] } = {}) {
+  function saleReceipt({ sale = {}, invoice = null, fiscal = {}, menu = [], tables = [], footerText } = {}) {
     const e = invoice?.emisor || fiscal || {};
     const defaultRate = [0,4,5,10,21].includes(Number(fiscal.defaultVatRate)) ? Number(fiscal.defaultVatRate) : 10;
     const items = (menu || []).flatMap(cat => cat.items || []);
@@ -243,7 +248,7 @@
     const discount = Number(invoice?.discountPercent || sale.discountPercent || 0);
     const footer = [];
     if (invoice) footer.push('Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []));
-    footer.push('IVA incluido', fiscal.receiptFooter || 'Gracias, vuelvan pronto');
+    footer.push(...footerLines(footerText, DEFAULT_SALE_FOOTER));
     return {
       logo:true,
       header:e.tradeName || e.legalName || 'Kouzina Hub',
@@ -264,5 +269,5 @@
     return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
   }
 
-  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
+  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
 });

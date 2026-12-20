@@ -185,8 +185,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     }
     // 3) Tique de caja al cobrar (con la factura simplificada si se emitió).
     const st = room.state;
-    const ctx = { fiscal: st.fiscal || {}, menu: st.menu, tables: st.tables };
     const cash = loadHardware().find(s => s.id === 'cash');
+    const ctx = { fiscal: st.fiscal || {}, menu: st.menu, tables: st.tables, footerText: cash?.footerSale };
     if (!loadHardware().some(s => s.enabled)) return;
     for (const numSerie of invoices) {
       const invoice = (st.invoices || []).find(i => i.numSerie === numSerie);
