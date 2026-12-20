@@ -102,7 +102,10 @@
     const codepage = options.codepage || 'cp858';
     const width = Number(options.width) || 32;
     const line = text => [...encodeText(text, codepage), 0x0a];
-    const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
+    // FS . desactiva el modo de caracteres chinos que traen de fábrica muchas
+    // impresoras (Premier, Xprinter…): sin esto, "é" se come la letra siguiente
+    // y salen caracteres chinos. En las Epson sin kanji se ignora.
+    const bytes = [ESC, 0x40, 0x1c, 0x2e, ...selectCodepage(codepage)];
     if (logo && options.logo) bytes.push(...logoBytes(options.logo));
     bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
     if (bigTotal) bytes.push(GS, 0x21, 0x01);
