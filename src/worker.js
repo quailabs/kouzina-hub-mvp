@@ -59,7 +59,7 @@ function sanitizeOrderItem(item) {
 }
 function lineKey(line) { return JSON.stringify([line.itemId, line.modifiers || [], (line.courses || []).map(c => c.optionId)]); }
 function paidItemsSummary(orders) {
-  return orders.flatMap(o => (o.items || []).map(i => ({ name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
+  return orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
 }
 function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });

@@ -44,23 +44,100 @@
   }
   // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
   // con la página de códigos y el ancho de la estación de destino.
-  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr }, options = {}) {
+  // Números como en los tiques de bar: 12,50 (el símbolo va en el total).
+  const num = value => Number(value || 0).toFixed(2).replace('.', ',');
+  const padR = (text, n) => String(text).slice(0, n).padEnd(n);
+  const padL = (text, n) => String(text).slice(-n).padStart(n);
+  // Tabla Producto · Ud. · PVP · Importe ajustada al ancho del papel. Los
+  // nombres largos siguen en la línea de abajo, sin cortar las columnas.
+  function tableLines(rows, width = 48) {
+    const w = Number(width) >= 40 ? Number(width) : 32;
+    const [q, p, t] = w >= 40 ? [5, 9, 10] : [3, 7, 8];
+    const n = w - q - p - t;
+    const out = [padR('Producto', n) + padL('Ud.', q) + padL('PVP', p) + padL('Importe', t)];
+    for (const row of rows || []) {
+      const qty = Number(row.qty) || 1;
+      const words = String(row.name || '').split(/\s+/);
+      const chunks = []; let cur = '';
+      for (const word of words) {
+        if ((cur ? cur + ' ' + word : word).length <= n - 1) cur = cur ? cur + ' ' + word : word;
+        else { if (cur) chunks.push(cur); cur = word.slice(0, n - 1); }
+      }
+      chunks.push(cur);
+      out.push(padR(chunks[0], n) + padL(qty, q) + padL(num(row.total / qty), p) + padL(num(row.total), t));
+      for (const extra of chunks.slice(1)) out.push('  ' + extra);
+    }
+    return out;
+  }
+  // Desglose de IVA: base, tipo y cuota por tipo, y los totales.
+  function vatLines(vat, width = 48) {
+    const w = Number(width) >= 40 ? Number(width) : 32;
+    const c = Math.floor(w / 3);
+    const out = [padL('Base imp.', c) + padL('IVA', c) + padL('Cuota', w - 2 * c)];
+    for (const v of vat || []) out.push(padL(num(v.base), c) + padL(`${num(v.rate)} %`, c) + padL(num(v.cuota), w - 2 * c));
+    const base = (vat || []).reduce((sum, v) => sum + Number(v.base || 0), 0);
+    const cuota = (vat || []).reduce((sum, v) => sum + Number(v.cuota || 0), 0);
+    out.push(padR('Total base', w - 12) + padL(num(base), 12));
+    out.push(padR('Total IVA', w - 12) + padL(num(cuota), 12));
+    return out;
+  }
+  // Logo en mapa de bits (1 bit por punto, filas de ancho múltiplo de 8),
+  // con GS v 0 en bloques de 128 filas para no pasar el búfer de la impresora.
+  function logoBytes(logo) {
+    if (!logo?.data || !logo.width || !logo.height) return [];
+    const raw = typeof atob === 'function' ? Uint8Array.from(atob(logo.data), ch => ch.charCodeAt(0)) : Uint8Array.from(Buffer.from(logo.data, 'base64'));
+    const bpr = Math.ceil(logo.width / 8);
+    if (raw.length < bpr * logo.height) return [];
+    const out = [ESC, 0x61, 0x01];
+    for (let y = 0; y < logo.height; y += 128) {
+      const h = Math.min(128, logo.height - y);
+      out.push(GS, 0x76, 0x30, 0x00, bpr & 0xff, bpr >> 8, h & 0xff, h >> 8, ...raw.subarray(y * bpr, (y + h) * bpr));
+    }
+    out.push(0x0a, ESC, 0x61, 0x00);
+    return out;
+  }
+  // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
+  // con la página de códigos, el ancho y el logo de la estación de destino.
+  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr, table, vat, bigTotal, logo, title, note, bigLines }, options = {}) {
     const codepage = options.codepage || 'cp858';
     const width = Number(options.width) || 32;
     const line = text => [...encodeText(text, codepage), 0x0a];
     const bytes = [ESC, 0x40, ...selectCodepage(codepage)];
+    if (logo && options.logo) bytes.push(...logoBytes(options.logo));
     bytes.push(ESC, 0x61, 0x01, ESC, 0x45, 0x01);
+    if (bigTotal) bytes.push(GS, 0x21, 0x01);
     bytes.push(...line(header));
+    if (bigTotal) bytes.push(GS, 0x21, 0x00);
     bytes.push(ESC, 0x45, 0x00);
     if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
+    // Comanda: la mesa en grande y subrayada, y el aviso ("MARCHAR YA").
+    if (title) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x22, ...line(title), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
+    if (note) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x11, ...line(note), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
     bytes.push(ESC, 0x61, 0x00);
+    if (preLines?.length) bytes.push(0x0a);
     for (const pre of preLines || []) bytes.push(...line(pre));
-    bytes.push(...line('-'.repeat(width)));
+    if (!bigLines) bytes.push(...line('-'.repeat(width)));
+    if (table) {
+      const rows = tableLines(table, width);
+      bytes.push(ESC, 0x45, 0x01, ...line(rows[0]), ESC, 0x45, 0x00);
+      for (const row of rows.slice(1)) bytes.push(...line(row));
+    }
+    if (bigLines) {
+      // Productos en letra grande para leerlos de un vistazo en cocina.
+      bytes.push(0x0a, GS, 0x21, width >= 40 ? 0x11 : 0x01);
+      for (const item of lines || []) bytes.push(...line(item), 0x0a);
+      bytes.push(GS, 0x21, 0x00);
+      bytes.push(0x0a, 0x0a, 0x0a, GS, 0x56, 0x42, 0x00);
+      return new Uint8Array(bytes);
+    }
     for (const item of lines || []) bytes.push(...line(item));
     bytes.push(...line('-'.repeat(width)));
-    if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
+    if (vat?.length) { for (const row of vatLines(vat, width)) bytes.push(...line(row)); bytes.push(...line('-'.repeat(width))); }
+    if (total != null && bigTotal) {
+      bytes.push(ESC, 0x61, 0x02, ESC, 0x45, 0x01, GS, 0x21, 0x11, ...line(`Total: ${money(total)}`), GS, 0x21, 0x00, ESC, 0x45, 0x00, ESC, 0x61, 0x00);
+    } else if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
     if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
-    if (footer) for (const foot of [].concat(footer)) bytes.push(...line(foot));
+    if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...line(foot)); bytes.push(ESC, 0x61, 0x00); }
     bytes.push(0x0a, 0x0a, 0x0a);
     bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
     return new Uint8Array(bytes);
@@ -83,13 +160,24 @@
   // de la impresora, que es como se abre casi cualquier cajón portamonedas.
   function drawerKickBytes() { return new Uint8Array([ESC, 0x40, ESC, 0x70, 0x00, 0x19, 0xfa]); }
 
-  function kitchenTicketBytes(order) {
+  const areaOf = (tables, id) => (tables || []).find(t => t.id === id)?.area || '';
+  const stamp = when => {
+    const d = new Date(when || Date.now());
+    const f = opts => d.toLocaleString('es-ES', { timeZone:'Europe/Madrid', ...opts });
+    return `${f({ day:'2-digit', month:'2-digit', year:'numeric' })} - ${f({ hour:'2-digit', minute:'2-digit' })}`;
+  };
+  // Comanda de cocina: zona, hora, mesa en grande, aviso y productos grandes.
+  function kitchenTicketBytes(order, { tables } = {}) {
+    const takeaway = !order.tableId || order.tableId === 'Para recoger';
+    const area = takeaway ? '' : areaOf(tables, order.tableId);
     return {
-      header: order.tableId || 'Para recoger',
-      subheader: `Comanda ${order.id.slice(-6).toUpperCase()} · ${new Date(order.createdAt || Date.now()).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Madrid'})}`,
-      lines: (order.items || []).map(item => `${item.qty} x ${item.name}${item.modifiers?.length ? '  (' + item.modifiers.join(', ') + ')' : ''}`),
-      total: null,
-      footer: order.pickupCode ? `Recogida · código ${order.pickupCode}` : ''
+      header:area || (takeaway ? 'Para llevar' : 'Comanda'),
+      subheader:[order.source === 'qr' ? 'Pedido por QR' : '', stamp(order.sentAt || order.createdAt), `Comanda ${String(order.id || '').slice(-6).toUpperCase()}`].filter(Boolean),
+      title:takeaway ? (order.pickupCode ? `#${order.pickupCode}` : 'LLEVAR') : order.tableId,
+      note:'MARCHAR YA',
+      bigLines:true,
+      lines:(order.items || []).flatMap(item => [`${item.qty}x ${item.name}`, ...(item.modifiers?.length ? [`   ${item.modifiers.map(m => m?.name || m).join(', ')}`] : []), ...(item.note ? [`   ${item.note}`] : [])]),
+      total:null
     };
   }
   function accountReceiptBytes(tableId, orders, total, tradeName) {
@@ -102,29 +190,65 @@
     };
   }
 
-  function invoiceTicket(invoice) {
-    const e = invoice.emisor || {};
-    const issued = new Date(invoice.issuedAt).toLocaleString('es-ES', { timeZone:'Europe/Madrid' });
+  // Reparte el total cobrado (con descuento) entre las líneas, como la factura.
+  function allocate(rows, total) {
+    const gross = rows.reduce((sum, r) => sum + r.total, 0);
+    if (!rows.length || gross <= 0) return [{ name:'Consumición', qty:1, total:Number(total || 0), vatRate:rows[0]?.vatRate }];
+    if (Math.abs(gross - total) < 0.005) return rows;
+    let done = 0;
+    return rows.map((r, i) => { const t = i === rows.length - 1 ? Math.round((total - done) * 100) / 100 : Math.round(r.total * total / gross * 100) / 100; done += t; return { ...r, total:t }; });
+  }
+  function vatOf(rows) {
+    const byRate = new Map();
+    for (const r of rows) byRate.set(r.vatRate, (byRate.get(r.vatRate) || 0) + r.total);
+    return [...byRate.entries()].sort((a, b) => a[0] - b[0]).map(([rate, gross]) => {
+      const base = Math.round(gross / (1 + rate / 100) * 100) / 100;
+      return { rate, base, cuota:Math.round((gross - base) * 100) / 100 };
+    });
+  }
+  // Tique de caja al cobrar: logo, datos del local, mesa y forma de pago,
+  // tabla de productos, desglose de IVA, total grande y despedida. Si el cobro
+  // emitió factura simplificada, el mismo tique la incluye (número y QR).
+  function saleReceipt({ sale = {}, invoice = null, fiscal = {}, menu = [], tables = [] } = {}) {
+    const e = invoice?.emisor || fiscal || {};
+    const defaultRate = [0,4,5,10,21].includes(Number(fiscal.defaultVatRate)) ? Number(fiscal.defaultVatRate) : 10;
+    const items = (menu || []).flatMap(cat => cat.items || []);
+    const rateFor = id => { const found = items.find(item => item.id === id); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : defaultRate; };
+    const total = Number(invoice ? invoice.importeTotal : sale.total) || 0;
+    const rows = invoice
+      ? invoice.lines.map(l => ({ name:l.name, qty:l.qty, total:Number(l.total), vatRate:l.vatRate }))
+      : allocate((sale.items || []).map(i => ({ name:i.name, qty:i.qty, total:Number(i.lineTotal || 0), vatRate:rateFor(i.itemId) })), total);
+    const vat = invoice ? invoice.desglose.map(d => ({ rate:d.vatRate, base:d.base, cuota:d.cuota })) : vatOf(rows);
+    const when = new Date(invoice?.issuedAt || sale.paidAt || Date.now());
+    const table = invoice?.tableId || sale.tableId;
+    const pre = invoice ? ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
+    pre.push(`Fecha: ${stamp(when)}`);
+    pre.push(`Pago: ${invoice?.method || sale.method || '-'}`);
+    const area = areaOf(tables, table);
+    pre.push(table && table !== 'Para recoger' ? `Mesa: ${table}${area ? ` · ${area}` : ''}` : 'Para llevar');
+    const discount = Number(invoice?.discountPercent || sale.discountPercent || 0);
+    const footer = [];
+    if (invoice) footer.push('Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []));
+    footer.push('IVA incluido', fiscal.receiptFooter || 'Gracias, vuelvan pronto');
     return {
-      header: e.tradeName || e.legalName,
-      subheader: [e.legalName, `NIF ${e.nif}`, e.address].filter(Boolean),
-      preLines: ['FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`, `Fecha: ${issued}`, invoice.tableId && invoice.tableId !== 'Para recoger' ? `Mesa ${invoice.tableId}` : 'Para recoger'],
-      lines: [
-        ...invoice.lines.map(l => `${l.qty} x ${l.name}  ${money(l.total)}`),
-        ...(invoice.discountPercent ? [`Descuento aplicado: ${invoice.discountPercent} %`] : []),
-        '',
-        ...invoice.desglose.map(d => `IVA ${d.vatRate}%  Base ${money(d.base)}  Cuota ${money(d.cuota)}`),
-        `Forma de pago: ${invoice.method || '-'}`
-      ],
-      total: invoice.importeTotal,
-      qr: invoice.verifactu?.qr,
-      footer: ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []), 'IVA incluido · Gracias por su visita']
+      logo:true,
+      header:e.tradeName || e.legalName || 'Kouzina Hub',
+      subheader:[e.legalName && e.legalName !== e.tradeName ? e.legalName : '', e.address, e.nif ? `NIF ${e.nif}` : ''].filter(Boolean),
+      preLines:pre,
+      table:rows,
+      lines:discount ? [`Descuento aplicado: ${discount} %`] : [],
+      vat,
+      total,
+      bigTotal:true,
+      qr:invoice?.verifactu?.qr,
+      footer
     };
   }
+  function invoiceTicket(invoice, fiscal, tables) { return saleReceipt({ invoice, fiscal:fiscal || invoice?.emisor || {}, tables }); }
   function orderNeedsKitchenTicket(order) {
     if (!order || order.instant) return false;
     return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
   }
 
-  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, orderNeedsKitchenTicket, money };
+  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
 });

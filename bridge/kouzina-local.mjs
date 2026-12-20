@@ -154,7 +154,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     if (!st?.enabled) return { ok: false, error: `la estación ${stationId} no está configurada en el servidor` };
     // Con el diálogo de imprimir, imprime la tablet u ordenador que hace la acción, no el servidor.
     if (st.connection === 'browser') return { ok: false, browser: true, error: 'esta estación imprime desde el diálogo de imprimir del dispositivo' };
-    const bytes = payload instanceof Uint8Array || Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(Escpos.buildTicketBytes(payload, { codepage: st.codepage, width: st.width }));
+    const logo = st.logo || all.find(s => s.logo)?.logo;
+    const bytes = payload instanceof Uint8Array || Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(Escpos.buildTicketBytes(payload, { codepage: st.codepage, width: st.width, logo }));
     try {
       if (st.connection === 'system') await enqueue(`sistema:${st.address}`, 0, bytes, { send: (_h, _p, d) => printSystem(st.address, d), retries: 1 });
       else if (st.connection === 'network') { if (!isPrivateIPv4(st.address)) throw new Error('IP de impresora no válida'); await enqueue(st.address, Number(st.port) || 9100, bytes, { send: printNetwork }); }
@@ -173,7 +174,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     for (const order of [...(room.state.orders || [])].reverse()) {
       if (!Escpos.orderNeedsKitchenTicket(order) || printed.has(order.id)) continue;
       printed.add(order.id);
-      await printToStation('kitchen', Escpos.kitchenTicketBytes(order));
+      await printToStation('kitchen', Escpos.kitchenTicketBytes(order, { tables: room.state.tables }));
     }
     await storage.put('__printed', [...printed].slice(-500));
     // 2) Cajón tras un cobro en efectivo.
@@ -182,10 +183,18 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       const cash = loadHardware().find(s => s.id === 'cash');
       if (cash?.enabled && cash.drawer) await printToStation('cash', Escpos.drawerKickBytes());
     }
-    // 3) Factura simplificada impresa al emitirse.
+    // 3) Tique de caja al cobrar (con la factura simplificada si se emitió).
+    const st = room.state;
+    const ctx = { fiscal: st.fiscal || {}, menu: st.menu, tables: st.tables };
+    const cash = loadHardware().find(s => s.id === 'cash');
+    if (!loadHardware().some(s => s.enabled)) return;
     for (const numSerie of invoices) {
-      const invoice = (room.state.invoices || []).find(i => i.numSerie === numSerie);
-      if (invoice && loadHardware().some(s => s.enabled)) await printToStation('cash', Escpos.invoiceTicket(invoice));
+      const invoice = (st.invoices || []).find(i => i.numSerie === numSerie);
+      if (invoice) await printToStation('cash', Escpos.saleReceipt({ ...ctx, invoice }));
+    }
+    const closing = action && ['order.pay', 'table.account.close'].includes(action.type);
+    if (closing && !invoices.length && cash?.receiptOnPay !== false && st.paid?.[0] && !st.paid[0].partial) {
+      await printToStation('cash', Escpos.saleReceipt({ ...ctx, sale: st.paid[0] }));
     }
   }
   async function applyAction(action) {

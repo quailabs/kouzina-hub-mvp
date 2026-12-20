@@ -465,7 +465,10 @@
       codepage:document.getElementById(p+'codepage')?.value||'cp858',
       width:(v => v === 'a4' ? 'a4' : Number(v || 32))(document.getElementById(p+'width')?.value),
       baud:Number(document.getElementById(p+'baud')?.value||9600),
-      drawer:document.getElementById(p+'drawer')?.checked||false};});
+      drawer:document.getElementById(p+'drawer')?.checked||false,
+      receiptOnPay:station.id==='cash' ? (document.getElementById('hw-cash-receipt')?.checked ?? true) : undefined,
+      logo:station.id==='cash' ? (pendingLogo === null ? undefined : pendingLogo || getHardwareConfig().find(x=>x.id==='cash')?.logo) : undefined};});
+    pendingLogo = undefined;
     if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
     localStorage.setItem(HARDWARE_KEY,JSON.stringify(config));
     const previous=getDevicePrintSettings(), autoPrintKitchen=document.getElementById('dev-autoprint')?.checked||false;
@@ -541,7 +544,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <div class="form-field"><label for="hw-${item.id}-codepage">Caracteres (tildes, ñ, €)</label><select id="hw-${item.id}-codepage"><option value="cp858" ${item.codepage==='cp858'?'selected':''}>CP858 · Epson y mayoría de clones</option><option value="wpc1252" ${item.codepage==='wpc1252'?'selected':''}>WPC1252 · Windows Latin</option><option value="ascii" ${item.codepage==='ascii'?'selected':''}>Sin tildes (compatibilidad máxima)</option></select></div>
           <div class="form-field"><label for="hw-${item.id}-width">Ancho de papel</label><select id="hw-${item.id}-width"><option value="32" ${Number(item.width)===32?'selected':''}>58 mm (32 caracteres)</option><option value="42" ${Number(item.width)===42?'selected':''}>80 mm (42 caracteres)</option><option value="48" ${Number(item.width)===48?'selected':''}>80 mm (48 caracteres)</option><option value="a4" ${item.width==='a4'?'selected':''}>Hoja A4 (impresora normal)</option></select></div>
           ${['usb','serial'].includes(item.connection)?`<div class="form-field"><label for="hw-${item.id}-baud">Velocidad (baudios)</label><select id="hw-${item.id}-baud">${[9600,19200,38400,115200].map(b=>`<option value="${b}" ${Number(item.baud)===b?'selected':''}>${b}</option>`).join('')}</select></div>`:''}
-          ${item.id==='cash'?`<label class="mod-label" style="margin-top:8px"><input id="hw-cash-drawer" type="checkbox" ${item.drawer?'checked':''}> Cajón portamonedas conectado a esta impresora (puerto DK)</label>`:''}
+          ${item.id==='cash'?`<label class="mod-label" style="margin-top:8px"><input id="hw-cash-drawer" type="checkbox" ${item.drawer?'checked':''}> Cajón portamonedas conectado a esta impresora (puerto DK)</label>
+          <label class="mod-label"><input id="hw-cash-receipt" type="checkbox" ${item.receiptOnPay!==false?'checked':''}> Imprimir el tique al cobrar</label>
+          <div class="form-field"><label>Logo del tique</label><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${item.logo?`<canvas data-logo-preview width="${item.logo.width}" height="${item.logo.height}" style="max-width:160px;background:#fff;border:1px solid #ddd"></canvas>`:'<span class="management-footnote">Sin logo</span>'}<button class="btn btn-small" data-action="logo-pick">Elegir imagen…</button>${item.logo?'<button class="btn btn-small" data-action="logo-clear">Quitar</button>':''}</div><input id="hw-logo-file" type="file" accept="image/*" hidden></div>`:''}
           ${item.connection==='browser'?`<div class="inline-note"><span><strong>Plan B:</strong> el tique se abre en el diálogo de imprimir de este dispositivo y eliges la impresora. Funciona con cualquier impresora instalada, pero no abre el cajón ni corta el papel. En Chrome, si lo arrancas con <code>--kiosk-printing</code>, imprime sin preguntar.</span></div>`:''}
           <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
           ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
@@ -557,7 +562,45 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         <div class="modal-actions"><button class="btn btn-small" data-action="bridge-test">Comprobar conexión</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button></div>
         <div class="inline-note">Usa Chrome o Edge. Safari no permite que una web hable con servicios locales.</div>
       </section>`}`;
+    const logo = pendingLogo || (pendingLogo === null ? null : hwCash?.logo);
+    document.querySelectorAll('[data-logo-preview]').forEach(canvas => drawLogo(canvas, logo));
   }
+  // Logo del tique: la imagen se pasa a blanco y negro (1 bit por punto, con
+  // tramado) al ancho de un tique de 80 mm, y se guarda con la configuración
+  // para que el servidor del local lo imprima sin internet.
+  let pendingLogo; // undefined: sin cambios · null: quitar · objeto: nuevo
+  async function imageToLogo(file) {
+    const img = await createImageBitmap(file);
+    const width = Math.max(8, Math.min(384, Math.floor(img.width / 8) * 8));
+    const height = Math.max(1, Math.min(320, Math.round(img.height * width / img.width)));
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); ctx.drawImage(img, 0, 0, width, height);
+    const px = ctx.getImageData(0, 0, width, height).data;
+    const lum = new Float32Array(width * height);
+    // Más contraste: los fondos claros quedan blancos y los trazos oscuros, negros.
+    for (let i = 0; i < lum.length; i++) { const v = 0.299 * px[i*4] + 0.587 * px[i*4+1] + 0.114 * px[i*4+2]; lum[i] = v > 185 ? 255 : v < 70 ? 0 : (v - 70) * 255 / 115; }
+    const bpr = width / 8, bits = new Uint8Array(bpr * height);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = y * width + x, old = lum[i], black = old < 128, err = old - (black ? 0 : 255);
+      if (black) bits[y * bpr + (x >> 3)] |= 0x80 >> (x & 7);
+      if (x + 1 < width) lum[i + 1] += err * 7 / 16;
+      if (y + 1 < height) { if (x > 0) lum[i + width - 1] += err * 3 / 16; lum[i + width] += err * 5 / 16; if (x + 1 < width) lum[i + width + 1] += err / 16; }
+    }
+    let bin = ''; for (const b of bits) bin += String.fromCharCode(b);
+    return { width, height, data:btoa(bin) };
+  }
+  function drawLogo(canvas, logo) {
+    if (!logo) return;
+    canvas.width = logo.width; canvas.height = logo.height;
+    const ctx = canvas.getContext('2d'), out = ctx.createImageData(logo.width, logo.height);
+    const raw = atob(logo.data), bpr = logo.width / 8;
+    for (let y = 0; y < logo.height; y++) for (let x = 0; x < logo.width; x++) {
+      const v = raw.charCodeAt(y * bpr + (x >> 3)) & (0x80 >> (x & 7)) ? 0 : 255, i = (y * logo.width + x) * 4;
+      out.data[i] = out.data[i+1] = out.data[i+2] = v; out.data[i+3] = 255;
+    }
+    ctx.putImageData(out, 0, 0);
+  }
+  function logoDataUrl(logo) { const c = document.createElement('canvas'); drawLogo(c, logo); return c.toDataURL('image/png'); }
 
   // --- Impresión ESC/POS: cable (Web Serial) y red (Kouzina Print Bridge) ---
   // Muchas impresoras de tique "por cable" (Premier/Rongta/Epson-compatibles)
@@ -581,8 +624,28 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     return next;
   }
 
-  const { encodeText, buildTicketBytes, qrBytes, drawerKickBytes, kitchenTicketBytes, invoiceTicket, orderNeedsKitchenTicket } = window.KouzinaEscpos;
-  const accountReceiptBytes = (tableId, orders, total) => window.KouzinaEscpos.accountReceiptBytes(tableId, orders, total, state.fiscal?.tradeName);
+  const { encodeText, buildTicketBytes, qrBytes, drawerKickBytes, orderNeedsKitchenTicket, saleReceipt, tableLines, vatLines } = window.KouzinaEscpos;
+  const receiptContext = () => ({ fiscal:state.fiscal || {}, menu:state.menu, tables:state.tables });
+  const kitchenTicketBytes = order => window.KouzinaEscpos.kitchenTicketBytes(order, { tables:state.tables });
+  const invoiceTicket = invoice => saleReceipt({ ...receiptContext(), invoice });
+  // Cuenta provisional (antes de cobrar): mismo diseño que el tique de caja.
+  const accountReceiptBytes = (tableId, orders, total) => {
+    const items = orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:i.name, qty:i.qty, lineTotal:i.lineTotal })));
+    const ticket = saleReceipt({ ...receiptContext(), sale:{ tableId, items, total, paidAt:Date.now(), method:'pendiente' } });
+    ticket.preLines = ticket.preLines.filter(l => !/^Pago:/.test(l)); ticket.preLines[0] = 'Cuenta provisional';
+    ticket.footer = ['Cuenta provisional', 'No válida como factura'];
+    return ticket;
+  };
+  // Tras un cobro completo sin factura: tique de caja, si la Caja lo tiene activado.
+  function printSaleReceipt(action, invoices) {
+    if (!['order.pay', 'table.account.close'].includes(action?.type) || invoices?.length) return;
+    const hw = getHardwareConfig();
+    const cash = hw.find(item => item.id === 'cash');
+    if (hub && cash?.connection !== 'browser') return; // lo imprime el servidor del local
+    if (cash?.receiptOnPay === false || !hw.some(item => item.enabled)) return;
+    const sale = state.paid?.[0];
+    if (sale && !sale.partial) sendToStation('cash', saleReceipt({ ...receiptContext(), sale }), { interactive:false, silent:true });
+  }
 
   async function getSerialPort(stationId) {
     if (!('serial' in navigator)) return null;
@@ -679,21 +742,29 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
   // Plan B: cualquier impresora instalada (A4, portátil…) a través del diálogo de
   // imprimir del navegador. El tique se maqueta como una página: 58 mm, 80 mm o A4.
-  function ticketHtml(ticket, width) {
+  function ticketHtml(ticket, width, logo) {
     const a4 = width === 'a4';
     const paper = a4 ? 'A4' : Number(width) === 32 ? '58mm' : '80mm';
+    const cols = a4 ? 48 : Number(width) || 32;
     const lines = list => [].concat(list || []).filter(x => x !== '' && x != null).map(x => `<div>${esc(x)}</div>`).join('');
     const qr = ticket.qr ? `<div class="c qr"><div>QR tributario:</div><img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=4&data=${encodeURIComponent(ticket.qr)}" alt="${esc(ticket.qr)}"></div>` : '';
+    const money = window.KouzinaEscpos.money;
+    const table = ticket.table ? (rows => `<div class="b">${esc(rows[0])}</div>${lines(rows.slice(1))}`)(tableLines(ticket.table, cols)) : '';
+    const vat = ticket.vat?.length ? `${lines(vatLines(ticket.vat, cols))}<div class="hr"></div>` : '';
     return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(ticket.header || 'Tique')}</title><style>
       @page{size:${a4 ? 'A4' : `${paper} auto`};margin:${a4 ? '15mm' : '3mm'}}
-      body{font:${a4 ? '12pt' : '10pt'}/1.35 ui-monospace,Menlo,Consolas,monospace;color:#000;margin:0;${a4 ? 'max-width:120mm' : ''}}
-      .c{text-align:center}.h{font-weight:700;font-size:1.25em}.hr{border-top:1px dashed #000;margin:6px 0}.t{font-weight:700;font-size:1.15em;margin-top:4px}
-      .qr img{width:30mm;height:30mm;margin:4px auto;display:block}.pre{margin-bottom:4px}
+      body{font:${a4 ? '12pt' : '7pt'}/1.35 ui-monospace,Menlo,Consolas,monospace;color:#000;margin:0;${a4 ? 'max-width:120mm' : ''}}
+      .c{text-align:center}div{white-space:pre-wrap}.b{font-weight:700}.h{font-weight:700;font-size:1.25em}.hr{border-top:1px dashed #000;margin:6px 0}.t{font-weight:700;font-size:1.15em;margin-top:4px}
+      .big{font-size:1.9em;font-weight:700;text-align:right}.title{font-size:2.6em;font-weight:700;text-decoration:underline}.note{font-size:1.8em;font-weight:700;text-decoration:underline}.bl div{font-size:1.6em;margin:6px 0}
+      .logo{display:block;margin:0 auto 6px;max-width:60%}.qr img{width:30mm;height:30mm;margin:4px auto;display:block}.pre{margin:6px 0 4px}
     </style></head><body>
+      ${ticket.logo && logo ? `<img class="logo" src="${logoDataUrl(logo)}" alt="">` : ''}
       <div class="c h">${esc(ticket.header || '')}</div><div class="c">${lines(ticket.subheader)}</div>
-      <div class="pre">${lines(ticket.preLines)}</div><div class="hr"></div>${lines(ticket.lines)}<div class="hr"></div>
-      ${ticket.total != null ? `<div class="t">TOTAL: ${esc(window.KouzinaEscpos.money(ticket.total))}</div>` : ''}${qr}<div class="c">${lines(ticket.footer)}</div>
-    </body></html>`;
+      ${ticket.title ? `<div class="c title">${esc(ticket.title)}</div>` : ''}${ticket.note ? `<div class="c note">${esc(ticket.note)}</div>` : ''}
+      ${ticket.bigLines ? `<div class="bl">${lines(ticket.lines)}</div></body></html>` : `
+      <div class="pre">${lines(ticket.preLines)}</div><div class="hr"></div>${table}${lines(ticket.lines)}<div class="hr"></div>${vat}
+      ${ticket.total != null ? (ticket.bigTotal ? `<div class="big">Total: ${esc(money(ticket.total))}</div>` : `<div class="t">TOTAL: ${esc(money(ticket.total))}</div>`) : ''}${qr}<div class="c">${lines(ticket.footer)}</div>
+    </body></html>`}`;
   }
   function printInBrowser(ticket, config) {
     return new Promise(resolve => {
@@ -702,7 +773,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
       document.body.appendChild(frame);
       const doc = frame.contentDocument;
-      doc.open(); doc.write(ticketHtml(ticket, config.width)); doc.close();
+      doc.open(); doc.write(ticketHtml(ticket, config.width, config.logo || getHardwareConfig().find(item => item.logo)?.logo)); doc.close();
       const done = ok => { setTimeout(() => frame.remove(), 1000); resolve(ok); };
       const go = () => {
         try { frame.contentWindow.focus(); frame.contentWindow.print(); done(true); }
@@ -735,7 +806,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const fail = message => { if (!silent || interactive) toast(`No se pudo imprimir: ${message}.`, true); return false; };
     if (!config || !config.enabled) return fail(`activa y configura la estación "${stationId}" en Hardware e impresoras`);
     if (config.protocol !== 'escpos') return fail('esta estación no usa ESC/POS; solo se admite impresión ESC/POS directa');
-    const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width });
+    const logo = config.logo || getHardwareConfig().find(item => item.logo)?.logo;
+    const bytes = payload instanceof Uint8Array ? payload : buildTicketBytes(payload, { codepage:config.codepage, width:config.width, logo });
     try {
       if (['usb','serial'].includes(config.connection)) await writeSerial(config, bytes, { interactive });
       else if (['network','system'].includes(config.connection)) await writeBridge(config, bytes);
@@ -1617,6 +1689,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       saveLocalState();
       render();
       if (payload.invoices?.length) printIssuedInvoices(payload.invoices);
+      printSaleReceipt(action, payload.invoices);
       return { offline:false, invoices:payload.invoices || [] };
     } catch (error) {
       // An HTTP rejection is not an offline event: never fake a successful local payment.
@@ -1772,6 +1845,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const found = (window.__kzFound || [])[Number(button.dataset.index)]; if (!found) return;
       assignPrinter(button.dataset.station, button.dataset.kind === 'scan' ? { connection:'network', address:found.host, port:String(found.port||9100) } : { connection:'system', address:found.name, model:found.driver||'' });
     }
+    else if (action === 'logo-pick') document.getElementById('hw-logo-file')?.click();
+    else if (action === 'logo-clear') { pendingLogo = null; saveHardwareConfig(); }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
@@ -1779,7 +1854,13 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
     else if (action === 'print-test') {
-      await printEscPos(button.dataset.station, { header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
+      if (button.dataset.station === 'cash') {
+        const sample = { tableId:(state.tables || [])[0]?.id || 'B1', method:'Efectivo', paidAt:Date.now(), total:12, items:[{ name:'Café con leche', qty:2, lineTotal:3.6 }, { name:'Tostada con tomate y jamón ibérico', qty:1, lineTotal:4.2 }, { name:'Zumo de naranja natural', qty:1, lineTotal:4.2 }] };
+        const ticket = saleReceipt({ ...receiptContext(), sale:sample });
+        ticket.footer = ['*** TIQUE DE PRUEBA ***', ...ticket.footer];
+        await printEscPos('cash', ticket); return;
+      }
+      await printEscPos(button.dataset.station, { logo:true, header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
     }
     else if (action === 'print-order') {
       const order = state.orders.find(item => item.id === button.dataset.id);
@@ -2019,6 +2100,11 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (target.dataset.action) { await handleAction(target); return; }
   });
 
+  document.addEventListener('change', async event => {
+    if (event.target.id !== 'hw-logo-file' || !event.target.files?.[0]) return;
+    try { pendingLogo = await imageToLogo(event.target.files[0]); saveHardwareConfig(); toast('Logo listo. Pulsa "Probar impresión" para verlo en papel.'); }
+    catch (_) { toast('No se pudo leer esa imagen. Prueba con un PNG o JPG.', true); }
+  });
   document.addEventListener('change', async event => {const sel=event.target.closest('[data-package-course]');if(sel){const itemId=sel.dataset.packageItem,courseId=sel.dataset.packageCourse;packageSelections[itemId]=packageSelections[itemId]||{};if(sel.value)packageSelections[itemId][courseId]=sel.value;else delete packageSelections[itemId][courseId];if(staffTableMode)renderTableOrderModal();else renderCustomerOrder();return;}
     const input = event.target;
     if (input.id === 'splitCount') { const order = state.orders.find(o=>o.id===modalOrderId); if(order) $('#splitAmount').value=money((Number(order.remainingTotal ?? order.total))/Math.max(1,Number(input.value)-Number(order.splitPaidCount||0))); }
