@@ -102,6 +102,17 @@
     const codepage = options.codepage || 'cp858';
     const width = Number(options.width) || 32;
     const line = text => [...encodeText(text, codepage), 0x0a];
+    // Las líneas largas (dirección, razón social) se parten por palabras.
+    const wrapped = text => {
+      const out = []; let cur = '';
+      for (const word of String(text ?? '').split(/\s+/)) {
+        const next = cur ? `${cur} ${word}` : word;
+        if (next.length <= width) cur = next;
+        else { if (cur) out.push(cur); cur = word; while (cur.length > width) { out.push(cur.slice(0, width)); cur = cur.slice(width); } }
+      }
+      out.push(cur);
+      return out.flatMap(l => line(l));
+    };
     // FS . desactiva el modo de caracteres chinos que traen de fábrica muchas
     // impresoras (Premier, Xprinter…): sin esto, "é" se come la letra siguiente
     // y salen caracteres chinos. En las Epson sin kanji se ignora.
@@ -112,13 +123,13 @@
     bytes.push(...line(header));
     if (bigTotal) bytes.push(GS, 0x21, 0x00);
     bytes.push(ESC, 0x45, 0x00);
-    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...line(sub));
+    if (subheader) for (const sub of [].concat(subheader)) bytes.push(...wrapped(sub));
     // Comanda: la mesa en grande y subrayada, y el aviso ("MARCHAR YA").
     if (title) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x22, ...line(title), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
     if (note) bytes.push(0x0a, ESC, 0x45, 0x01, ESC, 0x2d, 0x02, GS, 0x21, 0x11, ...line(note), GS, 0x21, 0x00, ESC, 0x2d, 0x00, ESC, 0x45, 0x00);
     bytes.push(ESC, 0x61, 0x00);
     if (preLines?.length) bytes.push(0x0a);
-    for (const pre of preLines || []) bytes.push(...line(pre));
+    for (const pre of preLines || []) bytes.push(...wrapped(pre));
     if (!bigLines) bytes.push(...line('-'.repeat(width)));
     if (table) {
       const rows = tableLines(table, width);
@@ -140,7 +151,7 @@
       bytes.push(ESC, 0x61, 0x02, ESC, 0x45, 0x01, GS, 0x21, 0x11, ...line(`Total: ${money(total)}`), GS, 0x21, 0x00, ESC, 0x45, 0x00, ESC, 0x61, 0x00);
     } else if (total != null) { bytes.push(ESC, 0x45, 0x01); bytes.push(...line(`TOTAL: ${money(total)}`)); bytes.push(ESC, 0x45, 0x00); }
     if (qr) { bytes.push(ESC, 0x61, 0x01, ...line('QR tributario:'), ...qrBytes(qr), 0x0a, ESC, 0x61, 0x00); }
-    if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...line(foot)); bytes.push(ESC, 0x61, 0x00); }
+    if (footer) { bytes.push(0x0a, ESC, 0x61, 0x01); for (const foot of [].concat(footer)) bytes.push(...wrapped(foot)); bytes.push(ESC, 0x61, 0x00); }
     bytes.push(0x0a, 0x0a, 0x0a);
     bytes.push(GS, 0x56, 0x42, 0x00); // GS V B 0 · corte con avance
     return new Uint8Array(bytes);
