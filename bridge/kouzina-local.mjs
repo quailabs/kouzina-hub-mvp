@@ -137,7 +137,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     return job;
   };
   const joinOffSubnetPrinters = () => {
-    if (process.platform !== 'win32') return;
+    if (!['win32', 'linux'].includes(process.platform)) return;
     for (const st of loadHardware()) if (st?.enabled && st.connection === 'network' && offSubnet(st.address)) joinPrinterNet(st.address);
   };
   const sockets = new Set();

@@ -6,8 +6,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { isPrivateIPv4, localSubnets } from './kouzina-print-bridge.mjs';
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Script de Linux (también se puede ejecutar a mano con sudo).
+export const LINUX_SCRIPT = [path.join(HERE, 'conectar-impresora.sh'), path.join(HERE, 'linux', 'conectar-impresora.sh')].find(f => fs.existsSync(f));
 const prefixOf = ip => String(ip).split('.').slice(0, 3).join('.');
 
 // ¿La impresora está en una red /24 a la que este ordenador no pertenece?
@@ -47,7 +51,8 @@ const runFile = (cmd, args, timeout = 120000) => new Promise(resolve => {
 export async function joinPrinterNetwork(host, { platform = process.platform, run = runFile, subnets = localSubnets, wait = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
   if (!isPrivateIPv4(host)) return { ok: false, error: 'la IP de la impresora debe ser de la red local' };
   if (!isOffSubnet(host, subnets())) return { ok: true, already: true };
-  if (platform !== 'win32') return { ok: false, error: 'conectar a la red de la impresora automáticamente solo está disponible en Windows; cambia la IP de la impresora a la red del local' };
+  if (platform === 'linux') return joinLinux(host, { run, subnets, wait });
+  if (platform !== 'win32') return { ok: false, error: 'en Mac aún no se puede conectar solo a la red de la impresora; cambia la IP de la impresora a la red del router' };
   const file = path.join(os.tmpdir(), `kouzina-red-impresora-${process.pid}.ps1`);
   fs.writeFileSync(file, windowsScript(host));
   // Start-Process -Verb RunAs muestra el aviso de Windows (UAC) en este ordenador.
@@ -60,4 +65,18 @@ export async function joinPrinterNetwork(host, { platform = process.platform, ru
   if (r.code !== 0) return { ok: false, error: `Windows no pudo añadir la red de la impresora (código ${r.code})` };
   for (let i = 0; i < 10; i++) { if (!isOffSubnet(host, subnets())) return { ok: true }; await wait(1000); }
   return { ok: false, error: 'se añadió la red, pero Windows aún no la muestra; espera unos segundos y vuelve a probar' };
+}
+
+// Linux: primero sin permisos (NetworkManager suele dejar al usuario de la
+// sesión); si no, pkexec muestra la ventana de contraseña del escritorio.
+async function joinLinux(host, { run, subnets, wait }) {
+  const script = LINUX_SCRIPT;
+  const manual = `ejecuta en una terminal: sh "${script || 'conectar-impresora.sh'}" ${host}`;
+  if (!script) return { ok: false, error: `falta conectar-impresora.sh; reinstala Kouzina Local o ${manual}` };
+  let r = await run('sh', [script, host]);
+  if (r.code === 5) r = await run('pkexec', ['sh', script, host]);
+  if (r.code === 4) return { ok: false, error: `no se encontró una IP libre en la red ${prefixOf(host)}.x` };
+  if (r.code !== 0) return { ok: false, error: `Linux no dejó añadir la red de la impresora; ${manual}` };
+  for (let i = 0; i < 10; i++) { if (!isOffSubnet(host, subnets())) return { ok: true }; await wait(1000); }
+  return { ok: false, error: 'se añadió la red, pero aún no aparece; espera unos segundos y vuelve a probar' };
 }

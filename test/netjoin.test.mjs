@@ -16,7 +16,16 @@ assert.match(ps, /dhcpstaticipcoexistence=enabled/);
 assert.match(ps, /if \(\$n -eq 100\)/);
 
 // Fuera de Windows no se toca la red; en Windows se lanza PowerShell con RunAs.
-assert.equal((await joinPrinterNetwork('192.168.123.100', { platform: 'linux', subnets: () => ['192.168.1'] })).ok, false);
+assert.equal((await joinPrinterNetwork('192.168.123.100', { platform: 'darwin', subnets: () => ['192.168.1'] })).ok, false);
+// Linux: primero sin permisos y, si no deja, con pkexec.
+{
+  let nets = ['192.168.1']; const calls = [];
+  const r = await joinPrinterNetwork('192.168.123.100', { platform: 'linux', subnets: () => nets, wait: async () => {},
+    run: async (cmd, args) => { calls.push(cmd); if (cmd === 'sh') return { code: 5 }; nets = ['192.168.1', '192.168.123']; return { code: 0 }; } });
+  assert.equal(r.ok, true);
+  assert.deepEqual(calls, ['sh', 'pkexec']);
+  assert.match(calls.length && (await joinPrinterNetwork('192.168.123.100', { platform: 'linux', subnets: () => ['192.168.1'], run: async () => ({ code: 5 }) })).error, /conectar-impresora\.sh" 192\.168\.123\.100/);
+}
 let nets = ['192.168.1'], calls = [];
 const r = await joinPrinterNetwork('192.168.123.100', { platform: 'win32', subnets: () => nets, wait: async () => {},
   run: async (cmd, args) => { calls.push([cmd, args.join(' ')]); nets = ['192.168.1', '192.168.123']; return { code: 0, out: '' }; } });
