@@ -38,6 +38,13 @@ function destinatarios(c) {
   const id = c.nif ? el('NIF', c.nif) : '<sum1:IDOtro>' + el('CodigoPais', c.country) + el('IDType', c.idType) + el('ID', c.id) + '</sum1:IDOtro>';
   return '<sum1:Destinatarios><sum1:IDDestinatario>' + el('NombreRazon', c.name) + id + '</sum1:IDDestinatario></sum1:Destinatarios>';
 }
+// F3: facturas simplificadas a las que sustituye esta factura completa.
+function sustituidas(invoice) {
+  if (!invoice.replaces?.length) return '';
+  return '<sum1:FacturasSustituidas>' + invoice.replaces.map(r =>
+    '<sum1:IDFacturaSustituida>' + el('IDEmisorFactura', invoice.emisor.nif) + el('NumSerieFactura', r.numSerie) + el('FechaExpedicionFactura', r.fecha) + '</sum1:IDFacturaSustituida>').join('') +
+    '</sum1:FacturasSustituidas>';
+}
 // Un registro de alta (factura simplificada F2 o completa F1) en el formato de SuministroInformacion.xsd.
 export function registroAltaXml(invoice, { producer, installationId }) {
   const v = invoice.verifactu;
@@ -61,6 +68,7 @@ export function registroAltaXml(invoice, { producer, installationId }) {
     (v.subsanacion ? el('Subsanacion', 'S') : '') +
     (v.rechazoPrevio ? el('RechazoPrevio', v.rechazoPrevio) : '') +
     el('TipoFactura', invoice.tipo) +
+    sustituidas(invoice) +
     el('DescripcionOperacion', 'Servicio de hostelería') +
     destinatarios(invoice.customer) +
     '<sum1:Desglose>' + desglose + '</sum1:Desglose>' +

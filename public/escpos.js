@@ -258,6 +258,8 @@
     const c = invoice?.customer;
     const pre = invoice ? [c ? 'FACTURA' : 'FACTURA SIMPLIFICADA', `N.º ${invoice.numSerie}`] : ['Cuenta'];
     pre.push(`Fecha: ${stamp(when)}`);
+    // F3: sustituye a la factura simplificada (tique) ya emitida.
+    for (const r of invoice?.replaces || []) pre.push(`Sustituye a la factura`, `simplificada ${r.numSerie}`);
     // Factura completa: datos del cliente (destinatario).
     if (c) pre.push('', 'Cliente:', c.name, c.nif ? `NIF ${c.nif}` : `${c.country} · Doc. ${c.id}`, c.address, '');
     pre.push(`Pago: ${invoice?.method || sale.method || '-'}`);

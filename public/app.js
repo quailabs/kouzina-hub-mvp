@@ -1005,7 +1005,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         return `<section class="kitchen-column"><div class="column-head"><strong>${group.title}</strong><span class="count-badge">${items.length}</span></div>${items.length ? items.map(order => renderTicket(order)).join('') : '<div class="empty-state">Sin comandas</div>'}</section>`;
       }).join('')}</div>
       <section class="area-block"><div class="area-head"><div class="area-title">Cobrados en esta sesión <small>${state.paid.length} tickets</small></div><strong>${money(state.paid.reduce((sum,p)=>sum+Number(p.total||0),0))}</strong></div>
-        ${state.paid.length ? `<div class="panel">${state.paid.slice(0,12).map(p => `<div class="detail-row"><span>${esc(p.tableId || 'Recogida')} · ${esc(p.method)} <small style="color:var(--muted)">${timeAgo(p.paidAt)}</small></span><strong>${money(p.total)}</strong></div>`).join('')}</div>` : '<div class="empty-state">Todavía no hay cobros registrados.</div>'}
+        ${state.paid.length ? `<div class="panel">${state.paid.slice(0,12).map(p => `<div class="detail-row"><span>${esc(p.tableId || 'Recogida')} · ${esc(p.method)} <small style="color:var(--muted)">${timeAgo(p.paidAt)}</small>${paidInvoiceButton(p)}</span><strong>${money(p.total)}</strong></div>`).join('')}</div>` : '<div class="empty-state">Todavía no hay cobros registrados.</div>'}
       </section>
     `;
   }
@@ -1828,13 +1828,32 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   function orderStatusLabel(order) {
     return order.instant ? '⚡ Pago inmediato' : order.status === 'ready' ? 'Lista' : order.status === 'preparing' ? 'En cocina' : 'Sin enviar a cocina';
   }
+  // Factura de un cobro ya hecho (el cliente la pide después de pagar).
+  function paidInvoiceButton(p) {
+    if (p.courtesy || !(Number(p.total) > 0)) return '';
+    const done = ['F1','F3'].includes(p.invoice?.tipo) ? p.invoice : null;
+    if (done) return ` <small class="ticket-mods">🧾 Factura ${esc(done.numSerie)}${done.customerName ? ` · ${esc(done.customerName)}` : ''}</small>`;
+    return ` <button class="btn btn-small" data-action="paid-invoice" data-id="${esc(p.id)}">🧾 Factura</button>`;
+  }
+  function openPaidInvoice(paidId) {
+    const p = state.paid.find(item => item.id === paidId);
+    if (!p) { toast('No se encontró el cobro.', true); return; }
+    const ticket = p.invoice?.tipo === 'F2' ? p.invoice : null;
+    showModal(`<div class="modal-head"><div><h2>Factura de un cobro</h2><p>${esc(p.tableId || 'Recogida')} · ${money(p.total)} · ${esc(p.method || '')}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <p class="panel-intro">${ticket ? `Sustituye al tique (factura simplificada) <strong>${esc(ticket.numSerie)}</strong> por una factura completa con los mismos importes.` : 'Se emite una factura completa con los datos del cliente por este cobro.'}</p>
+      <input type="checkbox" id="tableInvoice" checked hidden>
+      ${customerInvoiceFields().replace('id="customerInvoice" class="panel" style="margin:10px 0;padding:12px" hidden', 'id="customerInvoice" class="panel" style="margin:10px 0;padding:12px"')}
+      <div class="modal-actions"><button class="btn btn-primary" data-action="paid-invoice-confirm" data-id="${esc(p.id)}">Emitir factura</button></div>`);
+    wireCustomerInvoice();
+    $('#custNif')?.focus();
+  }
   function tableHistoryMarkup(tableId) {
     const today = paidToday(tableId);
     const voids = (state.voids || []).filter(v => v.tableId === tableId && Number(v.at || 0) >= new Date().setHours(0, 0, 0, 0));
     if (!today.length && !voids.length) return '<div class="empty-state">Todavía no se ha cobrado nada en esta mesa hoy.</div>';
     const hour = t => new Date(Number(t)).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
     const rows = [
-      ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${p.items?.length ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
+      ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${paidInvoiceButton(p)}${p.items?.length ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
       ...voids.map(v => ({ at:v.at, html:`<div class="ticket-line"><span><strong>${hour(v.at)} · Pedido cancelado</strong><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong style="text-decoration:line-through;color:var(--muted)">${money(v.total)}</strong></div>` }))
     ].sort((a, b) => b.at - a.at);
     return rows.map(r => r.html).join('') + `<div class="cart-total"><span>Cobrado hoy en esta mesa</span><strong>${money(today.reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></div>`;
@@ -2200,6 +2219,19 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const device={...getDevicePrintSettings(), bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||''};
       try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); saveDevicePrintSettings({ bridgeUrl:device.bridgeUrl, bridgeToken:device.bridgeToken }); toast(`Print Bridge conectado (v${j.version||'?'}${j.features?.includes('system')?'':' · actualízalo para usar impresoras USB'}).`); }
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
+    }
+    else if (action === 'paid-invoice') openPaidInvoice(button.dataset.id);
+    else if (action === 'paid-invoice-confirm') {
+      const cust = readCustomerInvoice();
+      if (cust.error) { toast(cust.error, true); return; }
+      if (offline) { toast('Sin conexión con el servidor no se puede emitir la factura.', true); return; }
+      button.disabled = true;
+      const result = await commit({ type:'invoice.fromPaid', paidId:button.dataset.id, customer:cust.customer });
+      button.disabled = false;
+      if (result.error) { toast(`No se pudo emitir la factura: ${result.serverError || result.error.message || 'error del servidor'}.`, true); return; }
+      closeModal();
+      const p = state.paid.find(item => item.id === button.dataset.id);
+      toast(p?.invoice?.numSerie ? `Factura ${p.invoice.numSerie} emitida.` : 'Factura emitida.');
     }
     else if (action === 'print-test') {
       if (button.dataset.station === 'cash') {
