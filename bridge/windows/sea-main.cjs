@@ -1,0 +1,125 @@
+// Kouzina Local para Windows en un solo .exe (Node.js Single Executable
+// Application). Lleva dentro Node, el servidor del local, la app y la lógica
+// del TPV: no hace falta instalar nada más.
+//
+//   Doble clic en KouzinaLocal.exe  → instala (o actualiza) y arranca.
+//   KouzinaLocal.exe --servidor     → solo arranca el servidor (lo usa el inicio de Windows).
+//   KouzinaLocal.exe --desinstalar  → quita el arranque automático (los datos se conservan).
+'use strict';
+const sea = require('node:sea');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const cp = require('node:child_process');
+const { createRequire } = require('node:module');
+
+const manifest = JSON.parse(sea.getAsset('manifest.json', 'utf8'));
+const isWin = process.platform === 'win32';
+const HOME = process.env.KOUZINA_INSTALL_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'KouzinaLocal');
+const CODE = path.join(HOME, `v${manifest.version}-${manifest.hash.slice(0, 8)}`);
+const EXE = path.join(HOME, 'KouzinaLocal.exe');
+const PID = path.join(HOME, 'kouzina-local.pid');
+const STARTUP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
+const STARTUP_CMD = path.join(STARTUP, 'Kouzina Local.cmd');
+const args = process.argv.slice(2);
+// Dentro de un .exe, require() solo carga módulos de Node: el código extraído se
+// carga con un require creado para su carpeta.
+const loadLocal = () => createRequire(path.join(CODE, 'index.cjs'))(path.join(CODE, 'kouzina-local.mjs'));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const run = (cmd, cmdArgs) => cp.spawnSync(cmd, cmdArgs, { stdio: 'ignore', windowsHide: true });
+
+// Saca el programa (app, servidor y lógica del TPV) a una carpeta por versión.
+function extract() {
+  if (fs.existsSync(path.join(CODE, '.ok'))) return;
+  for (const file of manifest.files) {
+    const dest = path.join(CODE, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, Buffer.from(sea.getRawAsset(file)));
+  }
+  fs.writeFileSync(path.join(CODE, 'src', 'package.json'), '{ "type": "module" }\n');
+  fs.writeFileSync(path.join(CODE, '.ok'), manifest.hash);
+}
+
+// Para la copia que esté en marcha (este .exe o el instalador antiguo con Node).
+async function stopRunning() {
+  try { const pid = Number(fs.readFileSync(PID, 'utf8')); if (pid && pid !== process.pid) process.kill(pid); } catch (_) {}
+  if (isWin) {
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', '/F']);
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', '/F']);
+  }
+  await sleep(1200);
+}
+
+async function serve() {
+  extract();
+  fs.mkdirSync(HOME, { recursive: true });
+  fs.writeFileSync(PID, String(process.pid));
+  process.title = 'Kouzina Local';
+  const local = loadLocal();
+  try {
+    await local.main(process.argv);
+  } catch (error) {
+    if (error.code === 'EADDRINUSE') { console.log('Kouzina Local ya está en marcha en este ordenador.'); process.exit(0); }
+    console.error('Kouzina Local no pudo arrancar:', error.message);
+    process.exit(1);
+  }
+}
+
+function firewall() {
+  if (run('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=Kouzina Local']).status === 0) return;
+  console.log('  Windows pedirá permiso para abrir el puerto 9101 a las tablets del local. Acepta.');
+  run('powershell', ['-NoProfile', '-Command',
+    "Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name=\"Kouzina Local\" dir=in action=allow protocol=TCP localport=9101 profile=private,domain'"]);
+}
+
+async function install() {
+  console.log('\n ==============================================');
+  console.log(`   Kouzina Local ${manifest.version} - servidor del local`);
+  console.log('   (TPV sin internet + impresoras + cajón)');
+  console.log(' ==============================================\n');
+  await stopRunning();
+  fs.mkdirSync(HOME, { recursive: true });
+  if (path.resolve(process.execPath).toLowerCase() !== EXE.toLowerCase()) fs.copyFileSync(process.execPath, EXE);
+  extract();
+  // Arranque automático al iniciar sesión, minimizado. Sustituye al instalador antiguo.
+  fs.mkdirSync(STARTUP, { recursive: true });
+  for (const old of ['Kouzina Print Bridge.cmd']) { try { fs.unlinkSync(path.join(STARTUP, old)); } catch (_) {} }
+  fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min "${EXE}" --servidor\r\n`);
+  firewall();
+  cp.spawn('cmd', ['/c', 'start', '"Kouzina Local"', '/min', `"${EXE}"`, '--servidor'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
+  let up = false;
+  for (let i = 0; i < 15 && !up; i++) {
+    await sleep(1000);
+    up = await fetch('http://127.0.0.1:9101/api/hub/info').then(r => r.ok, () => false);
+  }
+  console.log(up
+    ? ' Kouzina Local está instalado y funcionando. Arranca solo al encender el ordenador.\n'
+    : ' Kouzina Local está instalado, pero aún no responde. Reinicia el ordenador y vuelve a abrir\n http://127.0.0.1:9101. Si sigue sin abrir, vuelve a ejecutar KouzinaLocal.exe.\n');
+  console.log(' 1) EN ESTE ORDENADOR abre:  http://127.0.0.1:9101');
+  console.log('    Owner > Configuración > Hardware e impresoras: asigna las impresoras.\n');
+  console.log(' 2) TABLETS Y MÓVILES DEL EQUIPO (mismo wifi) abren:');
+  const ips = Object.values(os.networkInterfaces()).flat().filter(i => i && (i.family === 'IPv4' || i.family === 4) && !i.internal).map(i => i.address);
+  for (const ip of ips) console.log(`    http://${ip}:9101`);
+  console.log('\n Los datos del local (pedidos y registro de facturas) se guardan en');
+  console.log(`   ${path.join(os.homedir(), '.kouzina-local')}`);
+  console.log('   No los borres: la normativa obliga a conservar el registro de facturación.\n');
+  run('cmd', ['/c', 'start', '', 'http://127.0.0.1:9101']);
+  console.log(' Pulsa Enter para cerrar esta ventana (Kouzina Local sigue funcionando).');
+  process.stdin.resume(); process.stdin.once('data', () => process.exit(0));
+}
+
+async function uninstall() {
+  await stopRunning();
+  try { fs.unlinkSync(STARTUP_CMD); } catch (_) {}
+  for (const name of fs.existsSync(HOME) ? fs.readdirSync(HOME) : []) if (name.startsWith('v')) fs.rmSync(path.join(HOME, name), { recursive: true, force: true });
+  console.log('Kouzina Local desinstalado. Ya no arranca al encender el ordenador.');
+  console.log(`Los datos del local se conservan en ${path.join(os.homedir(), '.kouzina-local')}`);
+  console.log(`Puedes borrar la carpeta ${HOME} cuando quieras.`);
+}
+
+(async () => {
+  if (args.includes('--desinstalar')) return uninstall();
+  if (args.includes('--show-token') || args.includes('--show-urls')) { extract(); return loadLocal().main(process.argv); }
+  if (args.includes('--servidor') || !isWin) return serve();
+  return install();
+})().catch(error => { console.error(error); process.exit(1); });

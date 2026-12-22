@@ -18,11 +18,14 @@ Impresoras admitidas:
 (Mac y Linux, más abajo.)
 
 1. Instala la impresora en Windows con su driver, como cualquier impresora, e imprime una página de prueba desde Windows.
-2. Descomprime el zip y haz **doble clic en `windows\INSTALAR.cmd`**.
-   - Si falta Node.js, lo instala solo (o abre la web para descargarlo).
+2. Descarga **`KouzinaLocal.exe`** y haz **doble clic**. No hace falta instalar nada más: lleva Node.js dentro.
+   - Como el programa aún no está firmado, Windows puede mostrar «Windows protegió su PC». Pulsa **Más información → Ejecutar de todas formas**.
    - Windows pedirá permiso una vez para abrir el puerto 9101 a las tablets: acéptalo.
    - Lo deja arrancado y configurado para que se inicie solo al encender el ordenador.
    - Muestra la dirección que deben abrir las tablets y abre Kouzina en el navegador.
+   - Para actualizar, ejecuta el `KouzinaLocal.exe` nuevo: para el anterior y lo sustituye. Los datos se conservan.
+   - Para quitar el arranque automático: `"%LOCALAPPDATA%\KouzinaLocal\KouzinaLocal.exe" --desinstalar`.
+   - Alternativa sin .exe: descomprime el zip y haz doble clic en `windows\INSTALAR.cmd` (instala Node.js si falta).
 3. En ese ordenador, en Kouzina (`http://127.0.0.1:9101`) → Owner → **Hardware e impresoras**:
    1. Pulsa **🖨 Impresoras de este ordenador (USB)** o **🔎 Buscar impresoras de red** y asigna cada impresora a Caja, Cocina o Barra con un clic.
    2. En Caja, marca **Cajón portamonedas conectado** y pulsa **Guardar configuración**. Vale para todas las tablets.
@@ -103,3 +106,8 @@ En los tres sistemas los datos se guardan en `~/.kouzina-local/<local>` (en Wind
 ## Pruebas
 
 `node test-bridge.mjs` y `node ../test/local.test.mjs` (sin internet, impresión, cajón, facturas, sincronización y reinicio).
+
+## Construir KouzinaLocal.exe
+
+`node bridge/windows/build-exe.mjs` genera `dist/KouzinaLocal.exe` desde cualquier sistema (descarga el `node.exe` oficial de la misma versión que el Node con el que lo ejecutas y le inyecta la app con *postject*). GitHub Actions lo construye y prueba en Windows en cada cambio (flujo «Instalador Windows»): el .exe queda para descargar en la ejecución, como artefacto `KouzinaLocal-windows`.
+
