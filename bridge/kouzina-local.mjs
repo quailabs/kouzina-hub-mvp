@@ -26,6 +26,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isOffSubnet, joinPrinterNetwork } from './netjoin.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
 export const VERSION = '2.0.0';
@@ -122,9 +123,23 @@ export function upgradeWebSocket(req, socket, sockets, onOpen) {
 }
 
 // --- Servidor del local -------------------------------------------------------
-export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log }) {
+export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet }) {
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
   const storage = createDiskStorage(dataDir);
+  // Impresora con su IP de fábrica en otra red: el servidor se une a esa red
+  // (una vez por red y arranque; Windows pide permiso en este ordenador).
+  const joinTried = new Map();
+  const joinPrinterNet = (host, { force = false } = {}) => {
+    const key = String(host).split('.').slice(0, 3).join('.');
+    if (!force && joinTried.has(key)) return joinTried.get(key);
+    const job = joinNetwork(host).then(r => { log(r.ok ? `Conectado a la red de la impresora ${host}` : `No se pudo conectar a la red de la impresora ${host}: ${r.error}`); return r; });
+    joinTried.set(key, job);
+    return job;
+  };
+  const joinOffSubnetPrinters = () => {
+    if (process.platform !== 'win32') return;
+    for (const st of loadHardware()) if (st?.enabled && st.connection === 'network' && offSubnet(st.address)) joinPrinterNet(st.address);
+  };
   const sockets = new Set();
   const env = {};
   if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) env.AEAT_CERT = createAeatFetcher(config.aeat);
@@ -165,6 +180,10 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     } catch (error) {
       status.printer.lastError = `${stationId}: ${error.message}`;
       log(`Impresión fallida (${stationId}): ${error.message}`);
+      if (st.connection === 'network' && offSubnet(st.address)) {
+        const net = String(st.address).split('.').slice(0, 3).join('.');
+        return { ok: false, offSubnet: true, error: `la impresora (${st.address}) está en otra red (${net}.x) y este ordenador no está conectado a ella` };
+      }
       return { ok: false, error: error.message };
     }
   }
@@ -276,7 +295,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
       if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
-        if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
+        if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
+        
         return jsonReply(res, 200, { hardware: loadHardware() });
       }
       if (url.pathname === '/api/hub/config') {
@@ -299,6 +319,15 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         }
         const l = saved.local || {};
         return jsonReply(res, 200, { shop: l.shop || config.shop, cloudUrl: l.cloudUrl || '', hubSecretSet: Boolean(l.hubSecret), producer: l.producer || {}, aeat: { pfxPath: l.aeat?.pfxPath || '', certType: l.aeat?.certType || '' } });
+      }
+      if (url.pathname === '/api/hub/join-network' && req.method === 'POST') {
+        // El aviso de permisos sale en la pantalla del servidor: solo desde ese ordenador.
+        if (!/^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '')) return jsonReply(res, 403, { error: 'hazlo desde el ordenador donde está instalado Kouzina Local' });
+        let body = {}; try { body = JSON.parse(await readBody(req) || '{}'); } catch (_) {}
+        const st = loadHardware().find(s => s.id === body.station) || loadHardware().find(s => s?.enabled && s.connection === 'network' && offSubnet(s.address));
+        if (!st?.address) return jsonReply(res, 400, { error: 'no hay ninguna impresora de red configurada' });
+        const r = await joinPrinterNet(st.address, { force: true });
+        return jsonReply(res, r.ok ? 200 : 502, r);
       }
       if (url.pathname === '/api/hub/printers') return jsonReply(res, 200, { printers: await listPrinters() });
       if (url.pathname === '/api/hub/scan') return jsonReply(res, 200, { printers: await scan() });
@@ -358,7 +387,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     upgradeWebSocket(req, socket, sockets, client => client.send(JSON.stringify({ type: 'state', state: room.state })));
   });
   server.on('close', () => clearInterval(syncTimer));
-  return { server, room, status, syncOnce, applyAction, printToStation, storage, saveHardware, loadHardware };
+  return { server, room, status, syncOnce, applyAction, printToStation, storage, saveHardware, loadHardware, joinOffSubnetPrinters };
 }
 
 function publicCloudUrlOf(raw) { try { const u = new URL(raw); u.username = ''; u.password = ''; return u.toString().replace(/\/$/, ''); } catch (_) { return ''; } }
@@ -382,7 +411,7 @@ export async function main(argv = process.argv) {
   const base = loadOrCreateConfig();
   const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
   const dataDir = process.env.KOUZINA_DATA_DIR || path.join(os.homedir(), '.kouzina-local', config.shop);
-  const { server } = await createLocalServer({ config, dataDir });
+  const { server, joinOffSubnetPrinters } = await createLocalServer({ config, dataDir });
   const host = process.env.KOUZINA_BRIDGE_HOST || '0.0.0.0';
   const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
   config.port = port;
@@ -392,6 +421,7 @@ export async function main(argv = process.argv) {
   for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
   console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
   console.log(config.cloudUrl ? `  Sincroniza con: ${publicCloudUrlOf(config.cloudUrl)}` : '  Sin nube configurada: funciona solo en local.');
+  joinOffSubnetPrinters();
   return { server, port };
 }
 if (isMain) main().catch(error => { console.error('Kouzina Local no pudo arrancar:', error.message); process.exit(1); });

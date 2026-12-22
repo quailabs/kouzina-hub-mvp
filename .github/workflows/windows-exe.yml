@@ -32,6 +32,16 @@ jobs:
           $page = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9101/?shop=el-rincon'
           Stop-Process -Id $p.Id -Force
           if (-not $ok -or $page.StatusCode -ne 200) { throw 'Kouzina Local no respondió' }
+      - name: Comprobar que se une a la red de una impresora con IP de fábrica
+        shell: pwsh
+        run: |
+          node -e "import('./bridge/netjoin.mjs').then(m => require('fs').writeFileSync('join.ps1', m.windowsScript('192.168.123.100')))"
+          powershell -NoProfile -ExecutionPolicy Bypass -File join.ps1
+          if ($LASTEXITCODE -ne 0) { throw "join.ps1 terminó con código $LASTEXITCODE" }
+          $ip = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.123.*' }
+          $ip | Format-Table IPAddress, InterfaceAlias
+          if (-not $ip) { throw 'no se añadió ninguna IP 192.168.123.x' }
+          node -e "import('./bridge/netjoin.mjs').then(m => { if (m.isOffSubnet('192.168.123.100')) process.exit(1) })"
       - uses: actions/upload-artifact@v4
         with:
           name: KouzinaLocal-windows
