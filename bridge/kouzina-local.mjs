@@ -368,14 +368,17 @@ export function lanAddresses() {
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isMain && process.argv.includes('--show-token')) {
-  console.log(loadOrCreateConfig().token);
-} else if (isMain && process.argv.includes('--show-urls')) {
-  const c = loadOrCreateConfig(), port = Number(process.env.KOUZINA_BRIDGE_PORT || c.local?.port || c.port || 9101);
-  const ips = lanAddresses();
-  for (const ip of ips) console.log(`   http://${ip}:${port}`);
-  if (!ips.length) console.log('   (no se detecta red local: conecta este ordenador al router o al wifi del local)');
-} else if (isMain) {
+// Punto de entrada. Exportado para el .exe de Windows, que carga este módulo
+// con require() (por eso aquí no hay await de primer nivel).
+export async function main(argv = process.argv) {
+  if (argv.includes('--show-token')) { console.log(loadOrCreateConfig().token); return null; }
+  if (argv.includes('--show-urls')) {
+    const c = loadOrCreateConfig(), port = Number(process.env.KOUZINA_BRIDGE_PORT || c.local?.port || c.port || 9101);
+    const ips = lanAddresses();
+    for (const ip of ips) console.log(`   http://${ip}:${port}`);
+    if (!ips.length) console.log('   (no se detecta red local: conecta este ordenador al router o al wifi del local)');
+    return null;
+  }
   const base = loadOrCreateConfig();
   const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
   const dataDir = process.env.KOUZINA_DATA_DIR || path.join(os.homedir(), '.kouzina-local', config.shop);
@@ -383,11 +386,12 @@ if (isMain && process.argv.includes('--show-token')) {
   const host = process.env.KOUZINA_BRIDGE_HOST || '0.0.0.0';
   const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
   config.port = port;
-  server.listen(port, host, () => {
-    console.log(`Kouzina Local ${VERSION} · local "${config.shop}"`);
-    console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
-    for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
-    console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
-    console.log(config.cloudUrl ? `  Sincroniza con: ${publicCloudUrlOf(config.cloudUrl)}` : '  Sin nube configurada: funciona solo en local.');
-  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
+  console.log(`Kouzina Local ${VERSION} · local "${config.shop}"`);
+  console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
+  for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
+  console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
+  console.log(config.cloudUrl ? `  Sincroniza con: ${publicCloudUrlOf(config.cloudUrl)}` : '  Sin nube configurada: funciona solo en local.');
+  return { server, port };
 }
+if (isMain) main().catch(error => { console.error('Kouzina Local no pudo arrancar:', error.message); process.exit(1); });

@@ -1,0 +1,39 @@
+# Construye KouzinaLocal.exe en Windows, comprueba que arranca y lo deja
+# para descargar en la pestaña Actions (artefacto "KouzinaLocal-windows").
+name: Instalador Windows
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['bridge/**', 'public/**', 'src/**', '.github/workflows/windows-exe.yml']
+  push:
+    branches: [staging/protected, main]
+    paths: ['bridge/**', 'public/**', 'src/**', '.github/workflows/windows-exe.yml']
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Construir KouzinaLocal.exe
+        run: node bridge/windows/build-exe.mjs
+      - name: Comprobar que el servidor arranca
+        shell: pwsh
+        run: |
+          $env:KOUZINA_INSTALL_DIR = "$env:RUNNER_TEMP\kz"
+          $p = Start-Process -FilePath dist\KouzinaLocal.exe -ArgumentList '--servidor' -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\out.txt"
+          $ok = $false
+          for ($i = 0; $i -lt 30 -and -not $ok; $i++) {
+            Start-Sleep -Seconds 2
+            try { $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info; $ok = $r.StatusCode -eq 200 } catch {}
+          }
+          Get-Content "$env:RUNNER_TEMP\out.txt"
+          $page = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9101/?shop=el-rincon'
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok -or $page.StatusCode -ne 200) { throw 'Kouzina Local no respondió' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KouzinaLocal-windows
+          path: dist/KouzinaLocal.exe
+          retention-days: 30
