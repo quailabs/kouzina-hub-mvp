@@ -33,6 +33,7 @@ const files = [];
 const add = (name, abs) => { assets[name] = abs; files.push(name); };
 add('kouzina-local.mjs', path.join(ROOT, 'bridge', 'kouzina-local.mjs'));
 add('kouzina-print-bridge.mjs', path.join(ROOT, 'bridge', 'kouzina-print-bridge.mjs'));
+add('netjoin.mjs', path.join(ROOT, 'bridge', 'netjoin.mjs'));
 for (const f of walk(path.join(ROOT, 'public'))) add(`app/${f}`, path.join(ROOT, 'public', f));
 for (const f of walk(path.join(ROOT, 'src'))) add(`src/${f}`, path.join(ROOT, 'src', f));
 const hash = crypto.createHash('sha256');

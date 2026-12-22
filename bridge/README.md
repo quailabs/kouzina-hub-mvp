@@ -28,6 +28,7 @@ Impresoras admitidas:
    - Alternativa sin .exe: descomprime el zip y haz doble clic en `windows\INSTALAR.cmd` (instala Node.js si falta).
 3. En ese ordenador, en Kouzina (`http://127.0.0.1:9101`) → Owner → **Hardware e impresoras**:
    1. Pulsa **🖨 Impresoras de este ordenador (USB)** o **🔎 Buscar impresoras de red** y asigna cada impresora a Caja, Cocina o Barra con un clic.
+   - **Impresora con IP de fábrica de otra red** (por ejemplo la Premier ITP-83 B, que trae 192.168.123.100): no hace falta cambiarla. Imprime su hoja de prueba (mantén pulsado FEED al encenderla), escribe esa IP a mano y guarda. Kouzina conecta el ordenador a esa red y Windows pide permiso una vez. También lo hace al arrancar y al pulsar «Probar impresión» en este ordenador. Solo en Windows: en Mac y Linux, cambia la IP de la impresora a la red del router.
    2. En Caja, marca **Cajón portamonedas conectado** y pulsa **Guardar configuración**. Vale para todas las tablets.
    3. Pulsa **Probar impresión** en cada estación y **Probar cajón**.
    4. Si los tiques salen con símbolos raros en lugar de tildes, cambia *Caracteres* a WPC1252, o a "Sin tildes" si sigue igual.

@@ -29,6 +29,7 @@ if not exist "%DEST%" mkdir "%DEST%"
 rem Programa: servidor, Print Bridge, app y logica del TPV
 copy /Y "%SRC%\kouzina-local.mjs" "%DEST%\" >nul
 copy /Y "%SRC%\kouzina-print-bridge.mjs" "%DEST%\" >nul
+copy /Y "%SRC%\netjoin.mjs" "%DEST%\" >nul
 if exist "%SRC%\app" (robocopy "%SRC%\app" "%DEST%\app" /MIR /NFL /NDL /NJH /NJS /NP >nul) else (robocopy "%SRC%\..\public" "%DEST%\app" /MIR /NFL /NDL /NJH /NJS /NP >nul)
 if exist "%SRC%\src" (robocopy "%SRC%\src" "%DEST%\src" /MIR /NFL /NDL /NJH /NJS /NP >nul) else (robocopy "%SRC%\..\src" "%DEST%\src" /MIR /NFL /NDL /NJH /NJS /NP >nul)
 if not exist "%DEST%\app\index.html" (

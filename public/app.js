@@ -728,7 +728,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       }).join('');
       window.__kzFound = printers;
       showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Impresoras de red encontradas' : 'Impresoras de este ordenador'}</h2><p>Elige a qué estación asignar cada una.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red. Comprueba que está encendida y conectada al mismo router, o escribe su IP a mano.' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
+        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red del router. Muchas impresoras traen una IP de fábrica de otra red: imprime su hoja de prueba (mantén pulsado FEED al encenderla), escribe a mano la IP que aparece y guarda. Kouzina conectará este ordenador a esa red (Windows pedirá permiso una vez).' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
     } catch (error) {
       showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
     }
@@ -811,11 +811,25 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       return fail(error?.message || 'no se pudo conectar con la impresora');
     }
   }
-  async function sendViaHub(stationId, payload, { silent = false, drawer = false } = {}) {
+  // La impresora conserva su IP de fábrica en otra red: el servidor del local
+  // se une a esa red (Windows pide permiso una vez en ese ordenador) y se reintenta.
+  const onServerPc = () => /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+  async function joinPrinterNetwork(stationId) {
+    toast('La impresora está en otra red. Conectando este ordenador a su red: si Windows pide permiso, pulsa «Sí».');
+    const r = await fetch('/api/hub/join-network', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ station:stationId }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.error || 'no se pudo conectar con la red de la impresora');
+  }
+  async function sendViaHub(stationId, payload, { silent = false, drawer = false, joined = false } = {}) {
     const body = drawer ? { station:stationId, drawer:true } : payload instanceof Uint8Array ? { station:stationId, data:bytesToBase64(payload) } : { station:stationId, ticket:payload };
     try {
       const r = await fetch('/api/print', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(body) });
       const j = await r.json().catch(() => ({}));
+      if (j.offSubnet && !joined) {
+        if (!onServerPc()) throw new Error(`${j.error}. Abre Kouzina en el ordenador del servidor (http://127.0.0.1:9101) y pulsa «Probar impresión» allí para conectarlo`);
+        await joinPrinterNetwork(stationId);
+        return sendViaHub(stationId, payload, { silent, drawer, joined:true });
+      }
       if (!r.ok || !j.ok) throw new Error(j.error || `servidor del local respondió ${r.status}`);
       if (!silent) toast('Ticket enviado a la impresora.');
       return true;
