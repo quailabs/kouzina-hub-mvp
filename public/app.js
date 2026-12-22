@@ -728,7 +728,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       }).join('');
       window.__kzFound = printers;
       showModal(`<div class="modal-head"><div><h2>${kind === 'scan' ? 'Impresoras de red encontradas' : 'Impresoras de este ordenador'}</h2><p>Elige a qué estación asignar cada una.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red. Comprueba que está encendida y conectada al mismo router, o escribe su IP a mano.' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
+        ${rows || `<p class="panel-intro">${kind === 'scan' ? 'No se encontró ninguna impresora en la red del router. Muchas impresoras traen una IP de fábrica de otra red: imprime su hoja de prueba (mantén pulsado FEED al encenderla), escribe a mano la IP que aparece y guarda. Kouzina conectará este ordenador a esa red (Windows pedirá permiso una vez).' : 'No hay impresoras instaladas. Instala el driver del fabricante (o "Generic / Text Only") y vuelve a buscar.'}</p>`}`);
     } catch (error) {
       showModal(`<div class="modal-head"><div><h2>No se pudo buscar</h2><p>${esc(error.message)}</p></div><button class="icon-close" data-action="close-modal">×</button></div>`);
     }
