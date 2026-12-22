@@ -71,6 +71,8 @@ if (!fs.existsSync(nodeExe)) {
 fs.mkdirSync(OUT, { recursive: true });
 const exe = path.join(OUT, 'KouzinaLocal.exe');
 fs.copyFileSync(nodeExe, exe);
-execFileSync('npx', ['--yes', 'postject@1.0.0-alpha.6', exe, 'NODE_SEA_BLOB', blob, '--sentinel-fuse', SENTINEL], { stdio: 'inherit' });
+// npx es npx.cmd en Windows: se lanza con shell y rutas entre comillas.
+const q = s => `"${s}"`;
+execFileSync(['npx --yes postject@1.0.0-alpha.6', q(exe), 'NODE_SEA_BLOB', q(blob), '--sentinel-fuse', SENTINEL].join(' '), { stdio: 'inherit', shell: true });
 fs.rmSync(WORK, { recursive: true, force: true });
 console.log(`\nListo: ${exe} (${(fs.statSync(exe).size / 1048576).toFixed(1)} MB, Kouzina Local ${version}, Node ${NODE_VERSION})`);
