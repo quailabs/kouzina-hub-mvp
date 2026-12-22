@@ -181,8 +181,9 @@ export function vatBreakdown(lines) {
 }
 
 // prev: { huella, numSerie, fecha } del último registro, o null si es el primero.
-export function createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds, discountPercent, prev, customer = null, series }) {
-  const tipo = customer ? 'F1' : 'F2';
+// replaces: facturas simplificadas que sustituye (F3): [{ numSerie, fecha }].
+export function createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds, discountPercent, prev, customer = null, series, replaces = null }) {
+  const tipo = replaces?.length ? 'F3' : customer ? 'F1' : 'F2';
   series = series || fiscal.series;
   const year = madridParts(now).year;
   const numSerie = `${series}${year}-${String(number).padStart(6, '0')}`;
@@ -193,7 +194,7 @@ export function createSimplifiedInvoice({ fiscal, number, now, lines, method, ta
   const ts = fechaHoraHuso(now);
   const record = { nif: fiscal.nif, numSerie, fecha, tipo, cuotaTotal, importeTotal, huellaAnterior: prev?.huella || '', fechaHoraHuso: ts };
   return {
-    id: numSerie, numSerie, series, number, year, issuedAt: now, fecha, tipo, ...(customer ? { customer } : {}),
+    id: numSerie, numSerie, series, number, year, issuedAt: now, fecha, tipo, ...(customer ? { customer } : {}), ...(replaces?.length ? { replaces: replaces.map(r => ({ numSerie: r.numSerie, fecha: r.fecha })) } : {}),
     emisor: { nif: fiscal.nif, legalName: fiscal.legalName, tradeName: fiscal.tradeName, address: fiscal.address },
     lines, desglose, cuotaTotal: Number(cuotaTotal), importeTotal: Number(importeTotal),
     method: String(method || '').slice(0, 40), tableId, orderIds, discountPercent: Number(discountPercent) || 0,

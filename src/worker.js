@@ -49,7 +49,7 @@ function isInstantMenuItem(state, itemId) {
 function allItemsInstant(state, items) {
   return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
-const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update']);
+const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update','invoice.fromPaid']);
 function timingSafeEqualStr(a, b) { let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
 const round2 = n => Math.round(Number(n) * 100) / 100;
 function sanitizeOrderItem(item) {
@@ -417,6 +417,7 @@ export class RestaurantRoom {
           const methods=[...new Set(this.state.paid.filter(p=>p.id===order.id&&p.partial).map(p=>p.method))];
           const invoiceError=this.issueInvoice({ orders:[order], total:Number(order.total), method:methods.length>1?'Mixto':methods[0], tableId:order.tableId, now });
           if(invoiceError) return invoiceError;
+          Object.assign(this.state.paid[0], this.takeInvoiceRef());
           this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);
         }
         break;
@@ -437,7 +438,7 @@ export class RestaurantRoom {
         if (action.customer && !courtesy) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
         const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now, customer });
         if (invoiceError) return invoiceError;
-        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),items:paidItemsSummary(orders)});
+        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),...this.takeInvoiceRef(),items:paidItemsSummary(orders)});
         for(const order of orders) this.consumeInventory(order);
         this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
@@ -451,8 +452,15 @@ export class RestaurantRoom {
         const invoiceError = this.issueInvoice({ customer, orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
         if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
-        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,items:paidItemsSummary([order])});
+        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,...this.takeInvoiceRef(),items:paidItemsSummary([order])});
         this.consumeInventory(order);
+        break;
+      }
+      case 'invoice.fromPaid': {
+        const c = normalizeCustomer(action.customer || {});
+        if (c.error) return c.error;
+        const err = this.invoiceFromPaid({ paidId:String(action.paidId || ''), customer:c.customer, now });
+        if (err) return err;
         break;
       }
       case 'fiscal.update': {
@@ -829,7 +837,8 @@ export class RestaurantRoom {
   // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
   // Devuelve un mensaje de error si la facturación está activa pero no se puede
   // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
-  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now, customer = null }) {
+  issueInvoice({ orders, total, method, tableId, discountPercent = 0, now, customer = null, lines: fixedLines = null, replaces = null }) {
+    this.lastInvoice = null;
     const fiscal = this.state.fiscal;
     if (customer && !fiscal?.enabled) return 'Para emitir factura con datos del cliente, activa la facturación en Configuración → Facturación';
     if (!fiscal?.enabled) return null;
@@ -838,19 +847,50 @@ export class RestaurantRoom {
     if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
     const menuItems = this.state.menu.flatMap(cat => cat.items || []);
     const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
-    const lines = buildInvoiceLines(orders, Number(total), vatRateFor);
+    const lines = fixedLines || buildInvoiceLines(orders, Number(total), vatRateFor);
     const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
     // Las facturas completas (F1) llevan su propia serie: la de las simplificadas + «F».
     const series = customer ? `${fiscal.series}F` : fiscal.series;
     const counterKey = `${series}${year}`;
     const counters = this.state.invoiceCounters || (this.state.invoiceCounters = {});
     const number = (Number(counters[counterKey]) || 0) + 1;
-    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast, customer, series });
+    const invoice = createSimplifiedInvoice({ fiscal, number, now, lines, method, tableId, orderIds:orders.map(o => o.id), discountPercent, prev:this.state.vfLast, customer, series, replaces });
     counters[counterKey] = number;
     this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
     this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
     (this.newInvoices || (this.newInvoices = [])).push(invoice);
     (this.state.vfQueue || (this.state.vfQueue = [])).push(invoice.numSerie);
+    this.lastInvoice = invoice;
+    return null;
+  }
+  // Referencia a la factura recién emitida, para guardarla en el cobro.
+  takeInvoiceRef() {
+    const inv = this.lastInvoice; this.lastInvoice = null;
+    return inv ? { invoice:{ numSerie:inv.numSerie, fecha:inv.fecha, tipo:inv.tipo, importeTotal:inv.importeTotal, lines:inv.lines, orderIds:inv.orderIds, ...(inv.customer ? { customerName:inv.customer.name } : {}) } } : {};
+  }
+  // Factura de un cobro ya hecho: si se emitió tique (F2), factura completa
+  // en sustitución (F3) con los mismos importes; si no, factura completa (F1).
+  invoiceFromPaid({ paidId, customer, now }) {
+    const fiscal = this.state.fiscal;
+    if (!fiscal?.enabled) return 'Para emitir facturas, activa la facturación en Configuración → Facturación';
+    const ids = new Set();
+    const group = this.state.paid.filter(p => p.id === paidId);
+    const paid = group[0];
+    if (!paid) return 'No se encontró el cobro';
+    for (const p of group) for (const id of [p.id, ...(p.orderIds || [])]) ids.add(id);
+    const all = this.state.paid.filter(p => ids.has(p.id) || (p.orderIds || []).some(id => ids.has(id)));
+    if (all.some(p => p.courtesy) || !(all.reduce((s, p) => s + Number(p.total || 0), 0) > 0)) return 'Una invitación no lleva factura';
+    if (all.some(p => ['F1', 'F3'].includes(p.invoice?.tipo))) return `Ese cobro ya tiene factura (${all.find(p => ['F1','F3'].includes(p.invoice?.tipo)).invoice.numSerie})`;
+    const overlaps = inv => (inv.orderIds || []).some(id => ids.has(id));
+    const ticket = all.map(p => p.invoice).find(i => i?.tipo === 'F2') || (this.state.invoices || []).find(inv => inv.tipo === 'F2' && overlaps(inv));
+    const tableId = paid.tableId;
+    const method = [...new Set(all.map(p => p.method))].length > 1 ? 'Mixto' : paid.method;
+    const err = ticket
+      ? this.issueInvoice({ orders:(ticket.orderIds || [...ids]).map(id => ({ id })), total:ticket.importeTotal, method, tableId, now, customer, lines:ticket.lines, replaces:[{ numSerie:ticket.numSerie, fecha:ticket.fecha }] })
+      : this.issueInvoice({ orders:[{ id:paid.id, items:all.flatMap(p => p.items || []) }], total:round2(all.reduce((s, p) => s + Number(p.total || 0), 0)), method, tableId, now, customer, discountPercent:Number(paid.discountPercent) || 0 });
+    if (err) return err;
+    const ref = this.takeInvoiceRef();
+    for (const p of all) Object.assign(p, ref);
     return null;
   }
 
