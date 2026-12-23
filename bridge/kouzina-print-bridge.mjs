@@ -56,10 +56,13 @@ function safeEqual(a, b) {
 export function sendRaw(host, port, data, { timeoutMs = 5000 } = {}) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ host, port });
-    const fail = error => { socket.destroy(); reject(error); };
+    let connected = false;
+    // Si ya se empezó a enviar el tique, la impresora puede haberlo impreso:
+    // ese error no se reintenta, para no sacar el tique dos veces.
+    const fail = error => { socket.destroy(); if (connected) error.sent = true; reject(error); };
     socket.setTimeout(timeoutMs, () => fail(new Error(`la impresora ${host}:${port} no responde`)));
     socket.once('error', error => fail(new Error(`no se pudo conectar con ${host}:${port} (${error.code || error.message})`)));
-    socket.once('connect', () => socket.end(data, () => resolve()));
+    socket.once('connect', () => { connected = true; socket.end(data, () => resolve()); });
   });
 }
 
@@ -72,7 +75,11 @@ export function enqueue(host, port, data, { retries = 3, send = sendRaw, baseDel
     let lastError;
     for (let attempt = 0; attempt <= retries; attempt++) {
       try { await send(host, port, data); return { attempts: attempt + 1 }; }
-      catch (error) { lastError = error; if (attempt < retries) await new Promise(r => setTimeout(r, baseDelayMs * 2 ** attempt)); }
+      catch (error) {
+        lastError = error;
+        if (error.sent) break; // ya pudo imprimirse: no repetir
+        if (attempt < retries) await new Promise(r => setTimeout(r, baseDelayMs * 2 ** attempt));
+      }
     }
     throw lastError;
   };
