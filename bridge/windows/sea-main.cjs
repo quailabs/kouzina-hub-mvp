@@ -21,6 +21,8 @@ const EXE = path.join(HOME, 'KouzinaLocal.exe');
 const PID = path.join(HOME, 'kouzina-local.pid');
 const STARTUP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
 const STARTUP_CMD = path.join(STARTUP, 'Kouzina Local.cmd');
+const RUNNER = path.join(HOME, 'arrancar-servidor.cmd');
+const LOG = path.join(HOME, 'kouzina-local.log');
 const args = process.argv.slice(2);
 // Dentro de un .exe, require() solo carga módulos de Node: el código extraído se
 // carga con un require creado para su carpeta.
@@ -47,15 +49,27 @@ async function stopRunning() {
     // Nunca a sí mismo: si se abre desde un acceso directo llamado «Kouzina Local»,
     // la ventana de este instalador también se titula así.
     const notMe = ['/FI', `PID ne ${process.pid}`];
-    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', ...notMe, '/F']);
-    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', ...notMe, '/F']);
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', ...notMe, '/T', '/F']);
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', ...notMe, '/T', '/F']);
   }
   await sleep(1200);
+}
+
+// Todo lo que escribe el servidor queda también en kouzina-local.log (la ventana
+// minimizada se cierra si el servidor cae y el motivo se perdería).
+function logToFile() {
+  try { if (fs.statSync(LOG).size > 2e6) fs.renameSync(LOG, LOG + '.1'); } catch (_) {}
+  const write = (prefix, args) => { try { fs.appendFileSync(LOG, `${new Date().toISOString()} ${prefix}${args.map(a => a instanceof Error ? a.stack : typeof a === 'string' ? a : JSON.stringify(a)).join(' ')}\n`); } catch (_) {} };
+  const log = console.log.bind(console), err = console.error.bind(console);
+  console.log = (...a) => { write('', a); log(...a); };
+  console.error = (...a) => { write('ERROR ', a); err(...a); };
+  process.on('uncaughtException', error => { console.error('Kouzina Local se detuvo:', error); process.exit(1); });
 }
 
 async function serve() {
   extract();
   fs.mkdirSync(HOME, { recursive: true });
+  logToFile();
   fs.writeFileSync(PID, String(process.pid));
   process.title = 'Kouzina Local';
   const local = loadLocal();
@@ -108,9 +122,11 @@ async function install() {
   // Arranque automático al iniciar sesión, minimizado. Sustituye al instalador antiguo.
   fs.mkdirSync(STARTUP, { recursive: true });
   for (const old of ['Kouzina Print Bridge.cmd']) { try { fs.unlinkSync(path.join(STARTUP, old)); } catch (_) {} }
-  fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min "${EXE}" --servidor\r\n`);
+  // Si el servidor se cae, se vuelve a arrancar a los 5 segundos.
+  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\n"${EXE}" --servidor\r\nif errorlevel 1 (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
+  fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min cmd /c "${RUNNER}"\r\n`);
   firewall();
-  cp.spawn('cmd', ['/c', 'start', '"Kouzina Local"', '/min', `"${EXE}"`, '--servidor'], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
+  cp.spawn('cmd', ['/c', 'start', '"Kouzina Local"', '/min', 'cmd', '/c', `"${RUNNER}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
   let up = false;
   for (let i = 0; i < 15 && !up; i++) {
     await sleep(1000);
@@ -118,7 +134,7 @@ async function install() {
   }
   console.log(up
     ? ' Kouzina Local está instalado y funcionando. Arranca solo al encender el ordenador.\n'
-    : ' Kouzina Local está instalado, pero aún no responde. Reinicia el ordenador y vuelve a abrir\n http://127.0.0.1:9101. Si sigue sin abrir, vuelve a ejecutar KouzinaLocal.exe.\n');
+    : ` Kouzina Local está instalado, pero aún no responde. Reinicia el ordenador y vuelve a abrir\n http://127.0.0.1:9101. Si sigue sin abrir, mira el registro:\n   ${LOG}\n`);
   console.log(' 1) EN ESTE ORDENADOR abre:  http://127.0.0.1:9101');
   console.log('    Owner > Configuración > Hardware e impresoras: asigna las impresoras.\n');
   console.log(' 2) TABLETS Y MÓVILES DEL EQUIPO (mismo wifi) abren:');
