@@ -44,8 +44,11 @@ function extract() {
 async function stopRunning() {
   try { const pid = Number(fs.readFileSync(PID, 'utf8')); if (pid && pid !== process.pid) process.kill(pid); } catch (_) {}
   if (isWin) {
-    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', '/F']);
-    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', '/F']);
+    // Nunca a sí mismo: si se abre desde un acceso directo llamado «Kouzina Local»,
+    // la ventana de este instalador también se titula así.
+    const notMe = ['/FI', `PID ne ${process.pid}`];
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', ...notMe, '/F']);
+    run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', ...notMe, '/F']);
   }
   await sleep(1200);
 }
@@ -72,6 +75,27 @@ function firewall() {
     "Start-Process netsh -Verb RunAs -Wait -ArgumentList 'advfirewall firewall add rule name=\"Kouzina Local\" dir=in action=allow protocol=TCP localport=9101 profile=private,domain'"]);
 }
 
+// Windows tarda un poco en soltar el .exe de la copia que acabamos de parar.
+async function copyExe() {
+  for (let i = 0; ; i++) {
+    try { fs.copyFileSync(process.execPath, EXE); return; }
+    catch (error) {
+      if (i >= 9 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
+        throw new Error(`No se pudo actualizar ${EXE} porque está en uso. Cierra todas las ventanas de Kouzina Local (o reinicia el ordenador) y vuelve a abrir este archivo.`);
+      }
+      await sleep(1000);
+    }
+  }
+}
+
+// Si algo falla, la ventana se queda abierta para que se pueda leer el motivo.
+function fail(error) {
+  console.error(`\n Kouzina Local no pudo instalarse: ${error.message || error}\n`);
+  if (!isWin || args.includes('--servidor')) process.exit(1);
+  console.error(' Pulsa Enter para cerrar esta ventana.');
+  process.stdin.resume(); process.stdin.once('data', () => process.exit(1));
+}
+
 async function install() {
   console.log('\n ==============================================');
   console.log(`   Kouzina Local ${manifest.version} - servidor del local`);
@@ -79,7 +103,7 @@ async function install() {
   console.log(' ==============================================\n');
   await stopRunning();
   fs.mkdirSync(HOME, { recursive: true });
-  if (path.resolve(process.execPath).toLowerCase() !== EXE.toLowerCase()) fs.copyFileSync(process.execPath, EXE);
+  if (path.resolve(process.execPath).toLowerCase() !== EXE.toLowerCase()) await copyExe();
   extract();
   // Arranque automático al iniciar sesión, minimizado. Sustituye al instalador antiguo.
   fs.mkdirSync(STARTUP, { recursive: true });
@@ -122,4 +146,4 @@ async function uninstall() {
   if (args.includes('--show-token') || args.includes('--show-urls')) { extract(); return loadLocal().main(process.argv); }
   if (args.includes('--servidor') || !isWin) return serve();
   return install();
-})().catch(error => { console.error(error); process.exit(1); });
+})().catch(fail);
