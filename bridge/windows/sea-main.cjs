@@ -23,6 +23,8 @@ const STARTUP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppDat
 const STARTUP_CMD = path.join(STARTUP, 'Kouzina Local.cmd');
 const RUNNER = path.join(HOME, 'arrancar-servidor.cmd');
 const LOG = path.join(HOME, 'kouzina-local.log');
+// Mientras existe, el bucle de arranque no vuelve a lanzar el servidor (lo usa el instalador).
+const STOP = path.join(HOME, 'detener');
 const args = process.argv.slice(2);
 // Dentro de un .exe, require() solo carga módulos de Node: el código extraído se
 // carga con un require creado para su carpeta.
@@ -44,6 +46,8 @@ function extract() {
 
 // Para la copia que esté en marcha (este .exe o el instalador antiguo con Node).
 async function stopRunning() {
+  // Primero se avisa al bucle de arranque para que no relance el servidor que vamos a parar.
+  try { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(STOP, ''); } catch (_) {}
   try { const pid = Number(fs.readFileSync(PID, 'utf8')); if (pid && pid !== process.pid) process.kill(pid); } catch (_) {}
   if (isWin) {
     // Nunca a sí mismo: si se abre desde un acceso directo llamado «Kouzina Local»,
@@ -51,8 +55,11 @@ async function stopRunning() {
     const notMe = ['/FI', `PID ne ${process.pid}`];
     run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Local*', ...notMe, '/T', '/F']);
     run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', ...notMe, '/T', '/F']);
+    // El servidor en segundo plano no siempre tiene ventana con ese título: se para
+    // también por nombre de programa (todas las copias de KouzinaLocal.exe menos esta).
+    run('taskkill', ['/IM', 'KouzinaLocal.exe', ...notMe, '/T', '/F']);
   }
-  await sleep(1200);
+  await sleep(1500);
 }
 
 // Todo lo que escribe el servidor queda también en kouzina-local.log (la ventana
@@ -94,7 +101,8 @@ async function copyExe() {
   for (let i = 0; ; i++) {
     try { fs.copyFileSync(process.execPath, EXE); return; }
     catch (error) {
-      if (i >= 9 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
+      if (i === 5 && isWin) run('taskkill', ['/IM', 'KouzinaLocal.exe', '/FI', `PID ne ${process.pid}`, '/T', '/F']);
+      if (i >= 19 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
         throw new Error(`No se pudo actualizar ${EXE} porque está en uso. Cierra todas las ventanas de Kouzina Local (o reinicia el ordenador) y vuelve a abrir este archivo.`);
       }
       await sleep(1000);
@@ -104,6 +112,8 @@ async function copyExe() {
 
 // Si algo falla, la ventana se queda abierta para que se pueda leer el motivo.
 function fail(error) {
+  // Sin esto, el arranque automático no volvería a lanzar la versión que ya había.
+  if (!args.includes('--servidor')) { try { fs.unlinkSync(STOP); } catch (_) {} }
   console.error(`\n Kouzina Local no pudo instalarse: ${error.message || error}\n`);
   if (!isWin || args.includes('--servidor')) process.exit(1);
   console.error(' Pulsa Enter para cerrar esta ventana.');
@@ -123,10 +133,14 @@ async function install() {
   fs.mkdirSync(STARTUP, { recursive: true });
   for (const old of ['Kouzina Print Bridge.cmd']) { try { fs.unlinkSync(path.join(STARTUP, old)); } catch (_) {} }
   // Si el servidor se cae, se vuelve a arrancar a los 5 segundos.
-  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\n"${EXE}" --servidor\r\nif errorlevel 1 (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
-  fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min cmd /c "${RUNNER}"\r\n`);
+  // Mientras el instalador está parando la copia antigua (archivo «detener»), no relanza.
+  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\nif exist "${STOP}" exit /b 0\r\n"${EXE}" --servidor\r\nif errorlevel 1 (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
+  fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min cmd /d /c "${RUNNER}"\r\n`);
   firewall();
-  cp.spawn('cmd', ['/c', 'start', '"Kouzina Local"', '/min', 'cmd', '/c', `"${RUNNER}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
+  try { fs.unlinkSync(STOP); } catch (_) {}
+  // /s: cmd quita solo las comillas de fuera, así las rutas con espacios
+  // (p. ej. C:\\Users\\JUAN CARLOS\\...) llegan enteras.
+  cp.spawn('cmd', ['/d', '/s', '/c', `"start "Kouzina Local" /min cmd /d /c "${RUNNER}""`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
   let up = false;
   for (let i = 0; i < 15 && !up; i++) {
     await sleep(1000);

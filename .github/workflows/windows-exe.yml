@@ -32,6 +32,29 @@ jobs:
           $page = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9101/?shop=el-rincon'
           Stop-Process -Id $p.Id -Force
           if (-not $ok -or $page.StatusCode -ne 200) { throw 'Kouzina Local no respondió' }
+      - name: Instalar dos veces seguidas (con el servidor en marcha) en un usuario con espacios
+        shell: pwsh
+        run: |
+          $u = "$env:RUNNER_TEMP\JUAN CARLOS PRUEBA"
+          $env:LOCALAPPDATA = "$u\AppData\Local"; $env:APPDATA = "$u\AppData\Roaming"
+          New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA, $env:APPDATA | Out-Null
+          Copy-Item dist\KouzinaLocal.exe "$u\KouzinaLocal.exe"
+          foreach ($n in 1, 2) {
+            $out = "`n" | & "$u\KouzinaLocal.exe" 2>&1 | Out-String
+            Write-Output "--- instalación $n"; Write-Output $out
+            if ($out -notmatch 'instalado y funcionando') { throw "la instalación $n no dejó el servidor funcionando" }
+          }
+          Get-Process KouzinaLocal | Format-Table Id, Path
+          $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info
+          if ($r.StatusCode -ne 200) { throw 'el servidor no responde tras reinstalar' }
+          # Si el servidor cae, el bucle de arranque lo vuelve a lanzar.
+          Stop-Process -Name KouzinaLocal -Force
+          $ok = $false
+          for ($i = 0; $i -lt 15 -and -not $ok; $i++) { Start-Sleep 2; try { $ok = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info).StatusCode -eq 200 } catch {} }
+          if (-not $ok) { throw 'el servidor no volvió a arrancar solo' }
+          Get-Content "$env:LOCALAPPDATA\KouzinaLocal\kouzina-local.log" -Tail 5
+          & "$u\AppData\Local\KouzinaLocal\KouzinaLocal.exe" --desinstalar
+          Stop-Process -Name KouzinaLocal -Force -ErrorAction SilentlyContinue
       - name: Comprobar que se une a la red de una impresora con IP de fábrica
         shell: pwsh
         run: |
