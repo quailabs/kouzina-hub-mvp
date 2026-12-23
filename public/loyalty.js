@@ -260,7 +260,7 @@
           <details class="loy-more"><summary>Cambiar logo y colores</summary>
           <div class="loy-row3"><div class="form-field"><label>Color principal</label><input id="loyBg" type="color" value="${esc(cfg.colors.background)}"></div><div class="form-field"><label>Texto</label><input id="loyFg" type="color" value="${esc(cfg.colors.foreground)}"></div><div class="form-field"><label>Etiquetas</label><input id="loyLbl" type="color" value="${esc(cfg.colors.label)}"></div></div>
           <p class="panel-intro">Casi nunca hace falta. El logo va de fondo, atenuado para que se lean los sellos; el emblema es el icono de la notificación y de la tarjeta. Al elegirlos se regeneran las imágenes de Wallet; los colores se aplican al pulsar «Guardar programa».</p>
-          <div class="form-row"><div class="form-field"><label>Logo completo</label><input id="loyFull" type="file" accept="image/png,image/jpeg,image/webp"></div><div class="form-field"><label>Emblema (opcional)</label><input id="loyEmblem" type="file" accept="image/png,image/jpeg,image/webp"></div></div>
+          <div class="form-row"><div class="form-field"><label>Logo completo</label><button class="btn btn-small" data-action="loy-pick" data-kind="full">Elegir imagen…</button></div><div class="form-field"><label>Emblema (opcional)</label><button class="btn btn-small" data-action="loy-pick" data-kind="emblem">Elegir imagen…</button></div></div>
           <button class="btn" data-action="loy-assets">🎨 Generar imágenes de la tarjeta</button> <span id="loyAssetProgress" class="panel-intro"></span>
           ${cfg.assets?.strips?.length ? `<div class="loy-strip-preview"><img src="${esc(ctx.base() + cfg.assets.strips[Math.min(4, cfg.stampsRequired)])}" alt="Tira de Apple Wallet con 4 sellos"></div>` : ''}
           </details>
@@ -309,19 +309,27 @@
     busy = false;
   }
   // Al elegir el logo (o el emblema) se generan las imágenes en el momento, sin más pasos.
-  document.addEventListener('change', e => {
-    if (e.target.id !== 'loyFull' && e.target.id !== 'loyEmblem') return;
-    const file = e.target.files?.[0]; if (!file) return;
-    picked[e.target.id === 'loyFull' ? 'full' : 'emblem'] = file;
+  // El selector vive fuera de la pantalla que se repinta: si la app se redibuja
+  // mientras está abierto, la imagen elegida no se pierde.
+  function pickImage(kind) {
+    document.querySelectorAll('input[data-loy-picker]').forEach(el => el.remove());
+    const input = document.createElement('input'); input.type = 'file'; input.accept = 'image/png,image/jpeg,image/webp'; input.hidden = true; input.dataset.loyPicker = '';
+    document.body.appendChild(input);
+    input.addEventListener('change', () => { const file = input.files?.[0]; input.remove(); if (file) imagePicked(kind, file); }, { once:true });
+    input.click();
+  }
+  function imagePicked(kind, file) {
+    picked[kind] = file;
     const el = $('#loyAssetProgress'); if (el) el.textContent = `Elegido: ${file.name}. Generando…`;
     if (picked.full || cfgOf().assets?.background || brand()) runGenerate();
     else if (el) el.textContent = `Elegido: ${file.name}. Ahora elige el logo completo.`;
-  });
+  }
   L.handle = async function handle(btn) {
     const a = btn.dataset.action; if (!a?.startsWith('loy-')) return false;
     const main = $('#main');
     try {
       if (a === 'loy-open-stamp') L.openStamp();
+      else if (a === 'loy-pick') pickImage(btn.dataset.kind === 'emblem' ? 'emblem' : 'full');
       else if (a === 'loy-camera') startCamera();
       else if (a === 'loy-photo') pickPhoto();
       else if (a === 'loy-lookup') doLookup();

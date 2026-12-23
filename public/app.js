@@ -539,7 +539,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <label class="mod-label"><input id="hw-cash-receipt" type="checkbox" ${item.receiptOnPay!==false?'checked':''}> Imprimir el tique al cobrar</label>
           <div class="form-field"><label for="hw-cash-footer-sale">Pie del tique al cobrar <span class="management-footnote">(una línea por renglón; vacío = sin pie)</span></label><textarea id="hw-cash-footer-sale" rows="2" maxlength="500">${esc(item.footerSale ?? window.KouzinaEscpos.DEFAULT_SALE_FOOTER)}</textarea></div>
           <div class="form-field"><label for="hw-cash-footer-account">Pie de la cuenta provisional <span class="management-footnote">(vacío = sin pie)</span></label><textarea id="hw-cash-footer-account" rows="2" maxlength="500">${esc(item.footerAccount ?? window.KouzinaEscpos.DEFAULT_ACCOUNT_FOOTER)}</textarea></div>
-          <div class="form-field"><label>Logo del tique</label><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${item.logo?`<canvas data-logo-preview width="${item.logo.width}" height="${item.logo.height}" style="max-width:160px;background:#fff;border:1px solid #ddd"></canvas>`:'<span class="management-footnote">Sin logo</span>'}<button class="btn btn-small" data-action="logo-pick">Elegir imagen…</button>${item.logo?'<button class="btn btn-small" data-action="logo-clear">Quitar</button>':''}</div><input id="hw-logo-file" type="file" accept="image/*" hidden></div>`:''}
+          <div class="form-field"><label>Logo del tique</label><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${item.logo?`<canvas data-logo-preview width="${item.logo.width}" height="${item.logo.height}" style="max-width:160px;background:#fff;border:1px solid #ddd"></canvas>`:'<span class="management-footnote">Sin logo</span>'}<button class="btn btn-small" data-action="logo-pick">Elegir imagen…</button>${item.logo?'<button class="btn btn-small" data-action="logo-clear">Quitar</button>':''}</div></div>`:''}
           ${item.connection==='browser'?`<div class="inline-note"><span><strong>Plan B:</strong> el tique se abre en el diálogo de imprimir de este dispositivo y eliges la impresora. Funciona con cualquier impresora instalada, pero no abre el cajón ni corta el papel. En Chrome, si lo arrancas con <code>--kiosk-printing</code>, imprime sin preguntar.</span></div>`:''}
           <div class="inline-note">Estado: <strong>${item.enabled?'Configurada (sin verificar conexión)':'Desactivada'}</strong></div>
           ${cableReady ? `<div class="modal-actions"><button class="btn btn-small" data-action="print-test" data-station="${esc(item.id)}">🖶 Probar impresión</button>${item.id==='cash'&&item.drawer?'<button class="btn btn-small" data-action="drawer-test">Probar cajón</button>':''}</div>` : ''}
@@ -562,6 +562,18 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   // tramado) al ancho de un tique de 80 mm, y se guarda con la configuración
   // para que el servidor del local lo imprima sin internet.
   let pendingLogo; // undefined: sin cambios · null: quitar · objeto: nuevo
+  // Selector de archivos fuera de la pantalla que se repinta: si la app se
+  // redibuja (p. ej. al reconectar) mientras está abierto, la imagen no se pierde.
+  function pickFile(accept) {
+    document.querySelectorAll('input[data-file-picker]').forEach(el => el.remove());
+    return new Promise(resolve => {
+      const input = document.createElement('input');
+      input.type = 'file'; input.accept = accept; input.hidden = true; input.dataset.filePicker = '';
+      document.body.appendChild(input);
+      input.addEventListener('change', () => { resolve(input.files?.[0] || null); input.remove(); }, { once:true });
+      input.click();
+    });
+  }
   async function imageToLogo(file) {
     const img = await createImageBitmap(file);
     const width = Math.max(8, Math.min(384, Math.floor(img.width / 8) * 8));
@@ -2212,7 +2224,12 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const found = (window.__kzFound || [])[Number(button.dataset.index)]; if (!found) return;
       assignPrinter(button.dataset.station, button.dataset.kind === 'scan' ? { connection:'network', address:found.host, port:String(found.port||9100) } : { connection:'system', address:found.name, model:found.driver||'' });
     }
-    else if (action === 'logo-pick') document.getElementById('hw-logo-file')?.click();
+    else if (action === 'logo-pick') {
+      const file = await pickFile('image/*');
+      if (!file) return;
+      try { pendingLogo = await imageToLogo(file); saveHardwareConfig(); toast('Logo listo. Pulsa "Probar impresión" para verlo en papel.'); }
+      catch (_) { toast('No se pudo leer esa imagen. Prueba con un PNG o JPG.', true); }
+    }
     else if (action === 'logo-clear') { pendingLogo = null; saveHardwareConfig(); }
     else if (action === 'drawer-test') { const ok=await openCashDrawer({reason:'prueba'}); if(ok) toast('Orden de apertura enviada al cajón.'); }
     else if (action === 'bridge-test') {
@@ -2487,11 +2504,6 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (target.dataset.action) { await handleAction(target); return; }
   });
 
-  document.addEventListener('change', async event => {
-    if (event.target.id !== 'hw-logo-file' || !event.target.files?.[0]) return;
-    try { pendingLogo = await imageToLogo(event.target.files[0]); saveHardwareConfig(); toast('Logo listo. Pulsa "Probar impresión" para verlo en papel.'); }
-    catch (_) { toast('No se pudo leer esa imagen. Prueba con un PNG o JPG.', true); }
-  });
   document.addEventListener('change', async event => {const sel=event.target.closest('[data-package-course]');if(sel){const itemId=sel.dataset.packageItem,courseId=sel.dataset.packageCourse;packageSelections[itemId]=packageSelections[itemId]||{};if(sel.value)packageSelections[itemId][courseId]=sel.value;else delete packageSelections[itemId][courseId];if(staffTableMode)renderTableOrderModal();else renderCustomerOrder();return;}
     const input = event.target;
     if (input.id === 'splitCount') { const order = state.orders.find(o=>o.id===modalOrderId); if(order) $('#splitAmount').value=money((Number(order.remainingTotal ?? order.total))/Math.max(1,Number(input.value)-Number(order.splitPaidCount||0))); }
