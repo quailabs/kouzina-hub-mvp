@@ -267,7 +267,8 @@
     pre.push(table && table !== 'Para recoger' ? `Mesa: ${table}${area ? ` · ${area}` : ''}` : 'Para llevar');
     const discount = Number(invoice?.discountPercent || sale.discountPercent || 0);
     const footer = [];
-    if (invoice) footer.push('Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU', ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []));
+    // La leyenda «verificable / VERI*FACTU» solo va en la modalidad con remisión; el QR va siempre.
+    if (invoice) footer.push(...(invoice.verifactu?.modo === 'noverifactu' ? [] : ['Factura verificable en la sede', 'electrónica de la AEAT', 'VERI*FACTU']), ...(invoice.verifactu?.entorno === 'pruebas' ? ['*** ENTORNO DE PRUEBAS ***'] : []));
     footer.push(...footerLines(footerText, DEFAULT_SALE_FOOTER));
     return {
       logo:true,

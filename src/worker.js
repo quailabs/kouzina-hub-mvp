@@ -1,11 +1,12 @@
-import { AEAT_ENDPOINTS, buildSubmission, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
+import { AEAT_ENDPOINTS, buildSubmission, registroAltaFirmable, parseResponse, lineStatus, MAX_RECORDS_PER_SUBMISSION, INITIAL_WAIT_SECONDS } from './aeat.js';
 import { serveMedia, handleMedia, startVideoJob, pollVideoJob, sanitizeMediaPatch, DEFAULT_DAILY_AI_VIDEOS } from './media.js';
 import { priceChanges, sanitizeSupplier, sanitizeLines, orderTotal, compareDelivery, claimMessage, sanitizeDeliveryLines, slugId, convertQty, costOfQty, recipeConsumption, WASTE_REASONS } from './purchasing.js';
 import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { backofficeSummary } from './zina.js';
 import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfig, publicAiConfig } from './ai.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
-import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer } from './verifactu.js';
+import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer, SYSTEM_INFO } from './verifactu.js';
+import { createEvent, eventXml, verifyEventChain, modeChangeProblem, summaryText, exportDocument, madridYear, SUMMARY_EVERY_MS } from './sif.js';
 const DEFAULT_MENU = [
   { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
     { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
@@ -229,6 +230,13 @@ export class RestaurantRoom {
       // VERI*FACTU: tiendas anteriores no tienen datos fiscales; quedan desactivados hasta configurarlos.
       if (!this.state.fiscal) { Object.assign(this.state, { fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null }); await ctx.storage.put('state', this.state); }
       if (!this.state.vfQueue) { this.state.vfQueue = []; this.state.vfFlow = { waitSeconds:INITIAL_WAIT_SECONDS, nextAt:0, lastSentAt:0, lastError:'', paused:false, attempts:0 }; }
+      // Modalidad sin remisión: registro de eventos y cola de firma.
+      if (!this.state.sif) {
+        this.state.sif = { seq:0, lastEvent:null, counts:{}, invoicesSince:0, lastSummaryAt:0, queue:[], lastError:'', signed:0 };
+        // Año de la última factura en VERI*FACTU (regla del año natural).
+        const lastVf = (this.state.invoices || []).find(inv => (inv.verifactu?.modo || 'verifactu') === 'verifactu');
+        if (lastVf && this.state.vfYear == null) this.state.vfYear = madridYear(lastVf.issuedAt);
+      }
     });
   }
 
@@ -258,14 +266,16 @@ export class RestaurantRoom {
       // se vea al momento y se deja en el buzón para que el local lo recoja.
       const hubManaged = this.state.hub?.managed === true;
       if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
-      this.newInvoices = [];
+      this.newInvoices = []; this.newEvents = [];
       const snapshot = structuredClone(this.state);
       const error = this.apply(action);
-      if (error) { this.state = snapshot; this.newInvoices = []; return json({error},400); }
+      if (error) { this.state = snapshot; this.newInvoices = []; this.newEvents = []; return json({error},400); }
       // Estado y facturas nuevas se guardan en una sola escritura atómica: nunca
       // queda un cobro sin su registro de facturación ni al revés.
       const entries = { state:this.state };
       for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+      for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
+      this.newEvents = [];
       if (hubManaged) {
         const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
         inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
@@ -274,6 +284,7 @@ export class RestaurantRoom {
       await this.ctx.storage.put(entries);
       this.broadcast();
       if (this.newInvoices.length) await this.scheduleSubmission();
+      if (this.state.sif?.queue?.length) await this.signPending();
       return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
     }
     if (url.pathname === '/api/verifactu/flush' && request.method === 'POST') {
@@ -287,6 +298,30 @@ export class RestaurantRoom {
     if (url.pathname === '/api/invoices' && request.method === 'GET') {
       const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
       return json({ invoices:all });
+    }
+    if (url.pathname === '/api/sif/events' && request.method === 'GET') {
+      const events = [...(await this.ctx.storage.list({ prefix:'evt:' })).values()].sort((a,b) => a.seq - b.seq);
+      return json({ events, chain:verifyEventChain(events) });
+    }
+    if (url.pathname === '/api/sif/export' && request.method === 'GET') {
+      // Exportación de registros firmados, para entregarlos si la AEAT los requiere.
+      const kind = url.searchParams.get('type') === 'eventos' ? 'eventos' : 'registros';
+      const now = Date.now();
+      const records = kind === 'eventos'
+        ? [...(await this.ctx.storage.list({ prefix:'evt:' })).values()].sort((a,b) => a.seq - b.seq)
+        : [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].filter(inv => inv.verifactu?.modo === 'noverifactu').sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+      const xmls = records.map(r => kind === 'eventos' ? (r.firmado || eventXml(r)) : (r.verifactu.firmado || registroAltaFirmable(r, this.sifOpts())));
+      const from = records[0] ? (kind === 'eventos' ? records[0].fechaHoraHuso : records[0].verifactu.fechaHoraHusoGenRegistro) : '';
+      const to = records.at(-1) ? (kind === 'eventos' ? records.at(-1).fechaHoraHuso : records.at(-1).verifactu.fechaHoraHusoGenRegistro) : '';
+      const body = exportDocument(kind, xmls, { obligado:this.state.fiscal, from, to });
+      if (this.state.fiscal?.mode === 'noverifactu' && this.state.fiscal?.nif) {
+        this.newEvents = [];
+        this.addEvent(kind === 'eventos' ? '09' : '08', now, `${records.length} registros`);
+        const entries = { state:this.state }; for (const ev of this.newEvents) entries[`evt:${ev.id}`] = ev; this.newEvents = [];
+        await this.ctx.storage.put(entries);
+        await this.signPending();
+      }
+      return new Response(body, { headers:{ 'content-type':'application/xml; charset=utf-8', 'content-disposition':`attachment; filename="${kind}-${this.state.fiscal?.nif || 'local'}.xml"` } });
     }
     if (url.pathname === '/api/verifactu/verify' && request.method === 'GET') {
       const all = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
@@ -470,7 +505,15 @@ export class RestaurantRoom {
         if (this.state.vfLast && next.nif !== previous.nif) return 'El NIF no puede cambiarse después de emitir facturas';
         if (this.state.vfLast && previous.entorno === 'produccion' && next.entorno !== 'produccion') return 'No se puede volver a pruebas tras emitir en producción';
         if (next.enabled) { const problems = fiscalProblems(next); if (problems.length) return `Datos fiscales incompletos: ${problems.join(', ')}`; }
+        const fromMode = previous.mode || 'verifactu';
+        const modeProblem = modeChangeProblem({ from:fromMode, to:next.mode, verifactuYear:this.state.vfYear, now });
+        if (modeProblem) return modeProblem;
+        if (next.mode === 'noverifactu' && !nifValid(next.nif)) return 'Para facturar sin remisión, indica antes el NIF del emisor';
+        // Paso a «sin remisión» (o primera activación): evento 01. Vuelta a VERI*FACTU: evento 02.
+        const wasNoVf = fromMode === 'noverifactu' && previous.enabled, isNoVf = next.mode === 'noverifactu' && next.enabled;
         this.state.fiscal = next;
+        if (isNoVf && !wasNoVf) { this.addEvent('01', now); this.state.sif.lastSummaryAt = now; }
+        if (wasNoVf && !isNoVf) this.addEvent('02', now);
         break;
       }
       case 'call.create': {
@@ -765,16 +808,91 @@ export class RestaurantRoom {
   async scheduleSubmission() {
     const flow = this.state.vfFlow;
     // En la nube de un local con servidor propio, la remisión la hace el local.
-    if (!this.state.vfQueue?.length || flow?.paused || (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL)) return;
+    if (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL) return;
+    const times = [];
     // Control de flujo de la AEAT: enviar al cumplirse el tiempo de espera o al
     // acumular 1000 registros, lo que ocurra antes.
-    const at = this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0));
+    if (this.state.vfQueue?.length && !flow?.paused) times.push(this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0)));
+    // Sin remisión: resumen de eventos cada 6 horas de funcionamiento.
+    if (this.sifActive()) times.push(Math.max(Date.now(), Number(this.state.sif.lastSummaryAt || 0) + SUMMARY_EVERY_MS));
+    if (!times.length) return;
+    const at = Math.min(...times);
     const current = await this.ctx.storage.getAlarm();
     if (current == null || current > at) await this.ctx.storage.setAlarm(at);
   }
   async alarm() {
     await this.ready;
+    await this.sifMaintenance();
     await this.submitPending();
+    await this.scheduleSubmission();
+  }
+
+  // --- Modalidad sin remisión (no VERI*FACTU) ------------------------------
+  sifActive() { return this.state.fiscal?.enabled && this.state.fiscal?.mode === 'noverifactu' && !(this.state.hub?.managed && !this.env?.KOUZINA_LOCAL); }
+  sifOpts() {
+    return { producer:{ nif:this.env?.KOUZINA_PRODUCER_NIF || '', name:this.env?.KOUZINA_PRODUCER_NAME || '' }, installationId:this.env?.KOUZINA_INSTALLATION_ID || this.ctx.id?.toString?.().slice(0, 20) || 'KH-1' };
+  }
+  addEvent(tipo, now, detalle = '') {
+    const sif = this.state.sif, opts = this.sifOpts();
+    sif.seq = (sif.seq || 0) + 1;
+    const ev = createEvent({ tipo, now, obligado:this.state.fiscal, producer:opts.producer, sistema:SYSTEM_INFO, installationId:opts.installationId, prev:sif.lastEvent, seq:sif.seq, detalle });
+    sif.lastEvent = { tipo:ev.tipo, fechaHoraHuso:ev.fechaHoraHuso, huella:ev.huella };
+    if (tipo !== '10') sif.counts[tipo] = (sif.counts[tipo] || 0) + 1;
+    sif.queue.push(`evt:${ev.id}`);
+    (this.newEvents || (this.newEvents = [])).push(ev);
+    return ev;
+  }
+  // Cada 6 horas: detección de anomalías (03/05, y 04/06 si las hay) y resumen (10).
+  async sifMaintenance(now = Date.now()) {
+    if (!this.sifActive() || now < Number(this.state.sif.lastSummaryAt || 0) + SUMMARY_EVERY_MS) return;
+    const invoices = [...(await this.ctx.storage.list({ prefix:'inv:' })).values()].sort((a,b) => a.issuedAt - b.issuedAt || a.number - b.number);
+    const events = [...(await this.ctx.storage.list({ prefix:'evt:' })).values()].sort((a,b) => a.seq - b.seq);
+    this.newEvents = [];
+    this.addEvent('03', now);
+    const chain = verifyChain(invoices);
+    if (!chain.ok) this.addEvent('04', now, `Cadena rota en ${chain.at}`);
+    this.addEvent('05', now);
+    const evChain = verifyEventChain(events);
+    if (!evChain.ok) this.addEvent('06', now, `Cadena de eventos rota en ${evChain.at}`);
+    const sif = this.state.sif;
+    this.addEvent('10', now, summaryText(sif.counts, sif.invoicesSince));
+    sif.counts = {}; sif.invoicesSince = 0; sif.lastSummaryAt = now;
+    const entries = { state:this.state }; for (const ev of this.newEvents) entries[`evt:${ev.id}`] = ev; this.newEvents = [];
+    await this.ctx.storage.put(entries);
+    await this.signPending();
+  }
+  // Firma XAdES de los registros pendientes con el certificado del restaurante
+  // (binding XADES, solo en el servidor del local).
+  async signPending() {
+    const sif = this.state.sif;
+    if (!sif?.queue?.length || this.signing) return;
+    if (!this.env?.XADES?.sign) {
+      sif.lastError = 'Falta el certificado del restaurante para firmar los registros (Configuración → Hardware e impresoras → Conexión con la nube y AEAT).';
+      await this.ctx.storage.put('state', this.state); this.broadcast(); return;
+    }
+    this.signing = true;
+    try {
+      const keys = sif.queue.slice(0, 200);
+      const stored = await this.ctx.storage.get(keys);
+      const updates = {}, done = new Set();
+      for (const key of keys) {
+        const rec = stored.get(key);
+        if (!rec) { done.add(key); continue; }
+        try {
+          if (key.startsWith('inv:')) {
+            rec.verifactu = { ...rec.verifactu, firmado:await this.env.XADES.sign(registroAltaFirmable(rec, this.sifOpts()), { now:rec.issuedAt }), estado:'firmado' };
+            this.state.invoices = (this.state.invoices || []).map(inv => inv.numSerie === rec.numSerie ? { ...inv, verifactu:{ ...inv.verifactu, estado:'firmado' } } : inv);
+          } else {
+            rec.firmado = await this.env.XADES.sign(eventXml(rec), { now:rec.at }); rec.estado = 'firmado';
+          }
+          updates[key] = rec; done.add(key); sif.signed = (sif.signed || 0) + 1;
+        } catch (error) { sif.lastError = `No se pudo firmar ${key.slice(4)}: ${error.message}`; break; }
+      }
+      sif.queue = sif.queue.filter(k => !done.has(k));
+      if (done.size && sif.queue.length === 0) sif.lastError = '';
+      await this.ctx.storage.put({ state:this.state, ...updates });
+      this.broadcast();
+    } finally { this.signing = false; }
   }
   async submitPending() {
     if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused || (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL)) return { ok:true, sent:0 };
@@ -859,7 +977,14 @@ export class RestaurantRoom {
     this.state.vfLast = { huella:invoice.verifactu.huella, numSerie:invoice.numSerie, fecha:invoice.fecha };
     this.state.invoices = [invoice, ...(this.state.invoices || [])].slice(0, 40);
     (this.newInvoices || (this.newInvoices = [])).push(invoice);
-    (this.state.vfQueue || (this.state.vfQueue = [])).push(invoice.numSerie);
+    if (invoice.verifactu.modo === 'noverifactu') {
+      // Sin remisión: no se envía; el registro se firma con el certificado del restaurante.
+      this.state.sif.queue.push(`inv:${invoice.numSerie}`);
+      this.state.sif.invoicesSince = (this.state.sif.invoicesSince || 0) + 1;
+    } else {
+      (this.state.vfQueue || (this.state.vfQueue = [])).push(invoice.numSerie);
+      this.state.vfYear = madridYear(now);
+    }
     this.lastInvoice = invoice;
     return null;
   }

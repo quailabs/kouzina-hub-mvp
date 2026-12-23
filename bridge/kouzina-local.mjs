@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isOffSubnet, joinPrinterNetwork } from './netjoin.mjs';
+import { createXadesSigner } from './xades.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
 export const VERSION = '2.0.0';
@@ -142,7 +143,11 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   };
   const sockets = new Set();
   const env = {};
-  if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) env.AEAT_CERT = createAeatFetcher(config.aeat);
+  if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) {
+    env.AEAT_CERT = createAeatFetcher(config.aeat);
+    // El mismo certificado del restaurante firma los registros en la modalidad sin remisión.
+    env.XADES = createXadesSigner(config.aeat, p => fs.readFileSync(p));
+  }
   if (config.aeat?.certType) env.AEAT_CERT_TYPE = config.aeat.certType;
   if (config.producer?.nif) env.KOUZINA_PRODUCER_NIF = config.producer.nif;
   if (config.producer?.name) env.KOUZINA_PRODUCER_NAME = config.producer.name;
