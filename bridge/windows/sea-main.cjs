@@ -164,7 +164,21 @@ async function install() {
   for (const old of ['Kouzina Print Bridge.cmd']) { try { fs.unlinkSync(path.join(STARTUP, old)); } catch (_) {} }
   // Si el servidor se cae, se vuelve a arrancar a los 5 segundos.
   // Mientras el instalador está parando la copia antigua (archivo «detener»), no relanza.
-  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\nif exist "${STOP}" exit /b 0\r\n"${EXE}" --servidor\r\nif not "%errorlevel%"=="0" (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
+  // Si el servidor se cae, se relanza: a los 10 s las dos primeras veces, luego cada
+  // 2 minutos, y tras 8 caídas seguidas se para (el motivo queda en kouzina-local.log).
+  fs.writeFileSync(RUNNER, [
+    '@echo off', 'title Kouzina Local', 'set n=0', ':loop',
+    `if exist "${STOP}" exit /b 0`,
+    `if not exist "${EXE}" exit /b 0`,
+    `"${EXE}" --servidor`,
+    'set rc=%errorlevel%',
+    'if "%rc%"=="0" exit /b 0',
+    'set /a n+=1',
+    `echo %date% %time% El servidor se detuvo con codigo %rc%, caida %n% de 8>> "${LOG}"`,
+    `if %n% geq 8 echo %date% %time% Demasiadas caidas seguidas: no se relanza hasta reiniciar el ordenador.>> "${LOG}"`,
+    'if %n% geq 8 exit /b 1',
+    'if %n% geq 3 (timeout /t 120 /nobreak >nul) else (timeout /t 10 /nobreak >nul)',
+    'goto loop', ''].join('\r\n'));
   fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min cmd /d /c "${RUNNER}"\r\n`);
   firewall();
   try { fs.unlinkSync(STOP); } catch (_) {}
