@@ -301,7 +301,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const url = new URL(req.url, 'http://local');
     try {
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
-      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
         if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
         
@@ -432,7 +432,7 @@ export async function main(argv = process.argv) {
   const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
   config.port = port;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
-  console.log(`Kouzina Local ${VERSION} · local "${config.shop}"`);
+  console.log(`Kouzina Local ${VERSION}${process.env.KOUZINA_BUILD ? ` (compilación ${process.env.KOUZINA_BUILD})` : ''} · local "${config.shop}"`);
   console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
   for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
   console.log(`  Código de vinculación (Print Bridge): ${config.token}`);

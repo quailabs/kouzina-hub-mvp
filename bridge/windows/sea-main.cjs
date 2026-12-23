@@ -17,7 +17,10 @@ const manifest = JSON.parse(sea.getAsset('manifest.json', 'utf8'));
 const isWin = process.platform === 'win32';
 const HOME = process.env.KOUZINA_INSTALL_DIR || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'KouzinaLocal');
 const CODE = path.join(HOME, `v${manifest.version}-${manifest.hash.slice(0, 8)}`);
-const EXE = path.join(HOME, 'KouzinaLocal.exe');
+// Cada compilación se instala con su propio nombre: actualizar nunca tiene que
+// sobrescribir un .exe que Windows tenga bloqueado.
+const BUILD = manifest.hash.slice(0, 8);
+const EXE = path.join(HOME, `KouzinaLocal-${BUILD}.exe`);
 const PID = path.join(HOME, 'kouzina-local.pid');
 const STARTUP = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
 const STARTUP_CMD = path.join(STARTUP, 'Kouzina Local.cmd');
@@ -57,9 +60,35 @@ async function stopRunning() {
     run('taskkill', ['/FI', 'WINDOWTITLE eq Kouzina Print Bridge*', ...notMe, '/T', '/F']);
     // El servidor en segundo plano no siempre tiene ventana con ese título: se para
     // también por nombre de programa (todas las copias de KouzinaLocal.exe menos esta).
-    run('taskkill', ['/IM', 'KouzinaLocal.exe', ...notMe, '/T', '/F']);
+    // Los bucles de arranque de versiones anteriores (no conocen «detener») y todas
+    // las copias de KouzinaLocal*.exe, se llamen como se llamen, menos esta.
+    run('powershell', ['-NoProfile', '-Command', killScript()]);
   }
   await sleep(1500);
+  // Si sigue respondiendo, el servidor antiguo corre como administrador: se pide permiso.
+  if (isWin && await serverUp()) {
+    console.log('  Windows pedirá permiso para cerrar la versión anterior de Kouzina Local. Acepta.');
+    run('powershell', ['-NoProfile', '-Command', `Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','${Buffer.from(killScript(), 'utf16le').toString('base64')}'`]);
+    await sleep(1500);
+  }
+}
+
+function killScript() {
+  return `$me = ${process.pid}; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $me -and (`
+    + `($_.Name -like 'KouzinaLocal*.exe') -or `
+    + `($_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*arrancar-servidor*') -or `
+    + `($_.Name -eq 'cmd.exe' -and $_.CommandLine -like '*KouzinaLocal*--servidor*') -or `
+    + `($_.Name -eq 'node.exe' -and $_.CommandLine -like '*kouzina-*.mjs*')) } | `
+    + `ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+}
+
+const serverUp = () => fetch('http://127.0.0.1:9101/api/hub/info', { signal: AbortSignal.timeout(1500) }).then(r => r.ok, () => false);
+
+// Borra los .exe de versiones anteriores (si alguno sigue bloqueado, se queda para la próxima).
+function cleanOldExes() {
+  for (const name of fs.readdirSync(HOME)) {
+    if (/^KouzinaLocal.*\.exe$/i.test(name) && name.toLowerCase() !== path.basename(EXE).toLowerCase()) { try { fs.unlinkSync(path.join(HOME, name)); } catch (_) {} }
+  }
 }
 
 // Todo lo que escribe el servidor queda también en kouzina-local.log (la ventana
@@ -79,6 +108,7 @@ async function serve() {
   logToFile();
   fs.writeFileSync(PID, String(process.pid));
   process.title = 'Kouzina Local';
+  process.env.KOUZINA_BUILD = BUILD;
   const local = loadLocal();
   try {
     await local.main(process.argv);
@@ -101,7 +131,7 @@ async function copyExe() {
   for (let i = 0; ; i++) {
     try { fs.copyFileSync(process.execPath, EXE); return; }
     catch (error) {
-      if (i === 5 && isWin) run('taskkill', ['/IM', 'KouzinaLocal.exe', '/FI', `PID ne ${process.pid}`, '/T', '/F']);
+      if (i === 5 && isWin) run('powershell', ['-NoProfile', '-Command', killScript()]);
       if (i >= 19 || !['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
         throw new Error(`No se pudo actualizar ${EXE} porque está en uso. Cierra todas las ventanas de Kouzina Local (o reinicia el ordenador) y vuelve a abrir este archivo.`);
       }
@@ -122,7 +152,7 @@ function fail(error) {
 
 async function install() {
   console.log('\n ==============================================');
-  console.log(`   Kouzina Local ${manifest.version} - servidor del local`);
+  console.log(`   Kouzina Local ${manifest.version} (compilación ${BUILD}) - servidor del local`);
   console.log('   (TPV sin internet + impresoras + cajón)');
   console.log(' ==============================================\n');
   await stopRunning();
@@ -144,8 +174,9 @@ async function install() {
   let up = false;
   for (let i = 0; i < 15 && !up; i++) {
     await sleep(1000);
-    up = await fetch('http://127.0.0.1:9101/api/hub/info').then(r => r.ok, () => false);
+    up = await fetch('http://127.0.0.1:9101/api/hub/info').then(r => r.ok ? r.json() : null, () => null).then(info => info?.build === BUILD);
   }
+  if (up) cleanOldExes();
   console.log(up
     ? ' Kouzina Local está instalado y funcionando. Arranca solo al encender el ordenador.\n'
     : ` Kouzina Local está instalado, pero aún no responde. Reinicia el ordenador y vuelve a abrir\n http://127.0.0.1:9101. Si sigue sin abrir, mira el registro:\n   ${LOG}\n`);

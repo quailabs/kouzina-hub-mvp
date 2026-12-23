@@ -23,8 +23,8 @@ Impresoras admitidas:
    - Windows pedirá permiso una vez para abrir el puerto 9101 a las tablets: acéptalo.
    - Lo deja arrancado y configurado para que se inicie solo al encender el ordenador.
    - Muestra la dirección que deben abrir las tablets y abre Kouzina en el navegador.
-   - Para actualizar, ejecuta el `KouzinaLocal.exe` nuevo: para el anterior y lo sustituye. Los datos se conservan.
-   - Para quitar el arranque automático: `"%LOCALAPPDATA%\KouzinaLocal\KouzinaLocal.exe" --desinstalar`.
+   - Para actualizar, ejecuta el `KouzinaLocal.exe` nuevo: cierra la versión anterior (aunque siga en segundo plano) y se instala junto a ella con su propio nombre (`KouzinaLocal-<compilación>.exe`), así nunca choca con un archivo en uso. La ventana muestra la compilación para saber qué versión corre. Los datos se conservan.
+   - Para quitar el arranque automático: `KouzinaLocal.exe --desinstalar` (con el mismo archivo descargado).
    - Alternativa sin .exe: descomprime el zip y haz doble clic en `windows\INSTALAR.cmd` (instala Node.js si falta).
 3. En ese ordenador, en Kouzina (`http://127.0.0.1:9101`) → Owner → **Hardware e impresoras**:
    1. Pulsa **🖨 Impresoras de este ordenador (USB)** o **🔎 Buscar impresoras de red** y asigna cada impresora a Caja, Cocina o Barra con un clic.
