@@ -134,7 +134,7 @@ async function install() {
   for (const old of ['Kouzina Print Bridge.cmd']) { try { fs.unlinkSync(path.join(STARTUP, old)); } catch (_) {} }
   // Si el servidor se cae, se vuelve a arrancar a los 5 segundos.
   // Mientras el instalador está parando la copia antigua (archivo «detener»), no relanza.
-  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\nif exist "${STOP}" exit /b 0\r\n"${EXE}" --servidor\r\nif errorlevel 1 (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
+  fs.writeFileSync(RUNNER, `@echo off\r\ntitle Kouzina Local\r\n:loop\r\nif exist "${STOP}" exit /b 0\r\n"${EXE}" --servidor\r\nif not "%errorlevel%"=="0" (\r\n  timeout /t 5 /nobreak >nul\r\n  goto loop\r\n)\r\n`);
   fs.writeFileSync(STARTUP_CMD, `@echo off\r\nstart "Kouzina Local" /min cmd /d /c "${RUNNER}"\r\n`);
   firewall();
   try { fs.unlinkSync(STOP); } catch (_) {}
