@@ -8,6 +8,7 @@
   const L = {};
   let ctx = null;            // { shop, getState, toast, showModal, closeModal, esc, base }  base = URL pública (nube) para QR e imágenes
   let status = null;         // /api/loyalty/status
+  let statusError = '';      // por qué no se pudo leer (p. ej. servidor del local sin nube)
   let members = null;
   let lookup = null;         // tarjeta abierta en el modal de sellado
   let busy = false;
@@ -247,6 +248,7 @@
       <div class="page-head"><div><div class="page-kicker">Marketing</div><h1 class="page-title">Tarjeta de fidelidad</h1><p class="page-subtitle">La tarjeta de los ${cfg.stampsRequired} sellos en el móvil del cliente, en Apple Wallet y Google Wallet. Sin app y sin tarjetas de papel. Desde aquí envías avisos de ofertas a todos los que la tienen.</p></div>
       <div class="head-actions"><button class="btn" data-action="loy-open-stamp">⭐ Sellar tarjeta</button><button class="btn btn-primary" data-action="loy-qr">▦ QR para que se apunten</button></div></div>
       <div class="summary-grid">${[['Clientes', st.members || 0], ['Sellos puestos', st.stamps || 0], ['Premios ganados', st.rewards || 0], ['Premios canjeados', st.redeemed || 0]].map(([k, v]) => `<div class="summary-card"><div><span>${k}</span><strong>${v}</strong></div></div>`).join('')}</div>
+      ${statusError ? `<div class="inline-note">⚠️ <span>${esc(statusError)} ${/nube/i.test(statusError) ? 'En el ordenador del servidor: <strong>Configuración → Hardware e impresoras → Conexión con la nube y AEAT</strong>, pon la dirección de la nube y la clave de sincronización, guarda y reinicia Kouzina Local.' : ''}</span></div>` : ''}
       <div class="loy-admin">
         <section class="panel"><h3 style="margin-top:0">Programa</h3>
           <label class="checkbox-line"><input id="loyEnabled" type="checkbox" ${cfg.enabled ? 'checked' : ''}> Tarjeta activa (los clientes pueden apuntarse)</label>
@@ -279,7 +281,7 @@
       <section class="panel"><div class="detail-row"><h3 style="margin:0">Clientes</h3><button class="btn btn-small" data-action="loy-members">${members ? '↻ Actualizar' : 'Ver clientes'}</button></div>
         ${members ? (members.length ? `<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Cliente</th><th>Código</th><th>Sellos</th><th>Último sello</th><th>Premios</th><th>Wallet</th></tr></thead><tbody>${members.map(m => `<tr><td>${esc(m.name)}</td><td>${esc(m.serial)}</td><td>${m.stamps} / ${m.stampsRequired}</td><td>${m.stampLog?.length ? esc(fmt(m.stampLog[m.stampLog.length - 1])) : '—'}</td><td>${m.rewardsAvailable} pend. · ${m.rewardsRedeemed} canj.</td><td>${m.wallet.apple ? 'Apple ' : ''}${m.wallet.google ? 'Google' : ''}${!m.wallet.apple && !m.wallet.google ? 'Web' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">Todavía no se ha apuntado nadie.</div>') : ''}
       </section>`;
-    if (!status) { try { status = await call('status'); L.renderMarketing(main); } catch (_) {} }
+    if (!status && !statusError) { try { status = await call('status'); } catch (e) { statusError = e.message || 'No se pudo conectar con la tarjeta de fidelidad'; } L.renderMarketing(main); }
   };
 
   // ───────────── eventos ─────────────
