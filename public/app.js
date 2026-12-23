@@ -892,7 +892,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   // --- Facturación VERI*FACTU (vista Owner) --------------------------------
   // La factura se emite siempre en el servidor (Durable Object), que numera y
   // encadena las huellas. Aquí solo se configura, se consulta y se imprime.
-  const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)' };
+  const VF_STATUS = { pendiente:'Pendiente de remisión', aceptado:'Aceptada por la AEAT', aceptado_errores:'Aceptada con errores', rechazado:'Rechazada por la AEAT (requiere subsanación)', sin_firmar:'Registrada, pendiente de firma', firmado:'Registrada y firmada (sin remisión)' };
   function printInvoice(invoice, { interactive = true } = {}) {
     return sendToStation('cash', invoiceTicket(invoice), { interactive, silent:!interactive });
   }
@@ -913,9 +913,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const invoices = state.invoices || [];
     const locked = Boolean(state.vfLast);
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Edición Owner · Fiscal</div><h1 class="page-title">Facturación VERI*FACTU</h1><p class="page-subtitle">Factura simplificada con huella encadenada y QR tributario en cada cobro.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-fiscal">Guardar datos fiscales</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Fiscal</div><h1 class="page-title">Facturación</h1><p class="page-subtitle">Factura simplificada con huella encadenada y QR tributario en cada cobro${f.mode === 'noverifactu' ? ', sin remisión a la AEAT' : ', con remisión VERI*FACTU'}.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="save-fiscal">Guardar datos fiscales</button></div></div>
       ${f.entorno === 'produccion' ? '' : '<div class="inline-note">⚠️ <span><strong>Entorno de pruebas.</strong> Los tiques llevan el QR del entorno de pruebas de la AEAT y la marca "ENTORNO DE PRUEBAS". No uses este modo con clientes reales.</span></div>'}
-      ${renderAeatStatus()}
+      ${f.mode === 'noverifactu' ? renderSifStatus() : renderAeatStatus()}
       <div class="owner-layout">
         <section class="panel"><h2>Datos del emisor</h2>
           <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
@@ -925,6 +925,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <div class="form-field"><label for="fiscalAddress">Dirección</label><input id="fiscalAddress" value="${esc(f.address||'')}" placeholder="Calle, número, CP, localidad"></div>
           <div class="form-row"><div class="form-field"><label for="fiscalSeries">Serie</label><input id="fiscalSeries" value="${esc(f.series||'T')}" maxlength="10"></div>
           <div class="form-field"><label for="fiscalVat">IVA por defecto</label><select id="fiscalVat">${[10,21,4,5,0].map(r=>`<option value="${r}" ${Number(f.defaultVatRate??10)===r?'selected':''}>${r} %${r===10?' · hostelería':''}</option>`).join('')}</select></div></div>
+          <div class="form-field"><label for="fiscalMode">Modalidad</label><select id="fiscalMode"><option value="verifactu" ${f.mode!=='noverifactu'?'selected':''}>VERI*FACTU: se envía cada factura a la AEAT</option><option value="noverifactu" ${f.mode==='noverifactu'?'selected':''}>Sin remisión: no se envía; cada registro se firma en el local</option></select><span class="mod-label">Sin remisión el tique no lleva «Factura verificable / VERI*FACTU», pero sí el QR (obligatorio). Hace falta el certificado del restaurante en el servidor del local. Si este año ya has emitido en VERI*FACTU, no puedes pasar a sin remisión hasta el 1 de enero.</span></div>
           <div class="form-field"><label for="fiscalEnv">Entorno</label><select id="fiscalEnv"><option value="pruebas" ${f.entorno!=='produccion'?'selected':''}>Pruebas (AEAT preproducción)</option><option value="produccion" ${f.entorno==='produccion'?'selected':''}>Producción</option></select></div>
           <p class="management-footnote">El IVA se aplica con precios IVA incluido. Si un producto lleva otro tipo, indícalo en su ficha de carta (campo IVA).</p>
         </section>
@@ -933,6 +934,16 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <div class="modal-actions"><a class="btn btn-small" href="/api/invoices?shop=${encodeURIComponent(shop)}" target="_blank" rel="noopener">Exportar registro completo (JSON)</a></div>
         </section>
       </div>`;
+  }
+  function renderSifStatus() {
+    const sif = state.sif || {};
+    const pending = (sif.queue || []).length;
+    const tone = sif.lastError ? 'background:#fdecea' : '';
+    const next = sif.lastSummaryAt ? new Date(Number(sif.lastSummaryAt) + 6 * 3600 * 1000).toLocaleString('es-ES', { hour:'2-digit', minute:'2-digit', day:'2-digit', month:'2-digit' }) : '—';
+    return `<div class="inline-note" style="${tone}"><span><strong>Sin remisión (no VERI*FACTU):</strong> ${Number(sif.signed || 0)} registro(s) firmados, ${pending} pendiente(s) de firma. Registro de eventos: ${Number(sif.seq || 0)} evento(s); próximo resumen ${esc(next)}.
+      ${sif.lastError ? `<br>Atención: ${esc(sif.lastError)}` : ''}</span>
+      <a class="btn btn-small" href="/api/sif/export?type=registros&shop=${encodeURIComponent(shop)}">Exportar registros</a>
+      <a class="btn btn-small" href="/api/sif/export?type=eventos&shop=${encodeURIComponent(shop)}">Exportar eventos</a></div>`;
   }
   function renderAeatStatus() {
     const flow = state.vfFlow || {}, queue = state.vfQueue || [];
@@ -948,8 +959,10 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const patch = {
       enabled: $('#fiscalEnabled')?.checked === true,
       legalName: $('#fiscalLegal')?.value || '', tradeName: $('#fiscalTrade')?.value || '', address: $('#fiscalAddress')?.value || '',
-      series: $('#fiscalSeries')?.value || 'T', defaultVatRate: Number($('#fiscalVat')?.value || 10), entorno: $('#fiscalEnv')?.value || 'pruebas'
+      series: $('#fiscalSeries')?.value || 'T', defaultVatRate: Number($('#fiscalVat')?.value || 10), entorno: $('#fiscalEnv')?.value || 'pruebas',
+      mode: $('#fiscalMode')?.value === 'noverifactu' ? 'noverifactu' : 'verifactu'
     };
+    if (patch.mode === 'verifactu' && state.fiscal?.mode === 'noverifactu' && !confirm('Vas a pasar a VERI*FACTU: desde ahora cada factura se enviará a la AEAT y no podrás volver a «sin remisión» hasta el 1 de enero. ¿Continuar?')) return;
     if (!state.vfLast) patch.nif = $('#fiscalNif')?.value || '';
     if (patch.entorno === 'produccion' && state.fiscal?.entorno !== 'produccion' && !confirm('Vas a pasar a PRODUCCIÓN: las facturas tendrán validez fiscal y no se podrá volver a pruebas. ¿Continuar?')) return;
     if (offline) { toast('Los datos fiscales solo se pueden cambiar con conexión.', true); return; }

@@ -17,7 +17,7 @@ kz_copy_dir() { # origen destino
 kz_copy_files() { # destino
   dest="$1"
   mkdir -p "$dest"
-  cp "$KZ_SRC/kouzina-local.mjs" "$KZ_SRC/kouzina-print-bridge.mjs" "$KZ_SRC/netjoin.mjs" "$dest/"
+  cp "$KZ_SRC/kouzina-local.mjs" "$KZ_SRC/kouzina-print-bridge.mjs" "$KZ_SRC/netjoin.mjs" "$KZ_SRC/xades.mjs" "$dest/"
   [ -f "$KZ_SRC/linux/conectar-impresora.sh" ] && cp "$KZ_SRC/linux/conectar-impresora.sh" "$dest/"
   if [ -d "$KZ_SRC/app" ]; then kz_copy_dir "$KZ_SRC/app" "$dest/app"; else kz_copy_dir "$KZ_SRC/../public" "$dest/app"; fi
   if [ -d "$KZ_SRC/src" ]; then kz_copy_dir "$KZ_SRC/src" "$dest/src"; else kz_copy_dir "$KZ_SRC/../src" "$dest/src"; fi

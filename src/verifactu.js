@@ -82,12 +82,13 @@ export function huellaAnulacionInput(r) {
 }
 
 // --- QR de cotejo ---------------------------------------------------------
+// En la modalidad sin remisión (no VERI*FACTU) el QR apunta a ValidarQRNoVerifactu.
 const QR_BASE = {
   pruebas: 'https://prewww2.aeat.es/wlpl/TIKE-CONT/ValidarQR',
   produccion: 'https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR'
 };
-export function qrUrl({ nif, numSerie, fecha, importeTotal, entorno }) {
-  const base = QR_BASE[entorno] || QR_BASE.pruebas;
+export function qrUrl({ nif, numSerie, fecha, importeTotal, entorno, modo = 'verifactu' }) {
+  const base = (QR_BASE[entorno] || QR_BASE.pruebas) + (modo === 'noverifactu' ? 'NoVerifactu' : '');
   return `${base}?nif=${encodeURIComponent(nif)}&numserie=${encodeURIComponent(numSerie)}&fecha=${fecha}&importe=${importeTotal}`;
 }
 
@@ -103,6 +104,7 @@ export function normalizeFiscal(input = {}, previous = {}) {
   f.defaultVatRate = [0, 4, 5, 10, 21].includes(Number(f.defaultVatRate)) ? Number(f.defaultVatRate) : 10;
   f.entorno = f.entorno === 'produccion' ? 'produccion' : 'pruebas';
   f.enabled = f.enabled === true;
+  f.mode = f.mode === 'noverifactu' ? 'noverifactu' : 'verifactu';
   return f;
 }
 // Destinatario de una factura completa (F1): NIF español (con su letra) o,
@@ -201,9 +203,9 @@ export function createSimplifiedInvoice({ fiscal, number, now, lines, method, ta
     verifactu: {
       tipoRegistro: 'alta', fechaHoraHusoGenRegistro: ts, primerRegistro: !prev,
       registroAnterior: prev ? { numSerie: prev.numSerie, fecha: prev.fecha, huella: prev.huella } : null,
-      huella: huellaAlta(record), entorno: fiscal.entorno,
-      qr: qrUrl({ nif: fiscal.nif, numSerie, fecha, importeTotal, entorno: fiscal.entorno }),
-      estado: 'pendiente', intentos: 0, sistema: { ...SYSTEM_INFO }
+      huella: huellaAlta(record), entorno: fiscal.entorno, modo: fiscal.mode === 'noverifactu' ? 'noverifactu' : 'verifactu',
+      qr: qrUrl({ nif: fiscal.nif, numSerie, fecha, importeTotal, entorno: fiscal.entorno, modo: fiscal.mode }),
+      estado: fiscal.mode === 'noverifactu' ? 'sin_firmar' : 'pendiente', intentos: 0, sistema: { ...SYSTEM_INFO }
     }
   };
 }
