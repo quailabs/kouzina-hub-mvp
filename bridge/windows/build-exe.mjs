@@ -34,10 +34,13 @@ const add = (name, abs) => { assets[name] = abs; files.push(name); };
 add('kouzina-local.mjs', path.join(ROOT, 'bridge', 'kouzina-local.mjs'));
 add('kouzina-print-bridge.mjs', path.join(ROOT, 'bridge', 'kouzina-print-bridge.mjs'));
 add('netjoin.mjs', path.join(ROOT, 'bridge', 'netjoin.mjs'));
+add('xades.mjs', path.join(ROOT, 'bridge', 'xades.mjs'));
 for (const f of walk(path.join(ROOT, 'public'))) add(`app/${f}`, path.join(ROOT, 'public', f));
 for (const f of walk(path.join(ROOT, 'src'))) add(`src/${f}`, path.join(ROOT, 'src', f));
 const hash = crypto.createHash('sha256');
 for (const name of files) hash.update(name).update(fs.readFileSync(assets[name]));
+// El instalador también cuenta: cada cambio suyo es una compilación distinta.
+hash.update(fs.readFileSync(path.join(ROOT, 'bridge', 'windows', 'sea-main.cjs')));
 const version = (fs.readFileSync(assets['kouzina-local.mjs'], 'utf8').match(/export const VERSION = '([^']+)'/) || [])[1] || '0';
 const manifestPath = path.join(WORK, 'manifest.json');
 fs.writeFileSync(manifestPath, JSON.stringify({ version, hash: hash.digest('hex'), files }));

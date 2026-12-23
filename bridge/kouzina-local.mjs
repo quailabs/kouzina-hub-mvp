@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isOffSubnet, joinPrinterNetwork } from './netjoin.mjs';
+import { createXadesSigner } from './xades.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
 export const VERSION = '2.0.0';
@@ -142,7 +143,11 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   };
   const sockets = new Set();
   const env = {};
-  if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) env.AEAT_CERT = createAeatFetcher(config.aeat);
+  if (config.aeat?.pfxPath && fs.existsSync(config.aeat.pfxPath)) {
+    env.AEAT_CERT = createAeatFetcher(config.aeat);
+    // El mismo certificado del restaurante firma los registros en la modalidad sin remisión.
+    env.XADES = createXadesSigner(config.aeat, p => fs.readFileSync(p));
+  }
   if (config.aeat?.certType) env.AEAT_CERT_TYPE = config.aeat.certType;
   if (config.producer?.nif) env.KOUZINA_PRODUCER_NIF = config.producer.nif;
   if (config.producer?.name) env.KOUZINA_PRODUCER_NAME = config.producer.name;
@@ -255,11 +260,14 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function syncOnce() {
     if (!config.cloudUrl || !config.hubSecret || syncing) return;
     syncing = true;
-    // Admite https://usuario:clave@host para nubes protegidas con contraseña (staging).
-    const cloud = new URL(config.cloudUrl), auth = cloud.username ? 'Basic ' + Buffer.from(`${decodeURIComponent(cloud.username)}:${decodeURIComponent(cloud.password)}`).toString('base64') : '';
-    cloud.username = ''; cloud.password = '';
-    const base = cloud.toString().replace(/\/$/, ''), q = `shop=${encodeURIComponent(config.shop)}`, headers = { 'x-kouzina-hub': config.hubSecret, 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) };
     try {
+      // Admite https://usuario:clave@host para nubes protegidas con contraseña (staging).
+      // Una dirección mal escrita no debe tumbar el servidor: se queda como error de la nube.
+      let cloud;
+      try { cloud = new URL(normalizeCloudUrl(config.cloudUrl)); } catch (_) { throw new Error('la dirección de la nube no es válida (revisa Conexión con la nube)'); }
+      const auth = cloud.username ? 'Basic ' + Buffer.from(`${safeDecode(cloud.username)}:${safeDecode(cloud.password)}`).toString('base64') : '';
+      cloud.username = ''; cloud.password = '';
+      const base = cloud.toString().replace(/\/$/, ''), q = `shop=${encodeURIComponent(config.shop)}`, headers = { 'x-kouzina-hub': config.hubSecret, 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) };
       if (!(await storage.get('__adopted'))) await adoptCloud(base, q, headers);
       const inboxRes = await cloudFetch(`${base}/api/hub/inbox?${q}`, { headers, signal: AbortSignal.timeout(8000) });
       if (!inboxRes.ok) throw new Error(`nube ${inboxRes.status}`);
@@ -293,7 +301,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const url = new URL(req.url, 'http://local');
     try {
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
-      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
         if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
         
@@ -352,7 +360,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         let body; if (!['GET', 'HEAD'].includes(req.method)) { const parts = []; let size = 0; for await (const c of req) { size += c.length; if (size > 3e6) throw new Error('demasiado grande'); parts.push(c); } body = Buffer.concat(parts); }
         const headers = {}; for (const h of ['content-type', 'x-loyalty-pin']) if (req.headers[h]) headers[h] = req.headers[h];
         // Nube protegida con contraseña (staging): sellar, canjear y Marketing la necesitan.
-        try { const c = new URL(config.cloudUrl); if (c.username) headers.authorization = 'Basic ' + Buffer.from(`${decodeURIComponent(c.username)}:${decodeURIComponent(c.password)}`).toString('base64'); } catch (_) {}
+        try { const c = new URL(normalizeCloudUrl(config.cloudUrl)); if (c.username) headers.authorization = 'Basic ' + Buffer.from(`${safeDecode(c.username)}:${safeDecode(c.password)}`).toString('base64'); } catch (_) {}
         const r = await cloudFetch(new URL(url.pathname + url.search, cloud).toString(), { method: req.method, headers, body, signal: AbortSignal.timeout(20000) });
         if (r.status === 401 && r.headers.get('www-authenticate')) return jsonReply(res, 502, { error: headers.authorization ? 'La nube rechazó el usuario y la contraseña de staging. Revisa la dirección de la nube en Kouzina Local.' : 'La nube pide usuario y contraseña. En Kouzina Local pon la dirección de la nube como https://usuario:contraseña@…' });
         res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
@@ -390,7 +398,13 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   return { server, room, status, syncOnce, applyAction, printToStation, storage, saveHardware, loadHardware, joinOffSubnetPrinters };
 }
 
-function publicCloudUrlOf(raw) { try { const u = new URL(raw); u.username = ''; u.password = ''; return u.toString().replace(/\/$/, ''); } catch (_) { return ''; } }
+// «kh.quailabs.tech» o «usuario:clave@kh.quailabs.tech» sin https:// también valen.
+export function normalizeCloudUrl(raw) {
+  const v = String(raw || '').trim();
+  return !v || /^https?:\/\//i.test(v) ? v : `https://${v}`;
+}
+function safeDecode(v) { try { return decodeURIComponent(v); } catch (_) { return v; } }
+function publicCloudUrlOf(raw) { try { const u = new URL(normalizeCloudUrl(raw)); u.username = ''; u.password = ''; return u.toString().replace(/\/$/, ''); } catch (_) { return ''; } }
 
 export function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter(i => i && (i.family === 'IPv4' || i.family === 4) && !i.internal && isPrivateIPv4(i.address)).map(i => i.address);
@@ -408,6 +422,8 @@ export async function main(argv = process.argv) {
     if (!ips.length) console.log('   (no se detecta red local: conecta este ordenador al router o al wifi del local)');
     return null;
   }
+  // Un fallo puntual (red, impresora, nube) se anota y el servidor sigue en marcha.
+  process.on('unhandledRejection', error => console.error('Error no controlado:', error?.stack || error));
   const base = loadOrCreateConfig();
   const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
   const dataDir = process.env.KOUZINA_DATA_DIR || path.join(os.homedir(), '.kouzina-local', config.shop);
@@ -416,7 +432,7 @@ export async function main(argv = process.argv) {
   const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
   config.port = port;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
-  console.log(`Kouzina Local ${VERSION} · local "${config.shop}"`);
+  console.log(`Kouzina Local ${VERSION}${process.env.KOUZINA_BUILD ? ` (compilación ${process.env.KOUZINA_BUILD})` : ''} · local "${config.shop}"`);
   console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
   for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
   console.log(`  Código de vinculación (Print Bridge): ${config.token}`);

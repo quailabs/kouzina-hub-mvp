@@ -32,6 +32,39 @@ jobs:
           $page = Invoke-WebRequest -UseBasicParsing 'http://127.0.0.1:9101/?shop=el-rincon'
           Stop-Process -Id $p.Id -Force
           if (-not $ok -or $page.StatusCode -ne 200) { throw 'Kouzina Local no respondió' }
+      - name: Actualizar sobre una versión antigua en marcha, en un usuario con espacios
+        shell: pwsh
+        run: |
+          $u = "$env:RUNNER_TEMP\JUAN CARLOS PRUEBA"
+          $env:LOCALAPPDATA = "$u\AppData\Local"; $env:APPDATA = "$u\AppData\Roaming"
+          $kz = "$env:LOCALAPPDATA\KouzinaLocal"
+          New-Item -ItemType Directory -Force -Path $kz, $env:APPDATA | Out-Null
+          Copy-Item dist\KouzinaLocal.exe "$u\KouzinaLocal.exe"
+          # Versión antigua: KouzinaLocal.exe fijo y un bucle que lo relanza siempre (no conoce «detener»).
+          Copy-Item dist\KouzinaLocal.exe "$kz\KouzinaLocal.exe"
+          Set-Content -Encoding ascii "$kz\arrancar-servidor.cmd" "@echo off`r`n:loop`r`n`"$kz\KouzinaLocal.exe`" --servidor`r`ntimeout /t 2 /nobreak >nul`r`ngoto loop"
+          Start-Process cmd -ArgumentList '/d', '/c', "`"$kz\arrancar-servidor.cmd`"" -WindowStyle Minimized
+          $ok = $false
+          for ($i = 0; $i -lt 20 -and -not $ok; $i++) { Start-Sleep 2; try { $ok = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info).StatusCode -eq 200 } catch {} }
+          if (-not $ok) { throw 'la versión antigua no arrancó' }
+          foreach ($n in 1, 2) {
+            $out = "`n" | & "$u\KouzinaLocal.exe" 2>&1 | Out-String
+            Write-Output "--- instalación $n"; Write-Output $out
+            if ($out -notmatch 'instalado y funcionando') { throw "la instalación $n no dejó el servidor nuevo funcionando" }
+          }
+          Start-Sleep 6
+          $procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'KouzinaLocal*' }
+          $procs | Format-Table ProcessId, ExecutablePath -AutoSize
+          if ($procs | Where-Object { $_.ExecutablePath -notlike '*KouzinaLocal-*.exe' }) { throw 'sigue en marcha la versión antigua' }
+          if (Test-Path "$kz\KouzinaLocal.exe") { throw 'no se borró el .exe antiguo' }
+          (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info).Content
+          # Si el servidor cae, el bucle de arranque lo vuelve a lanzar.
+          Get-Process KouzinaLocal* | Stop-Process -Force
+          $ok = $false
+          for ($i = 0; $i -lt 15 -and -not $ok; $i++) { Start-Sleep 2; try { $ok = (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9101/api/hub/info).StatusCode -eq 200 } catch {} }
+          if (-not $ok) { throw 'el servidor no volvió a arrancar solo' }
+          Get-Content "$kz\kouzina-local.log" -Tail 5
+          & "$u\KouzinaLocal.exe" --desinstalar
       - name: Comprobar que se une a la red de una impresora con IP de fábrica
         shell: pwsh
         run: |

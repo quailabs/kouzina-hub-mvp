@@ -99,3 +99,15 @@ La cadena de huellas y la numeración que ya genera Kouzina sirven para las dos 
 - [FAQ huella de la AEAT](https://sede.agenciatributaria.gob.es/Sede/iva/sistemas-informaticos-facturacion-verifactu/preguntas-frecuentes/huella-hash.html)
 - QR: [verifactu-sdk](https://eloi24.github.io/verifactu-sdk/guide/qr-code)
 - Proveedores: [comparativa de BeeL, que es parte interesada](https://beel.es/blog/comparativa-apis-verifactu)
+
+## Modalidad sin remisión (no VERI*FACTU)
+
+Se elige en Configuración → Facturación → Modalidad.
+
+- No se envía nada a la AEAT. El tique lleva el QR (`ValidarQRNoVerifactu`) pero no la leyenda «Factura verificable / VERI*FACTU».
+- Cada registro de alta se firma en el servidor del local con el certificado del restaurante (XAdES-EPES enveloped, política AGE `urn:oid:2.16.724.1.3.1.1.2.1.9`, RSA-SHA256, C14N 1.0). Ver `bridge/xades.mjs`; el lector de `.pfx` admite AES (PBES2), 3DES y RC2.
+- Registro de eventos encadenado y firmado (`src/sif.js`): 01 al empezar, 02 al volver a VERI*FACTU, 03/05 (y 04/06 si hay anomalías) y resumen 10 cada 6 horas de funcionamiento, 08/09 al exportar.
+- Exportación: `/api/sif/export?type=registros|eventos`.
+- Regla del año natural: si en el año ya hay facturas en VERI*FACTU, no se puede pasar a sin remisión hasta el 1 de enero.
+- `TipoUsoPosibleSoloVerifactu` pasa a `N`: la declaración responsable debe indicar que el sistema admite las dos modalidades.
+- Pendiente: validar el XML de eventos contra `EventosSIF.xsd` oficial (sin `DatosPropiosEvento`; el resumen va en `OtrosDatosEvento`).

@@ -20,13 +20,15 @@ export const AEAT_ENDPOINTS = {
   produccionSello: 'https://www10.agenciatributaria.gob.es/wlpl/TIKE-CONT/ws/SistemaFacturacion/VerifactuSOAP'
 };
 const NS_LR = 'https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroLR.xsd';
-const NS_INFO = 'https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroInformacion.xsd';
+export const NS_INFO = 'https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroInformacion.xsd';
 
 export const MAX_RECORDS_PER_SUBMISSION = 1000;
 export const INITIAL_WAIT_SECONDS = 60;
 
+// Solo & < > (y \r): así el texto ya está en forma canónica C14N y el mismo
+// XML sirve para firmar los registros en la modalidad no VERI*FACTU.
 export function xmlEscape(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;' }[c]));
+  return String(value ?? '').replace(/[&<>\r]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '\r':'&#xD;' }[c]));
 }
 const money = n => (Math.round(Number(n) * 100) / 100).toFixed(2);
 const el = (name, value) => `<sum1:${name}>${xmlEscape(value)}</sum1:${name}>`;
@@ -79,12 +81,18 @@ export function registroAltaXml(invoice, { producer, installationId }) {
       el('NombreRazon', producer.name) + el('NIF', producer.nif) +
       el('NombreSistemaInformatico', v.sistema?.name || 'Kouzina Hub') + el('IdSistemaInformatico', v.sistema?.id || 'KH') +
       el('Version', v.sistema?.version || '0.9.0') + el('NumeroInstalacion', installationId) +
-      el('TipoUsoPosibleSoloVerifactu', 'S') + el('TipoUsoPosibleMultiOT', 'N') + el('IndicadorMultiplesOT', 'N') +
+      el('TipoUsoPosibleSoloVerifactu', 'N') + el('TipoUsoPosibleMultiOT', 'N') + el('IndicadorMultiplesOT', 'N') +
     '</sum1:SistemaInformatico>' +
     el('FechaHoraHusoGenRegistro', v.fechaHoraHusoGenRegistro) +
     el('TipoHuella', '01') +             // SHA-256
     el('Huella', v.huella) +
     '</sum1:RegistroAlta></sum:RegistroFactura>';
+}
+
+// El registro de alta solo, como documento propio, listo para firmar (no VERI*FACTU).
+export function registroAltaFirmable(invoice, opts) {
+  const inner = registroAltaXml(invoice, opts).replace(/^<sum:RegistroFactura><sum1:RegistroAlta>/, '').replace(/<\/sum1:RegistroAlta><\/sum:RegistroFactura>$/, '');
+  return `<sum1:RegistroAlta xmlns:sum1="${NS_INFO}">${inner}</sum1:RegistroAlta>`;
 }
 
 export function buildSubmission(invoices, { obligado, producer, installationId }) {
