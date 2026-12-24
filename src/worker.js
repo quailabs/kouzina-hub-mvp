@@ -5,6 +5,7 @@ import { handleWhatsApp, handleAssistantTest } from './assistant.js';
 import { backofficeSummary } from './zina.js';
 import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfig, publicAiConfig } from './ai.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
+import { LovableLink } from './lovable-link.js';
 import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer, SYSTEM_INFO } from './verifactu.js';
 import { DEMO_MENU, DEMO_TABLES, DEMO_INVENTORY } from './demo.js';
 import { hubKeyValid } from './hub-key.js';
@@ -197,6 +198,7 @@ export class RestaurantRoom {
   constructor(ctx, env = {}) {
     this.ctx = ctx;
     this.env = env;
+    this.link = new LovableLink(this); // reservas e inventario de Lovable (docs/RESERVAS.md)
     this.ready = ctx.blockConcurrencyWhile(async () => {
       let state = await ctx.storage.get('state');
       if (!state) {
@@ -219,6 +221,7 @@ export class RestaurantRoom {
         const lastVf = (this.state.invoices || []).find(inv => (inv.verifactu?.modo || 'verifactu') === 'verifactu');
         if (lastVf && this.state.vfYear == null) this.state.vfYear = madridYear(lastVf.issuedAt);
       }
+      await this.link.load();
     });
   }
 
@@ -235,6 +238,7 @@ export class RestaurantRoom {
     if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
     if (url.pathname === '/api/backoffice' && request.method === 'GET') return json(backofficeSummary(this.state));
     if (url.pathname.startsWith('/api/ai/') && ['/api/ai/config','/api/ai/inventory','/api/ai/albaran','/api/ai/insights','/api/ai/zina'].includes(url.pathname)) return this.handleAi(request, url);
+    if (url.pathname === '/api/reservas' || url.pathname.startsWith('/api/reservas/')) return this.link.handle(request, url);
     if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
     if (url.pathname.startsWith('/api/loyalty/') || url.pathname.startsWith('/wallet/')) {
       const shop = url.pathname.startsWith('/wallet/') ? url.pathname.split('/')[2] : shopOf(url);
@@ -249,12 +253,19 @@ export class RestaurantRoom {
       const hubManaged = this.state.hub?.managed === true;
       if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
       this.newInvoices = []; this.newEvents = [];
+      this.link.begin();
       const snapshot = structuredClone(this.state);
       const error = this.apply(action);
+      if (error) this.link.begin();
       if (error) { this.state = snapshot; this.newInvoices = []; this.newEvents = []; return json({error},400); }
       // Estado y facturas nuevas se guardan en una sola escritura atómica: nunca
       // queda un cobro sin su registro de facturación ni al revés.
       const entries = { state:this.state };
+      if (this.link.active) {
+        this.link.afterAction(action, snapshot);
+        if (this.link.cacheDirty) { entries['link:cache'] = this.link.cache; this.link.cacheDirty = false; this.link.notify(); }
+      }
+      const linkPending = this.link.commit(entries);
       for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
       for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
       this.newEvents = [];
@@ -265,7 +276,7 @@ export class RestaurantRoom {
       }
       await this.ctx.storage.put(entries);
       this.broadcast();
-      if (this.newInvoices.length) await this.scheduleSubmission();
+      if (this.newInvoices.length || linkPending) await this.scheduleSubmission();
       if (this.state.sif?.queue?.length) await this.signPending();
       return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
     }
@@ -460,7 +471,7 @@ export class RestaurantRoom {
         const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now, customer });
         if (invoiceError) return invoiceError;
         this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),...this.takeInvoiceRef(),items:paidItemsSummary(orders)});
-        for(const order of orders) this.consumeInventory(order);
+        for(const order of orders) this.consumeInventory(order, courtesy?0:1-discount/100);
         this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
       }
@@ -800,6 +811,8 @@ export class RestaurantRoom {
     if (this.state.vfQueue?.length && !flow?.paused) times.push(this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0)));
     // Sin remisión: resumen de eventos cada 6 horas de funcionamiento.
     if (this.sifActive()) times.push(Math.max(Date.now(), Number(this.state.sif.lastSummaryAt || 0) + SUMMARY_EVERY_MS));
+    const linkAt = this.link.nextAt();
+    if (Number.isFinite(linkAt)) times.push(Math.max(Date.now(), linkAt));
     if (!times.length) return;
     const at = Math.min(...times);
     const current = await this.ctx.storage.getAlarm();
@@ -808,7 +821,13 @@ export class RestaurantRoom {
   async alarm() {
     await this.ready;
     await this.sifMaintenance();
-    await this.submitPending();
+    // La alarma también la usa el enlace con Lovable: la AEAT solo cuando toca (control de flujo).
+    if (Date.now() + 50 >= Number(this.state.vfFlow?.nextAt || 0) || this.state.vfQueue?.length >= MAX_RECORDS_PER_SUBMISSION) await this.submitPending();
+    if (!this.link.active || this.link.nextAt() > Date.now() + 50) return this.scheduleSubmission();
+    // La sincronización puede tardar: mientras tanto, lo de la AEAT sigue programado.
+    const syncing = this.link.sync();
+    await this.scheduleSubmission();
+    await syncing;
     await this.scheduleSubmission();
   }
 
@@ -1028,8 +1047,13 @@ export class RestaurantRoom {
     return handleInsights(request, env, cfg);
   }
 
-  consumeInventory(order) {
-    for (const line of (order.items||[])) {
+  // factor: parte del precio que se cobra (descuentos e invitaciones).
+  consumeInventory(order, factor = 1) {
+    if (this.link.active) return this.link.sale(order, factor, line => this.consumeLines([line]));
+    this.consumeLines(order.items || []);
+  }
+  consumeLines(lines) {
+    for (const line of lines) {
       // Con escandallo: cada venta descuenta sus ingredientes (stock teórico).
       const recipe=(this.state.recipes||[]).find(r=>r.menuItemId===line.itemId && (r.ingredients||[]).length);
       if (recipe) {
@@ -1046,8 +1070,9 @@ export class RestaurantRoom {
     }
   }
 
-  broadcast() {
-    const message = JSON.stringify({type:'state',state:this.state});
+  broadcast() { this.broadcastMessage({type:'state',state:this.state}); }
+  broadcastMessage(data) {
+    const message = JSON.stringify(data);
     for (const socket of this.ctx.getWebSockets()) {
       try { socket.send(message); } catch (_) {}
     }

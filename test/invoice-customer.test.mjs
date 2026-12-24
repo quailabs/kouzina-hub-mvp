@@ -53,6 +53,7 @@ try {
   const f2 = st.invoices[0];
   const paidB2 = st.paid.find(p => p.tableId === 'B2');
   assert.equal(paidB2.invoice?.numSerie, f2.numSerie, 'el cobro guarda su tique');
+  await wait(2); // el tique de B2 sale aparte: sin esperarlo, el recuento de abajo falla a veces
   const n = jobs.length;
   await act({ type: 'invoice.fromPaid', paidId: paidB2.id, customer: { nif: 'B12345674', name: 'Empresa Cliente SL', address: 'C/ Real 2, Cáceres' } });
   st = await (await api('/api/state?shop=el-rincon')).json(); st = st.state || st;
