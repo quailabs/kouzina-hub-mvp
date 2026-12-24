@@ -33,7 +33,6 @@ export async function contentFor(factory, id = '') {
   for (const f of fs.readdirSync(path.join(ROOT, 'bridge')).filter(f => f.endsWith('.mjs') && !f.startsWith('test-')).sort()) files.set(f, fs.readFileSync(path.join(ROOT, 'bridge', f)));
   files.set('conectar-impresora.sh', fs.readFileSync(path.join(ROOT, 'bridge', 'linux', 'conectar-impresora.sh')));
   for (const f of walk(path.join(ROOT, 'src'))) files.set(`src/${f}`, fs.readFileSync(path.join(ROOT, 'src', f)));
-  files.set('src/package.json', Buffer.from('{ "type": "module" }\n'));
   const version = files.get('kouzina-local.mjs').toString('utf8').match(/export const VERSION = '([^']+)'/)[1];
 
   const perfil = id ? await factory.perfil(id) : null;

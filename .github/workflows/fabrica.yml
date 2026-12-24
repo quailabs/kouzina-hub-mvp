@@ -1,7 +1,8 @@
 # Fábrica de ejecutables en GitHub.
-#  - A mano: Actions > Fábrica > Run workflow. Elige el cliente y la máquina y descarga el
-#    zip al terminar. El repositorio es público: aquí solo van datos públicos. Los
-#    ejecutables con datos fiscales se sacan en tu ordenador con «node fabrica».
+#  - A mano: Actions > Fábrica > Run workflow (el botón sale cuando este archivo está en
+#    main). Elige el cliente y la máquina y descarga el zip al terminar. El repositorio es
+#    público: aquí solo van datos públicos. Los ejecutables con datos fiscales se sacan en
+#    tu ordenador con «node fabrica».
 #  - En cada cambio: los construye y los instala de verdad en Windows, Mac y Linux.
 name: Fábrica
 on:

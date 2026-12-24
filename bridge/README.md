@@ -13,6 +13,10 @@ Impresoras admitidas:
 - **USB instaladas en el ordenador** (Windows o Mac, con su driver). Es lo más habitual con Epson, Star, Bixolon o las chinas de 80 mm.
 - **Cajón portamonedas** enchufado a la impresora de tickets (conector tipo teléfono, RJ11/RJ12).
 
+## Ejecutable de cada cliente
+
+La [fábrica](../fabrica/README.md) saca un ejecutable por restaurante para Windows, Mac y Linux, con su nombre, icono, carta y datos fiscales. No necesita instalar nada más y trae sus instrucciones en `LEEME.txt`. Lo que sigue describe el instalador genérico y la puesta en marcha, que es la misma en todos.
+
 ## Instalación en Windows (5 minutos)
 
 (Mac y Linux, más abajo.)
@@ -24,7 +28,7 @@ Impresoras admitidas:
    - Lo deja arrancado y configurado para que se inicie solo al encender el ordenador.
    - Muestra la dirección que deben abrir las tablets y abre Kouzina en el navegador.
    - Para actualizar, ejecuta el `KouzinaLocal.exe` nuevo: cierra la versión anterior (aunque siga en segundo plano) y se instala junto a ella con su propio nombre (`KouzinaLocal-<compilación>.exe`), así nunca choca con un archivo en uso. La ventana muestra la compilación para saber qué versión corre. Los datos se conservan.
-   - Para quitar el arranque automático: `KouzinaLocal.exe --desinstalar` (con el mismo archivo descargado).
+   - Para desinstalarlo: Configuración de Windows → Aplicaciones → Kouzina Local → Desinstalar, o `KouzinaLocal.exe --desinstalar`.
    - Alternativa sin .exe: descomprime el zip y haz doble clic en `windows\INSTALAR.cmd` (instala Node.js si falta).
 3. En ese ordenador, en Kouzina (`http://127.0.0.1:9101`) → Owner → **Hardware e impresoras**:
    1. Pulsa **🖨 Impresoras de este ordenador (USB)** o **🔎 Buscar impresoras de red** y asigna cada impresora a Caja, Cocina o Barra con un clic.
@@ -108,7 +112,8 @@ En los tres sistemas los datos se guardan en `~/.kouzina-local/<local>` (en Wind
 
 `node test-bridge.mjs` y `node ../test/local.test.mjs` (sin internet, impresión, cajón, facturas, sincronización y reinicio).
 
-## Construir KouzinaLocal.exe
+## Construir los ejecutables
 
-`node bridge/windows/build-exe.mjs` genera `dist/KouzinaLocal.exe` desde cualquier sistema (descarga el `node.exe` oficial de la misma versión que el Node con el que lo ejecutas y le inyecta la app con *postject*). GitHub Actions lo construye y prueba en Windows en cada cambio (flujo «Instalador Windows»): el .exe queda para descargar en la ejecución, como artefacto `KouzinaLocal-windows`.
+`node fabrica` abre el panel para sacar los de cada cliente ([guía](../fabrica/README.md)). El instalador genérico de Windows sale con `node bridge/windows/build-exe.mjs`, que deja `dist/KouzinaLocal.exe`; el flujo «Instalador Windows» de GitHub Actions lo construye y prueba en cada cambio (artefacto `KouzinaLocal-windows`).
 
+`instalador.cjs` es el arranque de todos los ejecutables: se copia en la carpeta del usuario, deja el servidor arrancando solo y sirve la app. `perfil.mjs` decide qué se toma del perfil del cliente y qué manda lo que ya hay en el ordenador.

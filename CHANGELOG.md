@@ -1,3 +1,13 @@
+# Fábrica de ejecutables por cliente
+- **`node fabrica`** abre un panel para dar de alta clientes y sacar su ejecutable de Windows, Mac o Linux con su nombre, icono, color, logo del tique, mesas, carta y datos fiscales. También funciona desde la terminal, y GitHub Actions prueba la instalación en cada sistema. Guía en fabrica/README.md.
+- **Herencia**: base común, tipo de negocio (restaurante, bar, cafetería, para llevar) y cliente. Cada nivel solo dice lo que cambia, y se ve de dónde sale cada dato. Un segundo local puede heredar de otro cliente.
+- **Los Portales** es el primer cliente: su ventana, su app, sus enlaces y sus tiques salen con su nombre en lugar de «el-rincon». Si el ordenador ya trabajaba como «el-rincon» con sus datos, los trae.
+- **Mac y Linux** ya no necesitan instalar Node.js: tienen su propio ejecutable.
+- **Módulos por tipo o por cliente**: se pueden apagar pestañas, y las reservas de Lovable salen con su conexión puesta.
+- **Clave de nube por local**: cada ejecutable lleva una clave que solo abre su local. La maestra (`KOUZINA_HUB_SECRET`) sigue valiendo para los locales ya instalados.
+- El repositorio es público: los datos fiscales y las claves van en `fabrica/privado/`, que git ignora.
+- El logo del tique ya no se deforma al imprimirlo.
+
 # Reservas e inventario enlazados con Lovable
 - **Configuración › Reservas e inventario**: conecta el local con su proyecto de Lovable (reserva-f-cil-ai) con una cuenta del equipo. Los platos, ingredientes y mesas que se llaman igual se vinculan solos; los que faltan se crean allí con un botón.
 - **Pestaña Reservas**: confirmar, rechazar, asignar mesa, sentar, «no ha venido», editar y crear, con aviso de horario, aforo y choques de mesa. Lista de espera a la vista.

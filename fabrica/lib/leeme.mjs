@@ -20,7 +20,7 @@ export function readme({ about, perfil }, machine) {
 3. Si el ordenador tiene cortafuegos, abre el paso a las tablets y a los móviles:
    sudo ufw allow 9101/tcp`;
   const sleep = mac ? '\n- Evita que el Mac entre en reposo con el local abierto (Ajustes del Sistema > Energía o Batería).' : '';
-  const remove = win ? 'Configuración de Windows > Aplicaciones > Kouzina Local > Desinstalar.'
+  const remove = win ? `Configuración de Windows > Aplicaciones > ${perfil ? `${nombre} (Kouzina Local)` : 'Kouzina Local'} > Desinstalar.`
     : mac ? `En Terminal:  "$HOME/Library/Application Support/KouzinaLocal/bin/${archivo}" "$HOME/Library/Application Support/KouzinaLocal/v${about.version}-${about.build}/instalador.cjs" --desinstalar`
       : `./"${archivo}" --desinstalar`;
   const fiscal = perfil?.fiscal?.nif ? `los datos de ${nombre} ya vienen puestos; compruébalos en` : 'escribe la razón social, el NIF y la dirección en';

@@ -5,6 +5,8 @@ import { openEditor } from './lib/editar.mjs';
 import { MACHINES, thisMachine } from './lib/maquinas.mjs';
 import { FIELDS } from './lib/campos.mjs';
 
+if (Number(process.versions.node.split('.')[0]) < 20) { console.error(`La fábrica necesita Node.js 20 o posterior y aquí está el ${process.versions.node}. Descárgalo en https://nodejs.org`); process.exit(1); }
+
 const HELP = `Fábrica de ejecutables de Kouzina Local
 
   node fabrica                                   abre el panel en el navegador

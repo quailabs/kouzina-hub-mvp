@@ -130,6 +130,25 @@ export function upgradeWebSocket(req, socket, sockets, onOpen) {
   onOpen(client);
 }
 
+// --- Primera conexión con la nube: qué se queda de cada lado -----------------
+// Manda quien ya factura; si no, quien ya tiene pedidos o cobros (la nube antes que el
+// local) y, si nadie ha empezado, la nube con carta propia. Los pedidos abiertos y los
+// cobros de los dos se juntan, y lo que ese lado no tenga hecho se toma del otro.
+//   rank(clave, valor) → 0 de la demostración · 1 vacío o de partida · 2 hecho a mano
+export function joinStates(local, cloud, rank) {
+  const cloudLeads = !local.vfLast && (hasActivity(cloud) || (!hasActivity(local) && rank('menu', cloud.menu) === 2));
+  const [main, other] = cloudLeads ? [cloud, local] : [local, cloud];
+  const joined = { ...other, ...main, settings: { ...other.settings, ...main.settings } };
+  for (const key of Object.keys(joined)) if (Array.isArray(joined[key]) && rank(key, other[key]) > rank(key, main[key])) joined[key] = other[key];
+  const both = (key, idOf) => { const seen = new Set((main[key] || []).map(idOf)); return [...(main[key] || []), ...(other[key] || []).filter(x => !seen.has(idOf(x)))]; };
+  joined.paid = both('paid', p => `${p.id} ${p.paidAt} ${p.part || ''}`).sort((a, b) => b.paidAt - a.paidAt);
+  const closed = new Set(joined.paid.filter(p => !p.partial).flatMap(p => [p.id, ...(p.orderIds || [])]));
+  joined.orders = both('orders', o => o.id).filter(o => !closed.has(o.id));
+  if (!cloud.fiscal?.nif) joined.fiscal = local.fiscal; else if (!local.fiscal?.nif) joined.fiscal = cloud.fiscal;
+  delete joined.hub;
+  return joined;
+}
+
 // --- Servidor del local -------------------------------------------------------
 export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet, perfil = PERFIL }) {
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
@@ -254,15 +273,11 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     if (local.vfLast && cloudState.vfLast && local.vfLast.huella !== cloudState.vfLast.huella) {
       throw new Error('la nube y este servidor ya tienen facturas distintas; contacta con soporte antes de seguir');
     }
-    if (!local.vfLast) {
-      const ids = new Set((cloudState.orders || []).map(o => o.id));
-      const merged = { ...cloudState, hub: undefined, orders: [...(local.orders || []).filter(o => !ids.has(o.id)), ...(cloudState.orders || [])] };
-      delete merged.hub;
-      // Una nube recién estrenada solo trae la demostración: no pisa la carta ni los datos del local.
-      const unused = !hasActivity(cloudState) && isDemo('menu', cloudState.menu);
-      for (const key of ['menu', 'tables', 'inventory']) if (isDemo(key, cloudState[key])) merged[key] = local[key];
-      if (!cloudState.fiscal?.nif) merged.fiscal = local.fiscal;
-      merged.settings = unused ? { ...cloudState.settings, ...local.settings } : { ...local.settings, ...cloudState.settings };
+    if (!(local.vfLast && cloudState.vfLast)) {
+      // Una copia de cada lado tal como estaba, por si hay que recuperar algo a mano.
+      await storage.put('__alta', { at: Date.now(), local, nube: cloudState });
+      const seed = seedOf(perfil) || {};
+      const merged = joinStates(local, cloudState, (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2));
       fillState(merged, perfil);
       room.state = merged;
       const entries = { state: merged };

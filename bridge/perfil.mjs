@@ -118,7 +118,7 @@ export function importShop(root, from, to) {
   const source = path.join(root, from), target = path.join(root, to);
   fs.mkdirSync(target, { recursive:true });
   for (const name of fs.readdirSync(source)) {
-    if (!name.endsWith('.json') || name === '__adopted.json') continue; // el alta en la nube es por local
+    if (!name.endsWith('.json') || ['__adopted.json', '__alta.json'].includes(name)) continue; // el alta en la nube es por local
     fs.copyFileSync(path.join(source, name), path.join(target, name));
   }
 }

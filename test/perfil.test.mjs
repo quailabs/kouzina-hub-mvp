@@ -106,6 +106,36 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
   server.closeAllConnections(); server.close();
 }
 
+// 9) Primera conexión con la nube: nadie pierde lo que ya tenía
+{
+  const { createLocalServer, createDiskStorage } = await import('../bridge/kouzina-local.mjs'), { RestaurantRoom } = await import('../src/worker.js');
+  const mine = [{ id:'x', name:'Mía', items:[{ id:'mio', name:'Mi plato', price:7, modifiers:[] }] }], web = [{ id:'w', name:'De la web', items:[{ id:'web', name:'Plato web', price:9, modifiers:[] }] }];
+  const paid = (id, paidAt) => ({ id, tableId:'M1', total:5, paidAt, items:[], method:'Efectivo' }), order = id => ({ id, tableId:'M1', total:4, items:[], status:'new', createdAt:1 });
+  let n = 0;
+  const connect = async (local, cloud) => {
+    const dir = root(`nube-${++n}`), online = createDiskStorage(path.join(dir, 'nube'));
+    const room = new RestaurantRoom({ id:{ toString:() => 'nube' }, storage:online, blockConcurrencyWhile:fn => fn(), getWebSockets:() => [], acceptWebSocket() {} }, { KOUZINA_HUB_SECRET:'maestra' });
+    await room.ready; Object.assign(room.state, cloud);
+    if (local) { const st = createDiskStorage(path.join(dir, 'los-portales')); const seeded = new RestaurantRoom({ id:{ toString:() => 'l' }, storage:st, blockConcurrencyWhile:fn => fn(), getWebSockets:() => [], acceptWebSocket() {} }, {}); await seeded.ready; await st.put('state', { ...seeded.state, ...local }); }
+    const { server } = await createLocalServer({ config:{ shop:'los-portales', token:'t', cloudUrl:'https://nube.example', hubSecret:'maestra', syncIntervalMs:3600000 }, dataDir:path.join(dir, 'los-portales'), cloudFetch:async (url, init) => room.fetch(new Request(url, init)), listPrinters:async () => [], scan:async () => [], log:() => {} });
+    await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.address().port}`;
+    const { cloud:status } = await (await fetch(`${base}/api/hub/sync`, { method:'POST' })).json(); assert.equal(status.lastError, '');
+    const { state } = await (await fetch(`${base}/api/state?shop=los-portales`)).json(); server.closeAllConnections(); server.close();
+    assert.deepEqual([room.state.menu, room.state.paid], [state.menu, state.paid], 'la nube recibe la copia');
+    return { state, saved:JSON.parse(fs.readFileSync(path.join(dir, 'los-portales', '__alta.json'), 'utf8')) };
+  };
+  const see = s => [s.menu[0].name, s.tables.length, s.paid.map(p => p.id), s.orders.map(o => o.id), s.settings.venueName, s.fiscal.nif];
+  // El local traía ventas y carta propia, y su nube está sin estrenar
+  const a = await connect({ menu:mine, tables:[{ id:'Z9', area:'Patio', sort:0 }], paid:[paid('l1', 10)], orders:[order('abierta')], expenses:[{ id:'g', amount:3 }] }, {});
+  assert.deepEqual(see(a.state), ['Mía', 1, ['l1'], ['abierta'], 'Los Portales', 'B12345674']); assert.equal(a.state.expenses.length, 1); assert.deepEqual([a.saved.local.paid.length, a.saved.nube.menu[0].name], [1, 'Desayunos']);
+  // Ordenador nuevo y carta preparada en la web: manda la web, con las mesas del cliente y sin el inventario de muestra
+  const b = (await connect(null, { menu:web, settings:{ instantPaymentAll:false } })).state;
+  assert.deepEqual(see(b), ['De la web', 2, [], [], 'Los Portales', 'B12345674']); assert.deepEqual([b.inventory, b.settings.instantPaymentAll, b.fiscal.mode], [[], false, 'noverifactu']);
+  // Los dos han trabajado: se juntan cobros y pedidos, y lo ya cobrado no vuelve a salir abierto
+  const c = (await connect({ menu:mine, paid:[paid('l1', 10), paid('w9', 30)], orders:[order('l2')] }, { menu:web, paid:[paid('w1', 20)], orders:[order('w2'), order('w9')] })).state;
+  assert.deepEqual([c.menu[0].name, c.paid.map(p => p.id), c.orders.map(o => o.id).sort()], ['De la web', ['w9', 'w1', 'l1'], ['l2', 'w2']]);
+}
+
 fs.rmSync(tmp, { recursive:true, force:true });
 console.log('Kouzina Local con perfil de cliente: OK');
 process.exit(0);
