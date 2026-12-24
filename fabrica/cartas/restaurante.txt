@@ -1,0 +1,35 @@
+// Carta de ejemplo para restaurantes. Cámbiala en cada cliente (carta.txt) o en la app.
+# 🍢 Para picar
+Croquetas caseras | 8,50 | Seis unidades
+Jamón ibérico | 16,00
+Queso curado | 11,00
+Ensalada de la casa | 8,00
++ Sin cebolla | 0,00
++ Extra atún | 1,50
+
+# 🍽️ Platos
+Menú del día | 13,50 | Primero, segundo, postre y bebida
+* Primer plato: Sopa del día; Ensalada mixta; Macarrones
+* Segundo plato: Pollo asado; Filete de ternera +1,50; Merluza a la plancha +1,50
+* Postre: Fruta de temporada; Flan casero; Tarta de la casa +1,00
+Entrecot a la brasa | 18,00
++ Con patatas | 0,00
++ Con ensalada | 0,00
++ Salsa de queso | 1,00
+Merluza a la plancha | 15,00
+Arroz del señorito | 14,00 | Precio por persona, mínimo dos
+
+# 🥤 Bebidas
+Agua | 1,50
+Refresco | 2,20
+Caña | 1,80
+Copa de vino | 2,50
+
+# 🍰 Postres
+Flan casero | 4,00
+Tarta de la casa | 4,50
+
+# ☕ Cafés
+Café solo | 1,30
+Café con leche | 1,50
++ Leche de avena | 0,40

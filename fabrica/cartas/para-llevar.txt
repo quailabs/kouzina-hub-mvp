@@ -1,0 +1,21 @@
+// Carta de ejemplo para comida para llevar. Cámbiala en cada cliente (carta.txt) o en la app.
+# 🍗 Asados
+Pollo asado | 10,50 | Con patatas
+Medio pollo asado | 6,00
+Costillas a la brasa | 11,00
+
+# 🍔 Hamburguesas
+Hamburguesa clásica | 7,50
++ Queso | 0,80
++ Sin cebolla | 0,00
+Hamburguesa doble | 9,50
+
+# 🍟 Acompañamientos
+Patatas fritas | 3,00
++ Ración grande | 1,50
+Ensalada mixta | 5,00
+
+# 🥤 Bebidas
+Agua | 1,20
+Refresco | 1,80
+Cerveza | 1,80

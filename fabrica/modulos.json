@@ -1,0 +1,20 @@
+[
+  { "id": "salon", "nombre": "Salón y mesas", "detalle": "Mesas, pedidos y cobros.", "fijo": true },
+  { "id": "cocina", "nombre": "Cocina y caja", "detalle": "Comandas y cobros pendientes.", "fijo": true },
+  { "id": "carta", "nombre": "Carta", "detalle": "Productos, precios y extras.", "fijo": true },
+  { "id": "hardware", "nombre": "Hardware e impresoras", "detalle": "Impresoras, cajón y nube.", "fijo": true },
+  { "id": "facturacion", "nombre": "Facturación VeriFactu", "detalle": "Datos fiscales, facturas y registro de eventos." },
+  { "id": "control", "nombre": "Control básico", "detalle": "Ventas del día y ajustes rápidos." },
+  { "id": "informes", "nombre": "Informes", "detalle": "Ventas, productos y horas." },
+  { "id": "inventario", "nombre": "Inventario", "detalle": "Existencias y caducidades." },
+  { "id": "compras", "nombre": "Compras y márgenes", "detalle": "Proveedores, albaranes y margen por plato." },
+  { "id": "marketing", "nombre": "Marketing", "detalle": "Tarjeta de fidelidad en el móvil. Necesita la nube." },
+  { "id": "ia", "nombre": "IA", "detalle": "Asistente Zina y lectura de albaranes. Necesita internet." },
+  {
+    "id": "reservas", "nombre": "Reservas", "detalle": "Reservas e inventario del proyecto de Lovable del cliente.",
+    "opciones": [
+      { "id": "url", "nombre": "Dirección de Supabase", "ejemplo": "https://xxxx.supabase.co" },
+      { "id": "key", "nombre": "Clave publicable de Supabase", "ejemplo": "sb_publishable_…" }
+    ]
+  }
+]

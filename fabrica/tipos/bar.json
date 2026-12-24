@@ -1,0 +1,11 @@
+{
+  "hereda": "restaurante",
+  "titulo": "Bar de tapas",
+  "descripcion": "Como un restaurante, con barra y carta de tapas y raciones.",
+  "carta": "cartas/bar.txt",
+  "mesas": [
+    { "zona": "Barra", "prefijo": "B", "cantidad": 8 },
+    { "zona": "Sala", "prefijo": "M", "cantidad": 6 },
+    { "zona": "Terraza", "prefijo": "T", "cantidad": 8 }
+  ]
+}

@@ -1,0 +1,32 @@
+// Carta de ejemplo para bares. Cámbiala en cada cliente (carta.txt) o en la app.
+# 🍺 Cervezas y vinos
+Caña | 1,60
+Doble | 2,60
+Tercio | 2,60
+Copa de vino | 2,50
+Vermut | 2,80
+
+# 🥤 Refrescos
+Agua | 1,30
+Refresco | 2,00
+Zumo | 2,20
+
+# 🍢 Tapas y raciones
+Patatas bravas | 5,50
++ Sin picante | 0,00
+Tortilla de patatas | 3,00 | Pincho
++ Sin cebolla | 0,00
+Croquetas caseras | 7,50 | Seis unidades
+Calamares | 9,50
+Jamón ibérico | 15,00
+Queso curado | 10,00
+
+# 🥪 Bocadillos y montados
+Montado de lomo | 3,50
+Bocadillo de tortilla | 4,50
+Bocadillo de calamares | 5,50
++ Alioli | 0,50
+
+# ☕ Cafés
+Café solo | 1,30
+Café con leche | 1,50

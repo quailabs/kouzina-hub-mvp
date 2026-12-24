@@ -22,3 +22,6 @@ node_modules/
 .wrangler/
 dist/
 .DS_Store
+
+# Datos fiscales y claves de los clientes de la fábrica
+fabrica/privado/
