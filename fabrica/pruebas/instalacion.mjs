@@ -17,7 +17,7 @@ const WIN = process.platform === 'win32', MAC = process.platform === 'darwin', B
 // En Windows, un usuario con espacios, tildes y eñe; en Mac, el de verdad (lo exige launchd).
 const user = WIN ? path.join(os.tmpdir(), 'JOSÉ NÚÑEZ PRUEBA') : os.homedir();
 const env = { ...process.env, KOUZINA_NO_ABRIR:'1', ...(WIN ? { USERPROFILE:user, LOCALAPPDATA:path.join(user, 'AppData', 'Local'), APPDATA:path.join(user, 'AppData', 'Roaming') } : {}) };
-if (WIN) for (const dir of [env.LOCALAPPDATA, env.APPDATA]) fs.mkdirSync(dir, { recursive:true });
+if (WIN) for (const dir of [env.LOCALAPPDATA, env.APPDATA, path.join(user, 'Desktop')]) fs.mkdirSync(dir, { recursive:true });
 const HOME = WIN ? path.join(env.LOCALAPPDATA, 'KouzinaLocal') : MAC ? path.join(user, 'Library', 'Application Support', 'KouzinaLocal') : path.join(user, '.local', 'share', 'kouzina-local');
 
 const run = (cmd, args = [], options = {}) => { const r = spawnSync(cmd, args, { env, input:'\n', encoding:'utf8', timeout:180000, ...options }); if (r.error) throw r.error; return { code:r.status, text:`${r.stdout || ''}${r.stderr || ''}` }; };
@@ -44,6 +44,8 @@ async function install(program) {
     // Con la marca de «descargado de internet» en Node.js, como quedaría tras bajarlo.
     run('xattr', ['-w', 'com.apple.quarantine', '0083;00000000;Safari;', path.join(program, 'Contents', 'Resources', 'node')]);
     assert.equal(run('open', [program]).code, 0);
+    await sleep(1500);
+    await until('fin del instalador', () => run('pgrep', ['-f', 'Resources/programa/instalador.cjs']).code !== 0, 120);
   } else {
     const r = run(program);
     console.log(r.text);

@@ -27,7 +27,7 @@ export async function startPanel(factory, { port = 9200, open = true } = {}) {
     } catch (error) { return { id, titulo:id, descripcion:'', hereda:'', tipo:'', fallos:1, error:error.message }; }
   };
   function overview() {
-    return { tipos:factory.typeIds().map(summary('tipo')), clientes:factory.clientIds().map(summary('cliente')), grupos:GROUPS, campos:FIELDS.map(({ valida, ...f }) => f), modulos:factory.modules, maquinas:Object.entries(MACHINES).map(([id, m]) => ({ id, nombre:m.nombre, detalle:m.detalle })), esta:thisMachine(), choques:factory.conflicts(), privado:factory.privateDir };
+    return { tipos:factory.typeIds().map(summary('tipo')), clientes:factory.clientIds().map(summary('cliente')), grupos:GROUPS, campos:FIELDS.map(({ valida, ...f }) => f), modulos:factory.modules, maquinas:Object.entries(MACHINES).map(([id, m]) => ({ id, nombre:m.nombre, detalle:m.detalle })), esta:thisMachine(), choques:factory.conflicts(), privado:factory.privateDir, trabajo:jobs.find(j => ['en cola', 'en marcha'].includes(j.estado)) || null };
   }
   function detail(kind, id) {
     const r = factory.resolve(kind, id), level = r.levels.findLast(l => l.kind === kind), own = [level.ref, kind === 'base' ? 'privado:comun' : `privado:${id}`];

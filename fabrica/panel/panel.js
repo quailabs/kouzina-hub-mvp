@@ -12,7 +12,7 @@ async function call(path, method = 'GET', body) {
   if (!r.ok) throw new Error(out.error || `Error ${r.status}`);
   return out;
 }
-function toast(text, bad = false) { const el = document.createElement('div'); el.className = `toast${bad ? ' bad' : ''}`; el.textContent = text; $('#toasts').append(el); setTimeout(() => el.remove(), bad ? 7000 : 3000); }
+function toast(text, bad = false) { $('#toasts .toast:not(.bad)')?.remove(); const el = document.createElement('div'); el.className = `toast${bad ? ' bad' : ''}`; el.textContent = text; $('#toasts').append(el); setTimeout(() => el.remove(), bad ? 7000 : 3000); }
 const levelPath = () => `${now.nivel}/${encodeURIComponent(now.id || '-')}`.replace(/\/-$/, '/');
 const imageUrl = (kind, id, key, extra = '') => `/imagen/${kind}/${id || '-'}/${key}?v=${stamp}${extra}`;
 const field = key => all.campos.find(f => f.clave === key);
@@ -58,7 +58,7 @@ function renderMain() {
 
 function machinesCard() {
   const wanted = m => now.maquinas.includes(m.id), list = [...all.maquinas].sort((a, b) => wanted(b) - wanted(a));
-  const busy = job && ['en cola', 'en marcha'].includes(job.estado);
+  const busy = running();
   return `<section class="card" id="machines"><h2>Sacar el ejecutable</h2><p class="help">Un archivo por máquina, con todo dentro. Se descarga en .zip con sus instrucciones de instalación.</p>
     <div class="machines">${list.map(m => { const file = now.archivos[m.id], mine = busy && job.cliente === now.id && job.maquinas.includes(m.id); return `<div class="machine"><div><b>${esc(m.nombre)}</b><small>${esc(m.detalle)}</small></div><div class="foot">${file && !mine ? `<a class="btn" href="/descargas/${file.archivo.split(/[\\/]/).map(encodeURIComponent).join('/')}">Descargar (${Math.round(file.bytes / 1048576)} MB)</a><small>Compilación ${esc(file.compilacion)}, ${ago(file.fecha)}</small>` : ''}<button class="${file && !mine ? 'link' : 'btn main-btn'}" data-build="${m.id}" ${busy || now.errores.length ? 'disabled' : ''}>${mine ? 'Construyendo…' : file ? 'Volver a sacarlo' : 'Sacar ejecutable'}</button></div></div>`; }).join('')}</div>
     <p style="margin-top:14px"><button class="btn" data-build="${now.maquinas.join(',')}" ${busy || now.errores.length ? 'disabled' : ''}>Sacar los ${now.maquinas.length} de este cliente</button></p>
@@ -102,13 +102,13 @@ function control(f, v) {
   if (f.tipo === 'numero') return `<input type="number" ${id} value="${esc(v ?? '')}">`;
   if (f.tipo === 'lineas') return `<textarea rows="3" ${id}>${esc(v ?? '')}</textarea>`;
   if (f.tipo === 'clave') return `<input type="password" autocomplete="new-password" ${id} placeholder="${v ? 'Guardada. Escribe otra para cambiarla' : ''}">`;
-  if (f.tipo === 'maquinas') return `<div class="checks" ${id}>${all.maquinas.map(m => `<label><input type="checkbox" value="${m.id}" ${(v || []).includes(m.id) ? 'checked' : ''}>${esc(m.nombre)}</label>`).join('')}</div>`;
+  if (f.tipo === 'maquinas') return `<div class="checks" ${id}>${all.maquinas.map(m => `<label><input type="checkbox" id="maq-${m.id}" value="${m.id}" ${(v || []).includes(m.id) ? 'checked' : ''}>${esc(m.nombre)}</label>`).join('')}</div>`;
   if (f.tipo === 'mesas') return `<div ${id}>${(v || []).map((z, i) => zoneRow(z, i)).join('')}<div class="row"><button class="link" data-do="zone-add">Añadir zona</button><small>${now.mesas} mesas en total</small></div></div>`;
   if (f.tipo === 'carta') { const items = now.carta.split('\n').filter(l => l && !/^[#+*]/.test(l)).length; return `<div class="row" ${id}><span>${items} productos en ${(now.carta.match(/^#/gm) || []).length} categorías</span><button class="btn" data-do="menu">Ver y cambiar la carta</button></div>`; }
   if (f.tipo === 'imagen') return `<div class="row" ${id}>${v ? `<img class="thumb" src="${imageUrl(now.nivel, now.id, f.clave)}" alt="${esc(f.nombre)}">` : ''}<label class="btn" style="font-weight:600">${v ? 'Cambiar imagen' : 'Elegir imagen'}<input type="file" accept="image/*" data-image="${f.clave}" hidden></label>${f.clave === 'marca.icono' && now.nivel === 'cliente' ? '<button class="link" data-do="initials">Hacer uno con las iniciales</button>' : ''}</div>`;
   return `<input type="text" ${id} value="${esc(v ?? '')}" placeholder="${esc(hint)}">`;
 }
-const zoneRow = (z, i) => `<div class="zone" data-zone="${i}"><label><span>Zona</span><input type="text" data-z="zona" value="${esc(z.zona)}"></label>${Array.isArray(z.lista) ? `<label style="grid-column:span 2"><span>Nombres, separados por comas</span><input type="text" data-z="lista" value="${esc(z.lista.join(', '))}"></label>` : `<label><span>Empiezan por</span><input type="text" data-z="prefijo" value="${esc(z.prefijo ?? '')}"></label><label><span>Cuántas</span><input type="number" min="1" max="200" data-z="cantidad" value="${esc(z.cantidad)}"></label>`}<button class="link" data-do="zone-remove" data-index="${i}" aria-label="Quitar ${esc(z.zona)}">Quitar</button></div>`;
+const zoneRow = (z, i) => `<div class="zone" data-zone="${i}"><label><span>Zona</span><input type="text" id="z${i}-zona" data-z="zona" value="${esc(z.zona)}"></label>${Array.isArray(z.lista) ? `<label style="grid-column:span 2"><span>Nombres, separados por comas</span><input type="text" id="z${i}-lista" data-z="lista" value="${esc(z.lista.join(', '))}"></label>` : `<label><span>Empiezan por</span><input type="text" id="z${i}-prefijo" data-z="prefijo" value="${esc(z.prefijo ?? '')}"></label><label><span>Cuántas</span><input type="number" min="1" max="200" id="z${i}-cantidad" data-z="cantidad" value="${esc(z.cantidad)}"></label>`}<button class="link" data-do="zone-remove" data-index="${i}" aria-label="Quitar ${esc(z.zona)}">Quitar</button></div>`;
 const readZones = () => $$('.zone').map(row => { const zone = {}, old = now.valor.mesas[Number(row.dataset.zone)] || {}; for (const input of $$('[data-z]', row)) zone[input.dataset.z] = input.dataset.z === 'cantidad' ? Number(input.value) : input.dataset.z === 'lista' ? input.value.split(',').map(s => s.trim()).filter(Boolean) : input.value.trim(); return old.desde ? { ...zone, desde:old.desde } : zone; });
 
 const metaFields = () => `<div class="fields">
@@ -120,18 +120,30 @@ function parentField() {
 }
 
 function modulesCard() {
-  return `<section class="card"><h2>Módulos</h2><p class="help">Lo que se apaga no aparece en la app.</p><div class="modules">${all.modulos.map(m => { const v = now.modulos[m.id], key = `modulos.${m.id}.activo`, own = isOwn(v.origen); return `<div class="module ${v.activo ? '' : 'off'}"><input type="checkbox" class="switch" id="mod-${m.id}" data-module="${key}" ${v.activo ? 'checked' : ''} ${m.fijo ? 'disabled' : ''}><div><label for="mod-${m.id}"><b>${esc(m.nombre)}</b></label><small>${esc(m.detalle)}</small><div class="meta">${m.fijo ? '<span class="chip none">Siempre</span>' : own ? `<span class="chip own">${now.nivel === 'cliente' ? 'Propio' : 'Puesto aquí'}</span><button class="link" data-inherit="${key}">${now.nivel === 'base' ? 'Quitar' : 'Volver a heredar'}</button>` : v.origen ? `<span class="chip">${esc(now.titulos[v.origen] || '')}</span>` : ''}</div></div>${m.opciones && v.activo ? `<div class="options">${m.opciones.map(o => `<label>${esc(o.nombre)}<input type="text" data-option="modulos.${m.id}.opciones.${o.id}" value="${esc(v.opciones[o.id].valor)}" placeholder="${esc(o.ejemplo || '')}"></label>`).join('')}</div>` : ''}</div>`; }).join('')}</div></section>`;
+  return `<section class="card"><h2>Módulos</h2><p class="help">Lo que se apaga no aparece en la app.</p><div class="modules">${all.modulos.map(m => { const v = now.modulos[m.id], key = `modulos.${m.id}.activo`, own = isOwn(v.origen); return `<div class="module ${v.activo ? '' : 'off'}"><input type="checkbox" class="switch" id="mod-${m.id}" data-module="${key}" ${v.activo ? 'checked' : ''} ${m.fijo ? 'disabled' : ''}><div><label for="mod-${m.id}"><b>${esc(m.nombre)}</b></label><small>${esc(m.detalle)}</small><div class="meta">${m.fijo ? '<span class="chip none">Siempre</span>' : own ? `<span class="chip own">${now.nivel === 'cliente' ? 'Propio' : 'Puesto aquí'}</span><button class="link" data-inherit="${key}">${now.nivel === 'base' ? 'Quitar' : 'Volver a heredar'}</button>` : v.origen ? `<span class="chip">${esc(now.titulos[v.origen] || '')}</span>` : ''}</div></div>${m.opciones && v.activo ? `<div class="options">${m.opciones.map(o => `<label>${esc(o.nombre)}<input type="text" id="opt-${m.id}-${o.id}" data-option="modulos.${m.id}.opciones.${o.id}" value="${esc(v.opciones[o.id].valor)}" placeholder="${esc(o.ejemplo || '')}"></label>`).join('')}</div>` : ''}</div>`; }).join('')}</div></section>`;
 }
 
 // ── Guardar ──
-async function save(key, value, { inherit = false } = {}) {
-  const row = $(`.field[data-key="${key}"]`), problem = row && $('.problem', row);
+// Todo pasa en orden, de uno en uno: un clic justo después de escribir encuentra lo escrito ya guardado.
+let line = Promise.resolve();
+const inOrder = task => { const done = line.then(task); line = done.catch(() => {}); return done; };
+// Mientras se mantiene pulsado el ratón no se repinta: el botón desaparecería antes de soltarlo.
+let release = null;
+addEventListener('pointerdown', () => { release ||= new Promise(done => { const up = () => setTimeout(() => { release = null; done(); }); for (const type of ['pointerup', 'pointercancel']) addEventListener(type, up, { once:true }); }); }, true);
+// Vuelve a pintar sin mover la página ni perder lo que se esté escribiendo.
+async function repaint() {
+  await release;
+  const y = window.scrollY, was = document.activeElement, typed = was?.id && was.defaultValue !== undefined && was.value !== was.defaultValue ? was.value : null;
+  renderMain(); window.scrollTo(0, y);
+  const el = was?.id && document.getElementById(was.id);
+  if (el) { el.focus({ preventScroll:true }); if (typed !== null && el.type !== 'password' && el.type !== 'color') el.value = typed; }
+}
+const save = (key, value, options) => inOrder(() => saveNow(key, value, options));
+async function saveNow(key, value, { inherit = false } = {}) {
+  const problem = $(`.field[data-key="${key}"] .problem`);
   try {
     now = await call(`nivel/${levelPath()}`, 'PUT', inherit ? { clave:key, heredar:true } : { clave:key, valor:value });
-    await refresh();
-    const y = window.scrollY, focus = document.activeElement?.id;
-    renderMain(); window.scrollTo(0, y);
-    if (focus) document.getElementById(focus)?.focus();
+    await refresh(); await repaint();
     toast(inherit ? 'Vuelve a heredarse.' : 'Guardado.');
   } catch (error) { if (problem) { problem.textContent = error.message; problem.hidden = false; } else toast(error.message, true); }
 }
@@ -139,7 +151,8 @@ function commitField(input) {
   const f = field(input.dataset.field), before = now.valor[f.clave];
   let value = f.tipo === 'si-no' ? input.checked : f.tipo === 'numero' ? Number(input.value) : f.tipo === 'opcion' ? f.opciones.find(([v]) => String(v) === input.value)[0] : input.value;
   if (typeof value === 'string' && f.tipo !== 'lineas') value = value.trim();
-  if (f.clave.endsWith('.nif') || f.clave === 'fiscal.serie') value = value.toUpperCase().replace(/\s/g, '');
+  if (f.clave.endsWith('.nif')) value = value.toUpperCase().replace(/[\s.-]/g, '');
+  if (f.clave === 'fiscal.serie') value = value.toUpperCase().replace(/\s/g, '');
   if (value === '' && f.tipo !== 'lineas') { if (isOwn(now.origen[f.clave]) && f.tipo !== 'clave') save(f.clave, undefined, { inherit:true }); return; }
   if (value !== before) save(f.clave, value);
 }
@@ -151,7 +164,7 @@ document.addEventListener('change', event => {
   if (d.option) return save(d.option, t.value.trim(), { inherit:!t.value.trim() });
   if (d.meta) return save(d.meta, t.value.trim());
   if (d.z) return save('mesas', readZones());
-  if (d.image) return t.files[0] && upload(d.image, t.files[0]);
+  if (d.image) return t.files[0] && inOrder(() => upload(d.image, t.files[0]));
   const machines = t.closest('[data-field="ejecutable.maquinas"]');
   if (machines) return save('ejecutable.maquinas', $$('input:checked', machines).map(i => i.value));
   return undefined;
@@ -161,23 +174,31 @@ document.addEventListener('click', async event => {
   const t = event.target.closest('button'); if (!t) return;
   const d = t.dataset;
   try {
-    if (d.open !== undefined) await openLevel(d.open);
+    if (d.open !== undefined) await inOrder(() => openLevel(d.open));
     else if (d.new) newDialog(d.new);
     else if (d.inherit) await save(d.inherit, undefined, { inherit:true });
-    else if (d.build) await startBuild(d.build.split(','));
-    else if (d.do === 'zone-add') await save('mesas', [...readZones(), nextZone()]);
-    else if (d.do === 'zone-remove') await save('mesas', readZones().filter((_, i) => i !== Number(d.index)));
+    else if (d.build) { await inOrder(() => {}); await startBuild(d.build.split(',')); }
+    else if (d.do === 'zone-add') await inOrder(() => saveNow('mesas', [...readZones(), nextZone()]));
+    else if (d.do === 'zone-remove') await inOrder(() => saveNow('mesas', readZones().filter((_, i) => i !== Number(d.index))));
     else if (d.do === 'menu') menuDialog();
-    else if (d.do === 'initials') await initials();
+    else if (d.do === 'initials') await inOrder(initials);
     else if (d.do === 'close') $('#dialog').close();
-    else if (d.do === 'try') { t.disabled = true; t.textContent = 'Preparando…'; const tab = window.open('', '_blank'); try { const { url } = await call('probar', 'POST', { cliente:now.id }); if (tab) tab.location = url; else location.href = url; } catch (error) { tab?.close(); throw error; } finally { t.disabled = false; t.textContent = 'Probar aquí'; } }
+    else if (d.do === 'try') await tryIt(t);
   } catch (error) { toast(error.message, true); }
 });
+async function tryIt(button) {
+  // La pestaña se abre ya, con el clic: después el navegador la bloquearía.
+  const tab = window.open('', '_blank'), id = now.id;
+  button.disabled = true; button.textContent = 'Preparando…';
+  try { await inOrder(() => {}); const { url } = await call('probar', 'POST', { cliente:id }); if (tab) tab.location = url; else location.href = url; }
+  catch (error) { tab?.close(); throw error; }
+  finally { const b = $('[data-do="try"]'); if (b) { b.disabled = false; b.textContent = 'Probar aquí'; } }
+}
 function nextZone() { const used = readZones().map(z => z.prefijo), prefijo = [...'ABCDEFGHJKLNPQRSUVWXYZ'].find(l => !used.includes(l)) || 'Z'; return { zona:'Zona nueva', prefijo, cantidad:4 }; }
 
 // ── Imágenes: cualquier formato que abra el navegador se convierte a PNG ──
 const toPng = canvas => new Promise(done => canvas.toBlob(done, 'image/png'));
-async function sendImage(key, blob) { now = await call(`imagen/${levelPath()}/${key}`, 'PUT', blob); stamp = Date.now(); await refresh(); renderMain(); toast('Imagen guardada.'); }
+async function sendImage(key, blob) { now = await call(`imagen/${levelPath()}/${key}`, 'PUT', blob); stamp = Date.now(); await refresh(); await repaint(); toast('Imagen guardada.'); }
 async function upload(key, file) {
   try {
     const img = await createImageBitmap(file).catch(() => { throw new Error('Esa imagen no se puede abrir. Prueba con un PNG o un JPG.'); });
@@ -197,15 +218,20 @@ async function initials() {
 }
 
 // ── Construir ──
+const running = () => job && ['en cola', 'en marcha'].includes(job.estado);
 async function startBuild(machines) {
+  if ($('.problem:not([hidden])', $('#main'))) throw new Error('Hay un campo marcado en rojo que no se ha guardado. Corrígelo antes de sacar el ejecutable.');
   job = await call('construir', 'POST', { cliente:now.id, maquinas:machines });
-  renderMain();
-  while (['en cola', 'en marcha'].includes(job.estado)) {
+  await follow();
+}
+async function follow() {
+  await repaint();
+  while (running()) {
     await new Promise(r => setTimeout(r, 700));
     job = await call(`trabajo/${job.id}`);
     const log = $('#log'); if (log && now.id === job.cliente) { log.textContent = job.lineas.join('\n') || 'Empezando…'; log.scrollTop = log.scrollHeight; }
   }
-  if (now.nivel === 'cliente' && now.id === job.cliente) { now = await call(`nivel/${levelPath()}`); const y = window.scrollY; renderMain(); window.scrollTo(0, y); }
+  await inOrder(async () => { if (now.nivel === 'cliente' && now.id === job.cliente) now = await call(`nivel/${levelPath()}`); await repaint(); });
   toast(job.estado === 'hecho' ? 'Listo para descargar.' : `No se pudo construir: ${job.error}`, job.estado !== 'hecho');
 }
 
@@ -225,11 +251,12 @@ function newDialog(kind) {
 }
 function menuDialog() {
   dialog(`<h2>Carta de ${esc(now.titulo)}</h2><p>Una línea por producto: nombre | precio | descripción. «#» abre una categoría, «+» añade un extra al producto de arriba y «*» un plato del menú, con sus opciones separadas por «;».</p><textarea name="carta" aria-label="Carta" spellcheck="false">${esc(now.carta)}</textarea>`,
-    { label:'Guardar la carta', run:async data => { now = await call(`carta/${levelPath()}`, 'PUT', String(data.get('carta'))); await refresh(); renderMain(); toast('Carta guardada.'); } });
+    { label:'Guardar la carta', run:async data => { now = await call(`carta/${levelPath()}`, 'PUT', String(data.get('carta'))); await refresh(); await repaint(); toast('Carta guardada.'); } });
 }
 
 try {
   await refresh();
   const ref = decodeURIComponent(location.hash.slice(1));
   await openLevel(/^(base|tipo|cliente)\//.test(ref) ? ref : all.clientes[0] ? `cliente/${all.clientes[0].id}` : 'base/').catch(() => openLevel('base/'));
+  if ((job = all.trabajo)) await follow();
 } catch (error) { $('#main').innerHTML = `<div class="alert">${esc(error.message)}</div>`; }
