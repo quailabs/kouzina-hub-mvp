@@ -91,7 +91,7 @@ export function resolveConfig(saved, perfil, root) {
   if (!perfil) return { config:{ shop:'el-rincon', port:9101, ...saved, ...local }, save, changed };
   if (local.cliente !== perfil.id) {
     // Tenía el instalador genérico o el ejecutable de otro cliente: lo suyo se aparta, no se mezcla.
-    const clientes = { ...saved.clientes, [local.cliente || 'generico']:local };
+    const clientes = { ...saved.clientes, ...(saved.local ? { [local.cliente || 'generico']:local } : {}) };
     const known = clientes[perfil.id];
     const previous = local.shop || 'el-rincon', state = shopState(root, previous);
     const same = previous === perfil.local || Boolean(state && sameRestaurant(state, perfil));

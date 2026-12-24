@@ -12,9 +12,6 @@
     "pieCobro": "IVA incluido\nGracias, vuelvan pronto",
     "pieCuenta": "Cuenta provisional\nNo válida como factura"
   },
-  "ejecutable": {
-    "maquinas": ["windows", "mac-apple", "mac-intel", "linux"],
-    "node": "22.24.0"
-  },
+  "ejecutable": { "maquinas": ["windows", "mac-apple", "mac-intel", "linux"], "node": "22.24.0" },
   "fabricante": { "marca": "QuAI Labs", "web": "https://quailabs.tech" }
 }

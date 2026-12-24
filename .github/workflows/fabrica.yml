@@ -1,0 +1,87 @@
+# Fábrica de ejecutables en GitHub.
+#  - A mano: Actions > Fábrica > Run workflow. Elige el cliente y la máquina y descarga el
+#    zip al terminar. El repositorio es público: aquí solo van datos públicos. Los
+#    ejecutables con datos fiscales se sacan en tu ordenador con «node fabrica».
+#  - En cada cambio: los construye y los instala de verdad en Windows, Mac y Linux.
+name: Fábrica
+on:
+  workflow_dispatch:
+    inputs:
+      cliente:
+        description: Cliente (carpeta de fabrica/clientes) o «todos»
+        default: los-portales
+        required: true
+      maquina:
+        description: Máquina
+        type: choice
+        default: windows
+        options: [windows, mac-apple, mac-intel, linux, linux-arm, todas]
+  pull_request:
+    paths: ['fabrica/**', 'bridge/**', 'public/**', 'src/**', '.github/workflows/fabrica.yml']
+  push:
+    branches: [staging/protected, main]
+    paths: ['fabrica/**', 'bridge/**', 'public/**', 'src/**', '.github/workflows/fabrica.yml']
+permissions:
+  contents: read
+concurrency:
+  group: fabrica-${{ github.ref }}-${{ inputs.cliente }}-${{ inputs.maquina }}
+  cancel-in-progress: true
+jobs:
+  construir:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node fabrica validar
+      - name: Construir
+        env:
+          CLIENTE: ${{ inputs.cliente || 'los-portales' }}
+          MAQUINA: ${{ inputs.maquina || 'todas' }}
+          PRUEBA: ${{ github.event_name != 'workflow_dispatch' }}
+        run: |
+          node fabrica construir "$CLIENTE" --maquina "$MAQUINA"
+          if [ "$PRUEBA" = true ]; then node fabrica construir generico --maquina todas; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ejecutables
+          path: dist/*/*.zip
+          compression-level: 0
+          retention-days: 30
+  instalar:
+    if: github.event_name != 'workflow_dispatch'
+    needs: construir
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { maquina: windows, equipo: windows-latest }
+          - { maquina: mac-apple, equipo: macos-15 }
+          - { maquina: mac-intel, equipo: macos-15-intel }
+          - { maquina: linux, equipo: ubuntu-24.04 }
+          - { maquina: linux-arm, equipo: ubuntu-24.04-arm }
+    name: instalar (${{ matrix.maquina }})
+    runs-on: ${{ matrix.equipo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: ejecutables
+          path: ejecutables
+      - name: Servicios de usuario, como en un Linux con sesión iniciada
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          for i in 1 2 3 4 5 6 7 8 9 10; do XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show-environment >/dev/null 2>&1 && break; sleep 1; done
+      - name: Instalar, actualizar y desinstalar
+        run: node fabrica/pruebas/instalacion.mjs ejecutables/generico/KouzinaLocal-${{ matrix.maquina }}.zip ejecutables/los-portales/LosPortales-${{ matrix.maquina }}.zip --instalar-aqui
+      - name: Arranca también en Ubuntu 20.04
+        if: matrix.maquina == 'linux'
+        run: |
+          unzip -q ejecutables/los-portales/LosPortales-linux.zip -d antiguo
+          docker run --rm -v "$PWD/antiguo:/x:ro" ubuntu:20.04 sh -c 'cp "/x/Los Portales" /tmp/lp && /tmp/lp --servidor > /tmp/out.txt 2>&1 & sleep 6; cat /tmp/out.txt; grep -q "los-portales" /tmp/out.txt'

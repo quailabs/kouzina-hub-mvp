@@ -1,0 +1,12 @@
+{
+  "name": "kouzina-fabrica",
+  "description": "Fábrica de ejecutables de Kouzina Local: un instalador por cliente y por máquina.",
+  "private": true,
+  "type": "module",
+  "main": "fabrica.mjs",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "postject": "1.0.0-alpha.6",
+    "resedit": "3.1.1"
+  }
+}
