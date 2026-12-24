@@ -55,6 +55,7 @@ export function createDiskStorage(dir) {
   return {
     async get(key) { if (Array.isArray(key)) { const m = new Map(); for (const k of key) { const v = read(k); if (v !== undefined) m.set(k, v); } return m; } return read(key); },
     async put(key, value) { if (typeof key === 'object') { for (const [k, v] of Object.entries(key)) write(k, v); } else write(key, value); },
+    async delete(key) { fs.rmSync(file(key), { force: true }); },
     async list({ prefix = '' } = {}) {
       const out = new Map();
       for (const name of fs.readdirSync(dir)) {
@@ -152,11 +153,16 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   if (config.producer?.nif) env.KOUZINA_PRODUCER_NIF = config.producer.nif;
   if (config.producer?.name) env.KOUZINA_PRODUCER_NAME = config.producer.name;
   env.KOUZINA_LOCAL = true;
+  // Reservas e inventario de Lovable: datos públicos del perfil del cliente (la contraseña se pone en la app).
+  if (config.reservas?.url) env.KOUZINA_LOVABLE_URL = config.reservas.url;
+  if (config.reservas?.key) env.KOUZINA_LOVABLE_KEY = config.reservas.key;
   env.KOUZINA_INSTALLATION_ID = config.installationId || `LOCAL-${os.hostname()}`.slice(0, 20);
   const ctx = { id: { toString: () => config.shop }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [...sockets], acceptWebSocket() {} };
   const room = new RestaurantRoom(ctx, env);
   await room.ready;
+  room.onBackgroundChange = () => { status.version++; }; // existencias nuevas de Lovable: subir copia a la nube
   storage.setAlarmHandler(() => room.alarm());
+  if (room.link.active) await room.scheduleSubmission();
 
   const status = { startedAt: Date.now(), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
   const hardwarePath = path.join(dataDir, '..', 'hardware.json');
@@ -368,7 +374,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       }
       if (url.pathname.startsWith('/api/')) {
         const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readBody(req);
-        const r = await room.fetch(new Request(`http://local${url.pathname}${url.search}`, { method: req.method, body }));
+        const r = await room.fetch(new Request(`http://local${url.pathname}${url.search}`, { method: req.method, body, headers: { 'x-reservas-pin': String(req.headers['x-reservas-pin'] || '') } }));
         res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
         return res.end(Buffer.from(await r.arrayBuffer()));
       }

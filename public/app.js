@@ -130,6 +130,8 @@
     { id: 'kitchen', label: 'Cocina y caja' },
     { id: 'menu', label: 'Carta' }
   ];
+  // Solo si el local tiene enlazado su proyecto de reservas (docs/RESERVAS.md).
+  if (window.KouzinaReservas?.enabled()) commonTabs.splice(1, 0, { id: 'reservas', label: 'Reservas' });
 
   // Primero lo del día a día (sala, cocina, carta); la gestión después y la configuración al final.
   // Las secciones con subpestañas agrupan vistas que van juntas.
@@ -158,8 +160,9 @@
 
   const VIEW_GROUPS = {
     stock: [{ id: 'inventory', label: 'Inventario + IA' }, { id: 'purchasing', label: 'Compras y márgenes' }],
-    config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }, { id: 'ai', label: 'IA' }]
+    config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }, { id: 'ai', label: 'IA' }, { id: 'reservas-config', label: 'Reservas e inventario' }]
   };
+  if (window.KouzinaReservas?.moduleOn() === false) VIEW_GROUPS.config = VIEW_GROUPS.config.filter(sub => sub.id !== 'reservas-config');
   const lastSubView = {};
   function groupOf(id) { return Object.keys(VIEW_GROUPS).find(g => VIEW_GROUPS[g].some(sub => sub.id === id)); }
   function renderSubnav() {
@@ -194,6 +197,8 @@
     else if (view === 'salon') renderSalon();
     else if (view === 'kitchen') renderKitchen();
     else if (view === 'menu') renderMenuAdmin();
+    else if (view === 'reservas') window.KouzinaReservas?.render($('#main'));
+    else if (view === 'reservas-config' && edition === 'owner') window.KouzinaReservas?.renderConfig($('#main'));
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
     else if (view === 'management' && edition === 'owner') renderManagement();
@@ -230,6 +235,7 @@
         <div class="summary-card"><div><span>Listos para cobrar</span><strong>${ready}</strong></div><div class="summary-icon">✓</div></div>
         <div class="summary-card"><div><span>Cobrado hoy</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
       </div>
+      ${window.KouzinaReservas?.salonNote() || ''}
       ${areas.map(area => {
         const tables = state.tables.filter(table => (table.area || 'Sala') === area).sort((a,b) => (a.sort ?? 0) - (b.sort ?? 0));
         return `<section class="area-block"><div class="area-head"><div class="area-title"><i class="area-dot"></i>${esc(area)} <small>${tables.length} mesas</small></div><button class="btn btn-small" data-action="add-table" data-area="${esc(area)}">＋ Añadir aquí</button></div>
@@ -239,7 +245,7 @@
             const label = status === 'free' ? 'Libre' : status === 'ready' ? 'Listo' : status === 'busy' ? 'En preparación' : 'Pedido nuevo';
             return `<button class="table-window ${css}" type="button" data-table="${esc(table.id)}">
               <div class="window-bar"><span class="window-dots"><i></i><i></i><i></i></span><span>${esc(table.id)}</span><span class="window-area">${esc(area.toUpperCase())}</span></div>
-              <div class="window-card-body"><div class="window-main"><span class="table-number">${esc(table.id)}</span><span class="table-symbol">${status === 'free' ? '▦' : status === 'ready' ? '✓' : '◷'}</span></div><div class="window-bottom"><span class="table-state">${label}</span><span class="table-total">${money(tableTotal(table.id))}</span></div></div>
+              <div class="window-card-body"><div class="window-main"><span class="table-number">${esc(table.id)}</span><span class="table-symbol">${status === 'free' ? '▦' : status === 'ready' ? '✓' : '◷'}</span></div><div class="window-bottom"><span class="table-state">${label}</span><span class="table-total">${money(tableTotal(table.id))}</span></div>${window.KouzinaReservas?.tableBadge(table.id) || ''}</div>
             </button>`;
           }).join('')}</div></section>`;
       }).join('')}
@@ -1008,6 +1014,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Inventario · OCR + VLM</div><h1 class="page-title">Inventario y control de botellas</h1><p class="page-subtitle">Fotografía facturas, etiquetas o botellas. Revisa la lectura de IA antes de incorporar cambios.</p></div><div class="head-actions"><button class="btn" data-action="buy-count">☑ Recuento</button><button class="btn" data-action="buy-note-new">📷 Albarán</button><button class="btn" data-action="inventory-add">＋ Añadir manualmente</button><button class="btn btn-primary" data-action="inventory-scan">▧ Capturar con cámara</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Valor en stock</span><strong>${money(value)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Mermas 30 días</span><strong>${money(wasteCost)}</strong></div><div class="summary-icon">🗑</div></div><div class="summary-card"><div><span>Referencias</span><strong>${items.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducan en 3 días</span><strong>${items.filter(i=>daysUntil(effectiveExpiry(i))<=3).length}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas</span><strong>${bottles.length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Raciones estimadas</span><strong>${bottles.reduce((n,b)=>n+Math.floor((Number(b.remainingMl)||0)/(Number(b.servingMl)||50)),0)}</strong></div><div class="summary-icon">◉</div></div></div>
+      ${window.KouzinaReservas?.linked() ? '<div class="inline-note"><span>Este stock es el mismo que ves en Lovable. Las ventas, compras, mermas y recuentos de Kouzina se envían allí solos.</span></div>' : ''}
       <section class="panel"><div class="menu-section-head"><h2>Captura OCR + VLM</h2><span class="mod-label">Lectura asistida · revisión humana</span></div><p class="panel-intro">OCR lee texto impreso (nombre, lote, cantidad y caducidad); VLM interpreta el contexto visual y estima el nivel de líquido de las botellas. Se necesita configurar Cloudflare Workers AI.</p><div class="inline-note"><span><strong>Guía rápida:</strong> 1) fotografía la etiqueta o factura; 2) revisa nombre, lote, cantidad y caducidad; 3) confirma antes de guardar. La lectura automática es una propuesta, no un registro definitivo.</span></div><div class="form-row"><label class="upload-card">📷 <strong>Factura / etiqueta / producto</strong><small>Cámara del móvil o archivo · JPG, PNG o WebP · hasta 5 MB</small><input id="inventoryImage" type="file" accept="image/*" capture="environment" hidden></label><label class="upload-card">🍾 <strong>Foto de botella</strong><small>Cámara del móvil o archivo · estima el volumen restante</small><input id="bottleImage" type="file" accept="image/*" capture="environment" hidden></label></div><div class="form-field"><label for="barcodeInput">Código de barras (EAN/UPC) ⓘ</label><div class="form-row"><input id="barcodeInput" inputmode="numeric" autocomplete="off" placeholder="Introduce o pega el código"><button class="btn" type="button" data-action="barcode-add">Añadir código</button></div><small class="mod-label">Se guarda como referencia; no consulta aún un catálogo externo.</small></div><div id="scanResult" class="scan-result" hidden></div></section>
       <section class="panel"><div class="menu-section-head"><h2>Existencias y caducidades</h2><span class="mod-label">${items.length} referencias</span></div>${items.length ? items.map(i=>`<div class="inventory-row"><div class="inventory-info"><strong>${esc(i.name)}</strong><small>${fmtQty(i.quantity)} ${esc(i.unit||'unidades')}${itemValue(i)?` · ${money(itemValue(i))}`:''}${unitCostOf(i)?` · ${money(unitCostOf(i))}/${esc(i.costUnit||i.unit||'')}`:''}${i.supplier?` · ${esc(i.supplier)}`:''}${Number(i.yieldPct)>0&&Number(i.yieldPct)<100?` · rendimiento ${Number(i.yieldPct)} %`:''}</small>${Number(i.minStock)>0&&Number(i.quantity||0)<=Number(i.minStock)?`<small class="expiry-alert">Por debajo del mínimo (${fmtQty(i.minStock)} ${esc(i.unit||'')})</small>`:''}${effectiveExpiry(i)?`<small class="${daysUntil(effectiveExpiry(i))<=3?'expiry-alert':''}">Consumo recomendado antes de: ${esc(effectiveExpiry(i))} ${daysUntil(effectiveExpiry(i))<=3?'· revisar pronto':''}</small>`:''}${i.kind==='bottle'?`<small>Restante: ${Number(i.remainingMl||0)} ml · ${Math.floor((Number(i.remainingMl)||0)/(Number(i.servingMl)||50))} copas de ${Number(i.servingMl)||50} ml</small>`:''}</div><div class="row-actions"><button class="btn btn-small" data-action="buy-waste" data-id="${esc(i.id)}">Merma</button><button class="btn btn-small" data-edit-inventory="${esc(i.id)}">Editar</button></div></div>`).join('') : '<div class="empty-state">Aún no hay productos. Añade uno o captura una factura.</div>'}</section>
       <div class="management-grid"><section class="panel"><div class="menu-section-head"><h2>Mermas</h2><span class="mod-label">${money(wasteCost)} en 30 días</span></div>${waste.length?waste.slice(0,10).map(w=>`<div class="demo-line"><span>${esc(w.name)} · ${fmtQty(w.qty)} ${esc(w.unit)} · ${esc(w.reason)}<br><small class="mod-label">${new Date(w.at).toLocaleDateString('es-ES')}${w.note?' · '+esc(w.note):''}</small></span><strong>${money(w.cost)}</strong></div>`).join(''):'<div class="empty-state">Sin mermas registradas. Pulsa «Merma» en un producto cuando se tire algo.</div>'}</section>
@@ -1911,6 +1918,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const confirmCancel=cancelArmed===activeTable;
     showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)} · ${money(total)}</h2><p>${esc(table.area||'Sala')} · todo se guarda al momento; ciérrala y vuelve cuando quieras</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <div class="modal-actions" style="justify-content:flex-start;margin-top:0">${lines.length?`<button class="btn btn-primary" data-action="table-account" data-table="${esc(activeTable)}">Cobrar ${money(total)}</button>`:''}${pendingKitchen?`<button class="btn" data-action="send-kitchen" data-table="${esc(activeTable)}">Enviar a cocina (${pendingKitchen})</button>`:''}${lines.length?`<button class="btn ${confirmCancel?'btn-danger':''}" data-action="table-cancel" data-table="${esc(activeTable)}" style="${confirmCancel?'background:#b42318;color:#fff;border-color:#b42318':''}">${confirmCancel?'¿Seguro? Toca otra vez para borrar todo':'Cancelar pedido'}</button>`:''}</div>
+      ${window.KouzinaReservas?.tableNote(activeTable) || ''}
       <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Cuenta de la mesa</h3><strong>${money(total)}</strong></div>${account}</section>
       <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Toca un producto y queda guardado en la mesa</span></div>
       <div class="category-grid">${categoryTabs}</div>
@@ -2167,11 +2175,12 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     socket.addEventListener('message', event => {
       try {
         const message = JSON.parse(event.data);
+        if (message.type === 'reservas' && !customerMode) window.KouzinaReservas?.load();
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
           // En Hardware y Marketing no se repinta: borraría lo que se está escribiendo o el archivo elegido.
-          if (view === 'hardware' || view === 'marketing') { setTimeout(autoPrintKitchen, 0); return; }
+          if (view === 'hardware' || view === 'marketing' || view === 'reservas-config') { setTimeout(autoPrintKitchen, 0); return; }
           render();
           refreshOpenTableModal();
         }
@@ -2509,6 +2518,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
+    if (target.dataset.action?.startsWith('res-') && await window.KouzinaReservas?.handle(target)) return;
     if (target.dataset.action?.startsWith('loy-') && await window.KouzinaLoyalty?.handle(target)) return;
     if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
     if (/^(menu-extras|extras-|special-extra)/.test(target.dataset.action || '') && await extrasActions(target)) return;
@@ -2606,6 +2616,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   });
 
   window.KouzinaLoyalty?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, base:() => (hub?.cloudUrl || location.origin).replace(/\/$/, '') });
+  if (!customerMode) window.KouzinaReservas?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, currentView:() => view, setView, openTable,
+    // tabs: han aparecido o desaparecido las pestañas. Nunca se repinta encima del acceso ni de un formulario.
+    repaint:(tabs = false) => { if ($('#appFooter')?.hidden) return; if (tabs) updateHeader(); if (['salon', 'reservas'].includes(view)) render(); if (staffTableMode && $('#modalRoot .modal')) renderTableOrderModal(); } });
   if (demoLoginRequired) renderDemoLogin();
   else {
     if (location.hostname.startsWith('kouzina-hub-mvp-staging.')) {

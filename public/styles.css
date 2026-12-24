@@ -348,4 +348,33 @@ body.reels-open{overflow:hidden}
 .zina-panel{border-left:4px solid var(--gold)}
 .zina-rec .supplier-meta{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
 .management-table td.row-actions,.inventory-row .row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+/* Reservas enlazadas con Lovable */
+.table-window{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start}
+.res-badge{margin-top:9px;padding:5px 8px;border-radius:8px;background:var(--amber-soft);color:var(--amber);font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.res-badge.is-seated{background:var(--green-soft);color:var(--green-dark)}
+.res-strip{display:flex;align-items:center;gap:10px;width:100%;margin:0 0 18px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);font-size:13px;text-align:left}
+.res-strip span:last-child{margin-left:auto;color:var(--green);font-weight:700;white-space:nowrap}
+.res-allergy{color:var(--red)!important;font-weight:700}
+.res-days{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.res-days strong{font-size:16px;min-width:110px;text-align:center}
+.res-days input,.res-actions select,.res-map select{border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--ink);padding:8px 10px;font-size:12px;max-width:100%}
+.res-list{display:grid;gap:10px}
+.res-card{display:grid;grid-template-columns:84px minmax(0,1fr);gap:14px;padding:14px;border:1px solid var(--line);border-radius:13px;background:var(--paper)}
+.res-card.is-pending{background:var(--amber-soft);border-color:#ecd9b4}
+.res-card.is-cancelled,.res-card.is-rejected,.res-card.is-completed{opacity:.72}
+.res-time strong{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.res-time small,.res-body p{color:var(--muted);font-size:12px;margin:3px 0 0;overflow-wrap:anywhere}
+.res-body a{color:var(--green)}
+.res-name{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:15px}
+.res-state{font-size:11px;font-weight:700;color:var(--muted);white-space:nowrap}
+.res-body .res-flag{color:var(--amber)}
+.res-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:10px}
+.res-closed{margin-top:18px}.res-closed summary{cursor:pointer;color:var(--muted);font-size:13px;margin-bottom:10px}
+.res-tables{display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:8px;margin-top:12px}
+.res-tables .btn{flex-direction:column;gap:2px;min-height:56px;font-size:15px}.res-tables small{font-size:10px;font-weight:600;opacity:.75}
+.res-map{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:8px 22px}
+.res-map label{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);align-items:center;gap:10px;font-size:12px}
+.res-map small{display:block;color:var(--amber)}
+.res-link-row{align-items:center;justify-content:space-between;font-size:13px;padding:9px 0;border-top:1px solid var(--line)}
+@media(max-width:760px){.res-card{grid-template-columns:66px minmax(0,1fr);gap:10px;padding:12px}.res-map{grid-template-columns:1fr}}
 .qty-stepper{display:inline-flex;gap:4px}.qty-stepper .btn{min-width:36px;font-weight:700}
