@@ -8,6 +8,6 @@ export const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].
 const legible = (color, min) => { let c = color; for (let i = 0; i < 40 && contrast(c, '#ffffff') < min; i++) c = mix(c, '#000000', 0.05); return c; };
 
 export function palette(color) {
-  const brand = legible(color.toLowerCase(), 3.5);
+  const brand = legible(color.toLowerCase(), 4.5);
   return { brand, dark:legible(mix(brand, '#000000', 0.3), 6), soft:mix(brand, '#ffffff', 0.88) };
 }

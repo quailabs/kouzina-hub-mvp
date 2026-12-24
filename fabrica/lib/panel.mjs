@@ -13,6 +13,8 @@ import { DIST } from './construir.mjs';
 import { preview } from './probar.mjs';
 
 const get = (obj, key) => key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+// «cliente», «los-portales»… y nada que pueda salirse de la carpeta de la fábrica.
+const checkLevel = (kind, id) => { if (!['base', 'tipo', 'cliente'].includes(kind) || !/^[a-z0-9-]*$/.test(id) || (kind === 'base') !== (id === '')) throw Object.assign(new Error('no existe'), { status:404 }); };
 const STATIC = { '/':['panel/index.html', 'text/html'], '/panel.js':['panel/panel.js', 'text/javascript'], '/panel.css':['panel/panel.css', 'text/css'], '/paleta.mjs':['lib/paleta.mjs', 'text/javascript'], '/carta.mjs':['lib/carta.mjs', 'text/javascript'] };
 
 export async function startPanel(factory, { port = 9200, open = true } = {}) {
@@ -73,6 +75,7 @@ export async function startPanel(factory, { port = 9200, open = true } = {}) {
     const body = async () => { const parts = []; let size = 0; for await (const c of req) { size += c.length; if (size > 25e6) throw new Error('el archivo pasa de 25 MB'); parts.push(c); } return Buffer.concat(parts); };
     const json = async () => JSON.parse(await body() || '{}');
     const route = `${req.method} ${resource}`;
+    if (['nivel', 'imagen', 'carta'].includes(resource) && req.method !== 'POST') checkLevel(kind, id);
     if (route === 'GET estado') return overview();
     if (route === 'GET nivel') return detail(kind, id);
     if (route === 'PUT nivel') { const { clave, valor, heredar } = await json(); editor.set(kind, id, clave, heredar ? undefined : valor); return detail(kind, id); }
@@ -93,7 +96,9 @@ export async function startPanel(factory, { port = 9200, open = true } = {}) {
       const url = new URL(req.url, 'http://fabrica'), file = STATIC[url.pathname];
       if (file && req.method === 'GET') return reply(200, `${file[1]}; charset=utf-8`, fs.readFileSync(path.join(FACTORY_DIR, file[0])));
       if (url.pathname.startsWith('/imagen/') && req.method === 'GET') {
-        const [, , kind, id, key] = url.pathname.split('/').map(decodeURIComponent), source = get(factory.resolve(kind, id === '-' ? '' : id).value, key);
+        const [, , kind, name, key] = url.pathname.split('/').map(decodeURIComponent), id = name === '-' ? '' : name;
+        checkLevel(kind, id);
+        const source = get(factory.resolve(kind, id).value, key);
         if (!source || !['marca.icono', 'marca.logoTique'].includes(key)) return reply(404, 'text/plain', 'sin imagen');
         return reply(200, 'image/png', url.searchParams.has('tique') ? printed(readPng(source)) : fs.readFileSync(source));
       }

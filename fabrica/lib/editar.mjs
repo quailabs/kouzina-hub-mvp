@@ -66,7 +66,7 @@ export function openEditor(factory) {
     return id;
   }
 
-  // El icono se guarda cuadrado y de 512 puntos como mucho; el logo del tique, tal cual.
+  // El icono se guarda cuadrado y de 1024 puntos como mucho; el logo del tique, tal cual.
   function image(kind, id, key, png) {
     known(kind, id);
     const img = decodePng(png), size = Math.min(1024, Math.max(img.width, img.height));

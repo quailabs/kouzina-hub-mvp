@@ -66,7 +66,7 @@ export async function contentFor(factory, id = '') {
 function personalize(files, perfil, icon) {
   const { nombre, nombreCorto, local, marca } = perfil, color = palette(marca.color);
   const publico = { id:perfil.id, nombre, nombreCorto, local, tipo:perfil.tipo, marca, modulos:Object.fromEntries(Object.entries(perfil.modulos).map(([m, v]) => [m, { activo:v.activo }])), fabricante:{ marca:perfil.fabricante.marca || '', web:perfil.fabricante.web || '' } };
-  files.set('app/perfil.js', Buffer.from(`// ${nombre.replace(/[\r\n\u2028\u2029]/g, ' ')}: archivo generado por la fábrica de ejecutables.\nwindow.KOUZINA_PERFIL = ${js(publico)};\n`));
+  files.set('app/perfil.js', Buffer.from(`// Archivo generado por la fábrica de ejecutables.\nwindow.KOUZINA_PERFIL = ${js(publico)};\n`));
   swap(files, 'app/index.html', [
     ['content="#173f33"', `content="${color.dark}"`],
     ['content="Kouzina Hub: carta QR, mesas, comandas y caja para restaurantes pequeños."', `content="${html(nombre)}: carta, mesas, comandas y caja."`],
