@@ -306,7 +306,8 @@ export class LovableLink {
     // Correo de confirmación y recordatorio: los envía la app de Lovable (opcional).
     if (this.cfg.appUrl) try {
       const res = await fetch(`${this.cfg.appUrl}/api/public/kouzina/reservation`, { method:'POST', headers:{ authorization:`Bearer ${this.db.token}`, 'content-type':'application/json' }, body:JSON.stringify({ id:op.id, confirmed:op.t === 'res.new' ? op.row.status === 'confirmed' : op.event === 'confirmed' }), signal:AbortSignal.timeout(15000) });
-      this.status.mail = res.ok ? '' : `La app de Lovable no pudo enviar el correo (${res.status})`;
+      const mail = (await res.json().catch(() => ({})))?.email;
+      this.status.mail = !res.ok ? `La app de Lovable no pudo enviar el correo (${res.status})` : mail && !mail.sent && !/no tiene email/.test(mail.message) ? `Correo al cliente sin enviar: ${mail.message}` : '';
     } catch (_) { this.status.mail = 'No se pudo avisar a la app de Lovable para enviar el correo'; }
   }
   async saleTable(tableId) {

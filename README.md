@@ -32,6 +32,7 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Zina recomienda al dueño qué hacer (precios, carta, compras, caducidades, mermas, descuadres) a partir de sus datos.
 - Zina, asistente por WhatsApp para el dueño (ventas, márgenes, stock, pedidos), con Workers AI o Muse. Ver [docs/ASISTENTE.md](docs/ASISTENTE.md).
 - Tarjeta de fidelidad (Marketing): tarjeta de sellos anónima en el móvil, Apple Wallet y Google Wallet, sellado en caja con QR o código, y avisos push de ofertas. Ver [docs/FIDELIDAD.md](docs/FIDELIDAD.md).
+- Reservas e inventario enlazados con el proyecto de Lovable: pestaña Reservas, avisos en las mesas del Salón y stock que baja con cada venta, también sin internet. Ver [docs/RESERVAS.md](docs/RESERVAS.md).
 - Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
 
 ## Fuera del MVP

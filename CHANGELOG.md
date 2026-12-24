@@ -1,3 +1,11 @@
+# Reservas e inventario enlazados con Lovable
+- **Configuración › Reservas e inventario**: conecta el local con su proyecto de Lovable (reserva-f-cil-ai) con una cuenta del equipo. Los platos, ingredientes y mesas que se llaman igual se vinculan solos; los que faltan se crean allí con un botón.
+- **Pestaña Reservas**: confirmar, rechazar, asignar mesa, sentar, «no ha venido», editar y crear, con aviso de horario, aforo y choques de mesa. Lista de espera a la vista.
+- **Salón**: la próxima reserva de hoy en cada mesa y, dentro de la mesa, las alergias y notas. Al cobrar una mesa sentada con reserva, la reserva queda completada.
+- **Stock único**: cada venta descuenta los ingredientes en Lovable según su receta. Existencias, costes, mínimos y recetas se copian aquí; compras, mermas y recuentos de Kouzina se envían allí.
+- **Sin internet** se sigue trabajando: los cambios quedan en una cola guardada en disco y se envían en orden, sin duplicar.
+- Los descuentos y cortesías ya no alteran los ingredientes que se descuentan. La alarma compartida solo envía a la AEAT cuando le toca. Ver docs/RESERVAS.md.
+
 # Back-office tipo haddock: albaranes, inventario, escandallos, pedidos y Zina
 - **IA con la clave del restaurante**: Configuración › IA permite poner una clave de Claude (Anthropic), OpenAI o Gemini y elegir el modelo. Se prueba al guardar, se guarda fuera del estado (nunca llega a tablets ni a la carta) y la usan la lectura de albaranes, etiquetas y botellas, Insights y el análisis de Zina. Sin clave se sigue usando Workers AI.
 - **Albaranes sin pedido**: foto → la IA transcribe proveedor, número, fecha y líneas → se asigna cada línea a un producto (o se crea uno nuevo) → suma existencias, actualiza costes (con conversión g/kg, ml/l) y avisa de subidas. Histórico de albaranes y compras del mes por proveedor. Las recepciones de pedidos también quedan en el histórico.
