@@ -68,7 +68,11 @@ const factory = openFactory({ dir, privateDir:path.join(dir, 'privado') });
   assert.match(problems({ modulos:{ reservas:{ opciones:{ key:'sb_secret_abc' } } } }), /clave secreta/);
   assert.match(problems({ marca:{ icono:'no-esta.png' } }), /no encuentro la imagen/); assert.match(problems({ carta:'no-esta.txt' }), /no encuentro la carta/);
   await assert.rejects(factory.perfil('mal'), /tiene fallos/);
-  fs.rmSync(path.join(dir, 'clientes/mal'), { recursive:true });
+  // Sin los datos de la factura se puede construir, pero se avisa de cuáles faltan
+  problems({}); assert.match(factory.resolve('cliente', 'mal').missing, /^faltan la razón social, el NIF y la dirección \(van en .*privado\/mal\.json\)/);
+  put('privado/mal.json', { fiscal:{ razonSocial:'Mal SL', direccion:'Calle Mayor 1' } }); assert.match(factory.resolve('cliente', 'mal').missing, /^falta el NIF \(va en/);
+  put('privado/mal.json', { fiscal:{ razonSocial:'Mal SL', direccion:'Calle Mayor 1', nif:'B12345674' } }); assert.equal(factory.resolve('cliente', 'mal').missing, ''); assert.equal(factory.resolve('tipo', 'bar').missing, '');
+  for (const f of ['clientes/mal', 'privado/mal.json']) fs.rmSync(path.join(dir, f), { recursive:true });
 }
 
 // 3) Segundo local de un cliente: hereda la marca, no su identidad

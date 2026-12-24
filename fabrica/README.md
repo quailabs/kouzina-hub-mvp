@@ -94,6 +94,8 @@ Para añadir un módulo nuevo, apúntalo en `modulos.json` y relaciona su pesta�
 
 El repositorio es público, así que la razón social, el NIF, la dirección y las claves no se admiten en `clientes/`. El panel los guarda solo en `privado/`, que git ignora. **Haz copia de esa carpeta**, porque no está en GitHub. Con la variable `KOUZINA_FABRICA_PRIVADO` se puede tener en otro sitio, por ejemplo en una carpeta sincronizada.
 
+Si a un cliente le faltan esos datos, la fábrica avisa y el ejecutable sale igual: se completan en el ordenador del local.
+
 `privado/comun.json` guarda lo común a todos: el NIF y la razón social del fabricante, y la clave maestra de la nube.
 
 Nunca entran en un ejecutable el certificado digital ni las contraseñas. Cada restaurante elige su certificado en su propio ordenador.

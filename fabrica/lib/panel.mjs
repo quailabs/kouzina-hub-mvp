@@ -50,7 +50,7 @@ export async function startPanel(factory, { port = 9200, open = true } = {}) {
       modulos:Object.fromEntries(factory.modules.map(m => { const v = r.value.modulos?.[m.id] || {}, from = k => r.origin[`modulos.${m.id}.${k}`]; return [m.id, { activo:v.activo !== false, origen:from('activo') || '', opciones:Object.fromEntries((m.opciones || []).map(o => [o.id, { valor:v.opciones?.[o.id] || '', origen:from(`opciones.${o.id}`) || '' }])) }]; })),
       porDefecto:kind === 'cliente' ? { nombreCorto:shortName(r.value.nombre), 'fiscal.nombreComercial':r.value.nombre, 'ejecutable.nombre':r.value.nombre } : {},
       carta:r.menu ? menuToText(r.menu) : '', mesas:(r.value.mesas || []).reduce((n, z) => n + tableIds(z).length, 0),
-      errores:r.errors, avisos:r.warnings, archivos:last, maquinas:r.value.ejecutable?.maquinas || [], usan:factory.clientIds().filter(c => { try { return factory.levelsOf('cliente', c).some(l => l.ref === level.ref && c !== id); } catch (_) { return false; } }),
+      errores:r.errors, avisos:[...r.warnings, r.missing].filter(Boolean), archivos:last, maquinas:r.value.ejecutable?.maquinas || [], usan:factory.clientIds().filter(c => { try { return factory.levelsOf('cliente', c).some(l => l.ref === level.ref && c !== id); } catch (_) { return false; } }),
     };
   }
 

@@ -55,7 +55,7 @@ const commands = {
     for (const id of factory.typeIds()) { const r = factory.resolve('tipo', id); bad += report(r, `Tipo ${id}`); }
     for (const id of factory.clientIds()) { const r = factory.resolve('cliente', id); bad += report(r, `Cliente ${id}`); }
     for (const problem of factory.conflicts()) { bad++; console.log(`✗ ${problem}`); }
-    if (bad) process.exitCode = 1; else console.log('Todo correcto.');
+    if (bad) process.exitCode = 1; else console.log('Sin errores.');
   },
   async construir(id) {
     const { build } = await import('./lib/construir.mjs');
@@ -70,9 +70,9 @@ const commands = {
   },
 };
 function client(id) { if (!factory.clientIds().includes(id)) throw new Error(`No existe el cliente «${id || ''}». Hay: ${factory.clientIds().join(', ')}`); return id; }
-function report({ errors, warnings }, title) {
+function report({ errors, warnings, missing }, title) {
   for (const e of errors) console.log(`✗ ${title ? `${title}: ` : ''}${e}`);
-  for (const w of warnings) console.log(`! ${title ? `${title}: ` : ''}${w}`);
+  for (const w of [...warnings, missing].filter(Boolean)) console.log(`! ${title ? `${title}: ` : ''}${w}`);
   return errors.length;
 }
 

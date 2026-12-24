@@ -26,6 +26,8 @@ export async function build(factory, id, { machines, dist = DIST, suelto = false
   const wanted = machines?.length ? machines : content.machines;
   for (const m of wanted) if (!MACHINES[m]) throw new Error(`no existe la máquina «${m}» (hay: ${Object.keys(MACHINES).join(', ')})`);
   log(`${about.nombre} · Kouzina Local ${about.version} · compilación ${about.build}`);
+  const { missing } = id ? factory.resolve('cliente', id) : {};
+  if (missing) log(`Aviso: ${missing}`);
   const cache = path.join(dist, '.cache'), folder = path.join(dist, id || 'generico');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'kouzina-fabrica-'));
   const done = [];

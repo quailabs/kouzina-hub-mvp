@@ -20,6 +20,7 @@ export const FACTORY_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.u
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const FILES = ['marca.icono', 'marca.logoTique', 'carta'];
 const get = (obj, key) => key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
+const LEGAL = { razonSocial:'la razón social', nif:'el NIF', direccion:'la dirección' };
 
 // Mezcla `source` sobre `target` y anota en `origin` de qué nivel sale cada valor.
 export function merge(target, source, ref, origin = {}, trail = '') {
@@ -151,7 +152,10 @@ export function openFactory({ dir = FACTORY_DIR, privateDir = process.env.KOUZIN
       } catch (error) { errors.push(error.code === 'ENOENT' ? `no encuentro la carta ${shown(file)}` : `${shown(file)}: ${error.message}`); }
     }
     for (const key of ['marca.icono', 'marca.logoTique']) { const file = get(value, key); if (file && !fs.existsSync(file)) errors.push(`no encuentro la imagen ${shown(file)}`); }
-    return { kind, id, ref:levels.findLast(l => l.kind !== 'privado').ref, levels, value, origin, menu, type:type?.id || '', typeName:type?.titulo || '', errors:[...new Set(errors)], warnings:[...new Set(warnings)] };
+    // No impide sacar el ejecutable: el tique sale sin esos datos hasta que se escriban en el local.
+    const lacks = kind === 'cliente' ? Object.keys(LEGAL).filter(k => !value.fiscal?.[k]).map(k => LEGAL[k]) : [], many = lacks.length > 1;
+    const missing = lacks.length ? `${many ? 'faltan' : 'falta'} ${new Intl.ListFormat('es').format(lacks)} (${many ? 'van' : 'va'} en ${shown(fileOf.privado(id))}). Sin eso, habrá que completarlo en el ordenador del local, en Configuración > Facturación` : '';
+    return { kind, id, ref:levels.findLast(l => l.kind !== 'privado').ref, levels, value, origin, menu, type:type?.id || '', typeName:type?.titulo || '', errors:[...new Set(errors)], warnings:[...new Set(warnings)], missing };
   }
 
   // Choques entre clientes que por separado parecen correctos.
