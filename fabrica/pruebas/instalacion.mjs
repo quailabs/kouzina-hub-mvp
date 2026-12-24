@@ -5,17 +5,21 @@
 //   3. tira el servidor y comprueba que vuelve solo, abre desde el icono y desinstala
 //
 //   node fabrica/pruebas/instalacion.mjs <genérico.zip> <cliente.zip> --instalar-aqui
+//
+// En lugar del genérico admite un instalador de antes de la fábrica (KouzinaLocal.exe,
+// instalar.sh o INSTALAR.command), para probar la actualización de los locales que lo tienen.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const [genericZip, clientZip, sure] = process.argv.slice(2);
+const [first, clientZip, sure] = process.argv.slice(2), old = !/\.zip$/.test(first || '');
 if (sure !== '--instalar-aqui') { console.error('Instala y desinstala Kouzina Local en este ordenador. Si es lo que quieres, añade --instalar-aqui'); process.exit(1); }
 const WIN = process.platform === 'win32', MAC = process.platform === 'darwin', BASE = 'http://127.0.0.1:9101';
-// En Windows, un usuario con espacios, tildes y eñe; en Mac, el de verdad (lo exige launchd).
-const user = WIN ? path.join(os.tmpdir(), 'JOSÉ NÚÑEZ PRUEBA') : os.homedir();
+// En Windows, un usuario con espacios, tildes y eñe (la versión antigua no los admitía); en
+// Mac, el de verdad (lo exige launchd).
+const user = WIN ? path.join(os.tmpdir(), old ? 'JUAN CARLOS PRUEBA' : 'JOSÉ NÚÑEZ PRUEBA') : os.homedir();
 const env = { ...process.env, KOUZINA_NO_ABRIR:'1', ...(WIN ? { USERPROFILE:user, LOCALAPPDATA:path.join(user, 'AppData', 'Local'), APPDATA:path.join(user, 'AppData', 'Roaming') } : {}) };
 if (WIN) for (const dir of [env.LOCALAPPDATA, env.APPDATA, path.join(user, 'Desktop')]) fs.mkdirSync(dir, { recursive:true });
 const HOME = WIN ? path.join(env.LOCALAPPDATA, 'KouzinaLocal') : MAC ? path.join(user, 'Library', 'Application Support', 'KouzinaLocal') : path.join(user, '.local', 'share', 'kouzina-local');
@@ -39,17 +43,17 @@ function unpack(zip) {
   return path.join(dir, fs.readdirSync(dir).find(f => f !== 'LEEME.txt'));
 }
 async function install(program) {
-  const before = (await info())?.build;
-  if (MAC) {
+  const before = (await info())?.build, script = /\.(sh|command)$/.test(program);
+  if (MAC && !script) {
     // Con la marca de «descargado de internet» en Node.js, como quedaría tras bajarlo.
     run('xattr', ['-w', 'com.apple.quarantine', '0083;00000000;Safari;', path.join(program, 'Contents', 'Resources', 'node')]);
     assert.equal(run('open', [program]).code, 0);
     await sleep(1500);
     await until('fin del instalador', () => run('pgrep', ['-f', 'Resources/programa/instalador.cjs']).code !== 0, 120);
   } else {
-    const r = run(program);
+    const r = script ? run('bash', [program]) : run(program);
     console.log(r.text);
-    assert.equal(r.code, 0); assert.match(r.text, /instalado y funcionando/);
+    assert.equal(r.code, 0); assert.match(r.text, /instalado y funcionando|esta funcionando/);
   }
   const now = await until('arranque', async () => { const i = await info(); return i && i.build !== before && i; });
   console.log(now);
@@ -58,8 +62,8 @@ async function install(program) {
 const uninstall = program => (MAC ? run(path.join(program, 'Contents', 'MacOS', 'instalar'), ['--desinstalar']) : run(program, ['--desinstalar']));
 const action = async (shop, body) => { const r = await fetch(`${BASE}/api/action?shop=${shop}`, { method:'POST', body:JSON.stringify(body) }), j = await r.json(); assert.ok(r.ok, JSON.stringify(j)); return j.state; };
 
-step('Un local que ya trabajaba con el instalador genérico');
-const generic = unpack(genericZip), client = unpack(clientZip);
+step(`Un local que ya trabajaba con ${old ? 'una versión de antes de la fábrica' : 'el instalador genérico'}`);
+const generic = old ? path.resolve(first) : unpack(first), client = unpack(clientZip);
 assert.equal((await install(generic)).shop, 'el-rincon');
 await action('el-rincon', { type:'fiscal.update', patch:{ tradeName:'Los Portales Restaurante' } });
 let state = await action('el-rincon', { type:'table.item.add', tableId:'B1', item:{ itemId:'cafe', name:'Café con leche', qty:2, unitPrice:1.5, lineTotal:3, modifiers:[] } });

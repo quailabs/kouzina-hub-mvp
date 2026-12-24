@@ -62,7 +62,11 @@ jobs:
           - { maquina: mac-intel, equipo: macos-15-intel }
           - { maquina: linux, equipo: ubuntu-24.04 }
           - { maquina: linux-arm, equipo: ubuntu-24.04-arm }
-    name: instalar (${{ matrix.maquina }})
+          # Encima de la 2.0.0, la última de antes de la fábrica y la que ya hay en los locales.
+          - { maquina: windows, equipo: windows-latest, anterior: anterior/dist/KouzinaLocal.exe }
+          - { maquina: mac-intel, equipo: macos-15-intel, anterior: anterior/bridge/mac/INSTALAR.command }
+          - { maquina: linux, equipo: ubuntu-24.04, anterior: anterior/bridge/linux/instalar.sh }
+    name: instalar (${{ matrix.maquina }}${{ matrix.anterior && ', sobre la 2.0.0' }})
     runs-on: ${{ matrix.equipo }}
     steps:
       - uses: actions/checkout@v4
@@ -79,10 +83,18 @@ jobs:
           sudo loginctl enable-linger "$USER"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           for i in 1 2 3 4 5 6 7 8 9 10; do XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show-environment >/dev/null 2>&1 && break; sleep 1; done
+      - name: Traer la 2.0.0
+        if: matrix.anterior
+        uses: actions/checkout@v4
+        with:
+          ref: a855f57bea1912edd45afe8ba24816c911ece5e2
+          path: anterior
+      - if: matrix.anterior && runner.os == 'Windows'
+        run: node anterior/bridge/windows/build-exe.mjs
       - name: Instalar, actualizar y desinstalar
-        run: node fabrica/pruebas/instalacion.mjs ejecutables/generico/KouzinaLocal-${{ matrix.maquina }}.zip ejecutables/los-portales/LosPortales-${{ matrix.maquina }}.zip --instalar-aqui
+        run: node fabrica/pruebas/instalacion.mjs ${{ matrix.anterior || format('ejecutables/generico/KouzinaLocal-{0}.zip', matrix.maquina) }} ejecutables/los-portales/LosPortales-${{ matrix.maquina }}.zip --instalar-aqui
       - name: Arranca también en Ubuntu 20.04
-        if: matrix.maquina == 'linux'
+        if: matrix.maquina == 'linux' && !matrix.anterior
         run: |
           unzip -q ejecutables/los-portales/LosPortales-linux.zip -d antiguo
           docker run --rm -v "$PWD/antiguo:/x:ro" ubuntu:20.04 sh -c 'cp "/x/Los Portales" /tmp/lp && /tmp/lp --servidor > /tmp/out.txt 2>&1 & sleep 6; cat /tmp/out.txt; grep -q "los-portales" /tmp/out.txt'
