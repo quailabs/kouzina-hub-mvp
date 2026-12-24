@@ -100,7 +100,7 @@ export function openFactory({ dir = FACTORY_DIR, privateDir = process.env.KOUZIN
           if (problem) errors.push(`${where}: «${key}»: ${problem}`);
           continue;
         }
-        if (isObject(value) && [...FIELDS.map(f => f.clave), 'modulos.', ...FACTORY_ONLY].some(k => k.startsWith(`${key}.`))) { visit(value, key); continue; }
+        if (isObject(value) && [...FIELDS.map(f => f.clave), 'modulos.'].some(k => k.startsWith(`${key}.`))) { visit(value, key); continue; }
         const like = closest(key, FIELDS.map(f => f.clave));
         warnings.push(`${where}: no conozco «${key}» y no hace nada${like ? `. ¿Querías decir «${like}»?` : ''}`);
       }

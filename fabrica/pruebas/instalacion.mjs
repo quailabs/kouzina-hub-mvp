@@ -31,8 +31,10 @@ const step = text => console.log(`\n── ${text}`);
 function unpack(zip) {
   const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kz-')), 'Descargas de María');
   fs.mkdirSync(dir, { recursive:true });
-  const r = WIN ? run('powershell', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath '${path.resolve(zip)}' -DestinationPath '${dir}'`]) : MAC ? run('ditto', ['-xk', path.resolve(zip), dir]) : run('unzip', ['-q', path.resolve(zip), '-d', dir]);
+  // En Windows, con el propio Explorador («Extraer todo»), que es lo que usará el local.
+  const r = WIN ? run('powershell', ['-NoProfile', '-Command', `$sh = New-Object -ComObject Shell.Application; $sh.Namespace('${dir}').CopyHere($sh.Namespace('${path.resolve(zip)}').Items(), 0x614)`]) : MAC ? run('ditto', ['-xk', path.resolve(zip), dir]) : run('unzip', ['-q', path.resolve(zip), '-d', dir]);
   assert.equal(r.code, 0, r.text);
+  console.log(path.basename(zip), '→', fs.readdirSync(dir), r.text.trim());
   assert.ok(fs.readFileSync(path.join(dir, 'LEEME.txt'), 'utf8').includes('INSTALAR'));
   return path.join(dir, fs.readdirSync(dir).find(f => f !== 'LEEME.txt'));
 }

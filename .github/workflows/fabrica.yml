@@ -57,7 +57,7 @@ jobs:
       matrix:
         include:
           - { maquina: windows, equipo: windows-latest }
-          - { maquina: mac-apple, equipo: macos-15 }
+          - { maquina: mac-apple, equipo: macos-latest }
           - { maquina: mac-intel, equipo: macos-15-intel }
           - { maquina: linux, equipo: ubuntu-24.04 }
           - { maquina: linux-arm, equipo: ubuntu-24.04-arm }

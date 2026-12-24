@@ -2,7 +2,7 @@
 // va a su sitio: los datos fiscales y las claves, a fabrica/privado/.
 import fs from 'node:fs';
 import path from 'node:path';
-import { FIELD, FACTORY_ONLY } from './campos.mjs';
+import { FIELD } from './campos.mjs';
 import { parseMenu, slug } from './carta.mjs';
 import { decodePng, encodePng, square } from './imagen.mjs';
 
@@ -34,10 +34,11 @@ export function openEditor(factory) {
   function set(kind, id, key, value) {
     known(kind, id);
     const field = FIELD[key], meta = ['titulo', 'descripcion', 'hereda'].includes(key), module = key.match(/^modulos\.([a-z-]+)\.(activo|opciones\.\w+)$/);
-    if (!field && !meta && !module && !FACTORY_ONLY.includes(key)) throw new Error(`no existe el dato «${key}»`);
+    if (!field && !meta && !module) throw new Error(`no existe el dato «${key}»`);
     if (field && value !== undefined) { const problem = field.valida?.(value); if (problem) throw new Error(`${field.nombre}: ${problem}`); }
     if (field?.propio && kind !== 'cliente') throw new Error(`«${field.nombre}» es de cada cliente`);
-    const file = field?.privado || FACTORY_ONLY.includes(key) ? privateOf(kind, id) : factory.fileOf[kind](id);
+    if (field?.soloFabrica && kind !== 'base') throw new Error(`«${field.nombre}» es común: ponlo en la base`);
+    const file = field?.privado ? privateOf(kind, id) : factory.fileOf[kind](id);
     const before = read(file), next = structuredClone(before || {});
     // «modulos.ia: false» abreviado pasa a objeto para poder tocar sus opciones.
     if (module && typeof next.modulos?.[module[1]] === 'boolean') next.modulos[module[1]] = { activo:next.modulos[module[1]] };

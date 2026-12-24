@@ -3,6 +3,8 @@
 //
 // privado: identifica a una empresa o es una clave. No se admite en los archivos que
 // van al repositorio (es público): se guarda en fabrica/privado/, que git ignora.
+// soloFabrica: además es común a todos los clientes y nunca entra en un ejecutable.
+// propio: es de cada cliente y no se hereda.
 import { nifValid } from '../../src/verifactu.js';
 import { MACHINES } from './maquinas.mjs';
 
@@ -20,7 +22,7 @@ const text = max => v => (typeof v !== 'string' || !v.trim() ? 'escribe un texto
 const oneOf = (...values) => v => (values.includes(v) ? '' : `usa uno de estos: ${values.join(', ')}`);
 
 export const FIELDS = [
-  { clave:'nombre', grupo:'identidad', tipo:'texto', nombre:'Nombre del restaurante', ejemplo:'Los Portales', valida:text(40) },
+  { clave:'nombre', grupo:'identidad', tipo:'texto', nombre:'Nombre del restaurante', ejemplo:'Los Portales', propio:true, valida:text(40) },
   { clave:'nombreCorto', grupo:'identidad', tipo:'texto', nombre:'Nombre corto', ayuda:'Para debajo del icono en el móvil. Si no se pone, se usa el nombre.', valida:text(14) },
   { clave:'local', grupo:'identidad', tipo:'texto', nombre:'Identificador del local', ayuda:'Va en los enlaces y en la carpeta de datos. No lo cambies con el local ya funcionando.', propio:true, valida:v => (/^[a-z0-9-]{1,60}$/.test(v) ? '' : 'solo minúsculas, números y guiones') },
   { clave:'marca.color', grupo:'identidad', tipo:'color', nombre:'Color', valida:v => (/^#[0-9a-f]{6}$/i.test(v) ? '' : 'escribe un color como #9e1b1e') },
@@ -49,9 +51,12 @@ export const FIELDS = [
   { clave:'nube.url', grupo:'nube', tipo:'texto', nombre:'Dirección de Kouzina en la nube', ejemplo:'https://kh.quailabs.tech', valida:validateCloudUrl },
   { clave:'nube.clave', grupo:'nube', tipo:'clave', nombre:'Clave de sincronización del local', ayuda:'Con la clave maestra guardada en los datos comunes se calcula sola, distinta para cada local.', privado:true, valida:text(200) },
 
+  { clave:'nube.claveMaestra', grupo:'nube', tipo:'clave', nombre:'Clave maestra de la nube', ayuda:'El secreto KOUZINA_HUB_SECRET del Worker. No sale de este ordenador: con ella se calcula la clave de cada local.', privado:true, soloFabrica:true },
+
   { clave:'ejecutable.nombre', grupo:'ejecutable', tipo:'texto', nombre:'Nombre del ejecutable', ayuda:'Si no se pone, se usa el nombre del restaurante.', valida:v => (/^[^\\/:*?"<>|\u0000-\u001f]{1,40}$/.test(String(v)) && !/[. ]$/.test(v) ? '' : 'sin / \\ : * ? " < > | y sin punto ni espacio al final') },
   { clave:'ejecutable.maquinas', grupo:'ejecutable', tipo:'maquinas', nombre:'Máquinas', valida:v => (Array.isArray(v) && v.length && v.every(m => MACHINES[m]) ? '' : `lista con: ${Object.keys(MACHINES).join(', ')}`) },
   { clave:'ejecutable.node', grupo:'ejecutable', tipo:'texto', nombre:'Versión de Node.js', ayuda:'La misma para todos los clientes; se cambia en la base.', valida:v => (/^\d{2}\.\d+\.\d+$/.test(v) ? '' : 'una versión exacta, como 22.24.0') },
+  { clave:'firma.windows', grupo:'ejecutable', tipo:'texto', nombre:'Orden para firmar el .exe', ayuda:'Opcional. Con un certificado de firma de código, Windows deja de avisar al instalar.', ejemplo:'signtool sign /n "Mi empresa" /fd SHA256 {archivo}', privado:true, soloFabrica:true },
 
   { clave:'fabricante.marca', grupo:'fabricante', tipo:'texto', nombre:'Marca', valida:text(60) },
   { clave:'fabricante.web', grupo:'fabricante', tipo:'texto', nombre:'Web', valida:v => (/^https:\/\/\S+$/.test(v) ? '' : 'una dirección https://') },
@@ -62,8 +67,8 @@ export const FIELD = Object.fromEntries(FIELDS.map(f => [f.clave, f]));
 
 // Claves que solo describen el nivel: no se heredan.
 export const META = ['hereda', 'titulo', 'descripcion'];
-// Claves de fabrica/privado/comun.json que usa la fábrica y nunca entran en un ejecutable.
-export const FACTORY_ONLY = ['nube.claveMaestra', 'firma.windows'];
+// Las de fabrica/privado/comun.json que usa la fábrica y nunca entran en un ejecutable.
+export const FACTORY_ONLY = FIELDS.filter(f => f.soloFabrica).map(f => f.clave);
 
 function validateTables(list) {
   if (!Array.isArray(list) || !list.length) return 'añade al menos una zona';
