@@ -610,8 +610,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
   async function imageToLogo(file) {
     const img = await createImageBitmap(file);
-    const width = Math.max(8, Math.min(384, Math.floor(img.width / 8) * 8));
-    const height = Math.max(1, Math.min(320, Math.round(img.height * width / img.width)));
+    // Cabe en 384 × 320 puntos sin deformarse; el ancho va de 8 en 8.
+    const width = Math.max(8, Math.floor(img.width * Math.min(1, 384 / img.width, 320 / img.height) / 8) * 8);
+    const height = Math.max(1, Math.round(img.height * width / img.width));
     const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
     const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); ctx.drawImage(img, 0, 0, width, height);
     const px = ctx.getImageData(0, 0, width, height).data;

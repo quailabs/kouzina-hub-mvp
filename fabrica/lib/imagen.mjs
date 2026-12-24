@@ -125,7 +125,7 @@ export function encodeIcns(img) {
 // Logo del tique: 1 bit por punto con tramado, igual que al elegirlo en Hardware e
 // impresoras (public/app.js · imageToLogo). Máximo 384 × 320 puntos.
 export function ticketLogo(img) {
-  const width = Math.max(8, Math.min(384, Math.floor(img.width / 8) * 8)), height = Math.max(1, Math.min(320, Math.round(img.height * width / img.width)));
+  const width = Math.max(8, Math.floor(img.width * Math.min(1, 384 / img.width, 320 / img.height) / 8) * 8), height = Math.max(1, Math.round(img.height * width / img.width));
   const small = resize(img, width, height), lum = new Float32Array(width * height);
   for (let i = 0; i < lum.length; i++) {
     const a = small.data[i * 4 + 3] / 255, over = k => small.data[i * 4 + k] * a + 255 * (1 - a), v = 0.299 * over(0) + 0.587 * over(1) + 0.114 * over(2);
