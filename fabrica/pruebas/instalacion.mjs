@@ -24,7 +24,8 @@ const env = { ...process.env, KOUZINA_NO_ABRIR:'1', ...(WIN ? { USERPROFILE:user
 if (WIN) for (const dir of [env.LOCALAPPDATA, env.APPDATA, path.join(user, 'Desktop')]) fs.mkdirSync(dir, { recursive:true });
 const HOME = WIN ? path.join(env.LOCALAPPDATA, 'KouzinaLocal') : MAC ? path.join(user, 'Library', 'Application Support', 'KouzinaLocal') : path.join(user, '.local', 'share', 'kouzina-local');
 
-const run = (cmd, args = [], options = {}) => { const r = spawnSync(cmd, args, { env, input:'\n', encoding:'utf8', timeout:180000, ...options }); if (r.error) throw r.error; return { code:r.status, text:`${r.stdout || ''}${r.stderr || ''}` }; };
+// EPIPE: el programa terminó sin leer el Intro que se le manda; no es un fallo.
+const run = (cmd, args = [], options = {}) => { const r = spawnSync(cmd, args, { env, encoding:'utf8', timeout:180000, ...options }); if (r.error && r.error.code !== 'EPIPE') throw r.error; return { code:r.status, text:`${r.stdout || ''}${r.stderr || ''}` }; };
 const ps = script => run('powershell', ['-NoProfile', '-Command', `[Console]::OutputEncoding = [Text.Encoding]::UTF8; ${script}`]).text.trim();
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const info = () => fetch(`${BASE}/api/hub/info`, { signal:AbortSignal.timeout(2000) }).then(r => r.json(), () => null);
@@ -51,7 +52,7 @@ async function install(program) {
     await sleep(1500);
     await until('fin del instalador', () => run('pgrep', ['-f', 'Resources/programa/instalador.cjs']).code !== 0, 120);
   } else {
-    const r = script ? run('bash', [program]) : run(program);
+    const enter = { input:'\n' }, r = script ? run('bash', [program], enter) : run(program, [], enter);
     console.log(r.text);
     assert.equal(r.code, 0); assert.match(r.text, /instalado y funcionando|esta funcionando/);
   }
