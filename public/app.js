@@ -1770,10 +1770,24 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   });
   document.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.id === 'assistantInput') $('[data-action="buy-assistant-send"]')?.click(); });
 
+  let tableModalOpen = false;
   function showModal(content, wide = false) {
+    tableModalOpen = false;
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
-  function closeModal() { $('#modalRoot').innerHTML = ''; }
+  function closeModal() { tableModalOpen = false; $('#modalRoot').innerHTML = ''; }
+  // Otro dispositivo cambió algo: la ventana de la mesa abierta se pone al día sin
+  // perder el punto donde estaba (así se puede trabajar en el móvil y en la caja a la vez).
+  function refreshOpenTableModal() {
+    if (!tableModalOpen || !staffTableMode || !activeTable || !$('#modalRoot').innerHTML) return;
+    if (!state.tables.some(t => t.id === activeTable)) { closeModal(); return; }
+    // Si se está escribiendo un extra especial, se espera a que termine.
+    const root = $('#modalRoot'), el = document.activeElement;
+    if ((el && root.contains(el) && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) || root.querySelector('details.special-extra[open]')) { clearTimeout(refreshOpenTableModal.t); refreshOpenTableModal.t = setTimeout(refreshOpenTableModal, 1500); return; }
+    const box = $('#modalRoot .modal'), top = box ? box.scrollTop : 0;
+    renderTableOrderModal();
+    const again = $('#modalRoot .modal'); if (again) again.scrollTop = top;
+  }
 
   function openCart() {
     showModal(`<div class="modal-head"><div><h2>Tu pedido</h2><p>${esc(activeTable ? `Mesa ${activeTable}` : 'Para recoger')} · Revisa antes de confirmar</p></div><button class="icon-close" data-action="close-modal">×</button></div>
@@ -1890,6 +1904,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     ].sort((a, b) => b.at - a.at);
     return rows.map(r => r.html).join('') + `<div class="cart-total"><span>Cobrado hoy en esta mesa</span><strong>${money(today.reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></div>`;
   }
+  const lineKeyOf = l => JSON.stringify([l.itemId, l.modifiers || [], (l.courses || []).map(c => c.optionId)]);
   function renderTableOrderModal() {
     const table=state.tables.find(item=>item.id===activeTable); if(!table)return;
     const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0];
@@ -1898,7 +1913,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const categoryTabs=state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category?.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('');
     const products=category?category.items.map(item=>renderMenuItem(item,true)).join(''):'<div class="empty-state">No hay productos en la carta.</div>';
     const lines=existing.flatMap(order=>(order.items||[]).map((item,index)=>({order,item,index})));
-    const account=lines.length?lines.map(({order,item,index})=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong><small class="ticket-mods">${esc([orderStatusLabel(order),...(item.modifiers||[])].join(' · '))}</small></span><span style="display:flex;gap:8px;align-items:center"><strong>${money(item.lineTotal||0)}</strong>${order.splitPaidCount?'':`<button type="button" class="btn btn-small" data-action="table-item-remove" data-order="${esc(order.id)}" data-index="${index}" aria-label="Quitar uno de ${esc(item.name)}">−</button>`}</span></div>`).join(''):'<div class="empty-state">La mesa está vacía. Toca productos de la carta y se guardan solos.</div>';
+    const account=lines.length?lines.map(({order,item,index})=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong><small class="ticket-mods">${esc([orderStatusLabel(order),...(item.modifiers||[])].join(' · '))}</small></span><span style="display:flex;gap:8px;align-items:center"><strong>${money(item.lineTotal||0)}</strong>${order.splitPaidCount?'':`<span class="qty-stepper"><button type="button" class="btn btn-small" data-action="table-item-remove" data-order="${esc(order.id)}" data-index="${index}" data-key="${esc(lineKeyOf(item))}" aria-label="Quitar uno de ${esc(item.name)}">−</button><button type="button" class="btn btn-small" data-action="table-item-more" data-order="${esc(order.id)}" data-index="${index}" aria-label="Añadir otro ${esc(item.name)}">+</button></span>`}</span></div>`).join(''):'<div class="empty-state">La mesa está vacía. Toca productos de la carta y se guardan solos.</div>';
     const pendingKitchen=existing.filter(order=>order.status==='new').length;
     const confirmCancel=cancelArmed===activeTable;
     showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)} · ${money(total)}</h2><p>${esc(table.area||'Sala')} · todo se guarda al momento; ciérrala y vuelve cuando quieras</p></div><button class="icon-close" data-action="close-modal">×</button></div>
@@ -1911,6 +1926,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="menu-grid">${products}</div>
       <details class="panel" style="margin-top:16px;padding:14px"><summary><strong>Historial de hoy de esta mesa</strong></summary>${tableHistoryMarkup(activeTable)}</details>
       <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar (se queda guardado)</button></div>`,true);
+    tableModalOpen = true;
   }
   function openMenuItemEditor(itemId = null) {
     const item = itemId ? findMenuItem(itemId) : null;
@@ -1985,7 +2001,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         break;
       }
       case 'table.item.remove': {
-        const order = state.orders.find(o => o.id === action.orderId); const line = order?.items[action.index];
+        const order = state.orders.find(o => o.id === action.orderId);
+        if (order && action.key && order.items[action.index] && lineKeyOf(order.items[action.index]) !== action.key) action = { ...action, index:order.items.findIndex(l => lineKeyOf(l) === action.key) };
+        const line = order?.items[action.index];
         if (!line) break;
         const unit = line.lineTotal / Math.max(1, line.qty);
         if (line.qty > 1) { line.qty -= 1; line.lineTotal = Math.round((line.lineTotal - unit) * 100) / 100; } else order.items.splice(action.index, 1);
@@ -2164,6 +2182,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           // En Hardware y Marketing no se repinta: borraría lo que se está escribiendo o el archivo elegido.
           if (view === 'hardware' || view === 'marketing' || view === 'reservas-config') { setTimeout(autoPrintKitchen, 0); return; }
           render();
+          refreshOpenTableModal();
         }
       } catch (_) {}
     });
@@ -2319,8 +2338,19 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     else if (action === 'table-add-order') { staffTableMode=true; activeTable=button.dataset.table; cart=[]; selectedMods={}; activeCategory=state.menu[0]?.id || activeCategory; renderTableOrderModal(); }
     else if (action === 'send-kitchen') { const pending=getOrdersForTable(button.dataset.table||activeTable).filter(order=>order.status==='new'); for(const order of pending) await commit({type:'order.status',id:order.id}); toast(pending.length?'Comandas enviadas a cocina':'No hay comandas pendientes'); renderTableOrderModal(); }
     else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
+    else if (action === 'table-item-more') {
+      // Otra unidad igual (mismos extras y precio). Si esa comanda ya está en cocina,
+      // va en una comanda nueva para que cocina la vea.
+      const order = state.orders.find(o => o.id === button.dataset.order), line = order?.items[Number(button.dataset.index)];
+      if (!line || !activeTable) return;
+      const unit = Math.round(Number(line.lineTotal || 0) / Math.max(1, Number(line.qty) || 1) * 100) / 100;
+      const newId = crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+      const result = await commit({ type:'table.item.add', tableId:activeTable, orderId:newId, item:{ itemId:line.itemId, name:line.name, qty:1, modifiers:line.modifiers || [], courses:line.courses || [], lineTotal:unit } });
+      if (result.error) toast(`No se pudo añadir: ${result.serverError || result.error.message}`, true);
+      if (staffTableMode) renderTableOrderModal();
+    }
     else if (action === 'table-item-remove') {
-      const result = await commit({ type:'table.item.remove', orderId:button.dataset.order, index:Number(button.dataset.index) });
+      const result = await commit({ type:'table.item.remove', orderId:button.dataset.order, index:Number(button.dataset.index), key:button.dataset.key });
       if (result.error) toast(`No se pudo quitar: ${result.serverError || result.error.message}`, true);
       if (staffTableMode) renderTableOrderModal();
     }

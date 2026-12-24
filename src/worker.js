@@ -411,6 +411,10 @@ export class RestaurantRoom {
         const order = this.state.orders.find(o => o.id === action.orderId);
         if (!order) return 'Order not found';
         if (order.splitPaidCount) return 'Esta comanda ya tiene pagos parciales';
+        // Con varios dispositivos a la vez la posición puede haber cambiado: manda la línea.
+        let index = Number(action.index);
+        if (typeof action.key === 'string' && (!order.items[index] || lineKey(order.items[index]) !== action.key)) index = order.items.findIndex(l => lineKey(l) === action.key);
+        action = { ...action, index };
         const line = order.items[Number(action.index)];
         if (!line) return 'Order item not found';
         const unit = Number(line.lineTotal || 0) / Math.max(1, Number(line.qty) || 1);

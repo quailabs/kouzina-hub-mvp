@@ -377,3 +377,4 @@ body.reels-open{overflow:hidden}
 .res-map small{display:block;color:var(--amber)}
 .res-link-row{align-items:center;justify-content:space-between;font-size:13px;padding:9px 0;border-top:1px solid var(--line)}
 @media(max-width:760px){.res-card{grid-template-columns:66px minmax(0,1fr);gap:10px;padding:12px}.res-map{grid-template-columns:1fr}}
+.qty-stepper{display:inline-flex;gap:4px}.qty-stepper .btn{min-width:36px;font-weight:700}

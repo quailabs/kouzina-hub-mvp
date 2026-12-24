@@ -42,6 +42,17 @@ assert.equal(tableOrders(r.body.state, 'B1').find(o => o.id === instant.id).tota
 r = await act({ type: 'table.item.remove', orderId: instant.id, index: 0 });
 assert.ok(!tableOrders(r.body.state, 'B1').some(o => o.id === instant.id));
 
+// Dos dispositivos a la vez: si la línea cambió de sitio, «−» quita la que se pulsó.
+r = await act({ type: 'table.item.add', tableId: 'B3', orderId: 'k-1', item: ensalada });
+r = await act({ type: 'table.item.add', tableId: 'B3', orderId: 'k-1', item: tostada });
+const two = tableOrders(r.body.state, 'B3').find(o => o.items.length === 2);
+const keyOf = l => JSON.stringify([l.itemId, l.modifiers || [], (l.courses || []).map(c => c.optionId)]);
+const tostadaKey = keyOf(two.items.find(l => l.itemId === tostada.itemId));
+r = await act({ type: 'table.item.remove', orderId: two.id, index: 0, key: tostadaKey }); // índice viejo
+assert.ok(!tableOrders(r.body.state, 'B3').find(o => o.id === two.id).items.some(l => l.itemId === tostada.itemId), 'quita la tostada, no la ensalada');
+
+r = await act({ type: 'table.cancel', tableId: 'B3' });
+
 // Datos malos: rechazados sin tocar nada.
 assert.equal((await act({ type: 'table.item.add', tableId: 'ZZ', item: tostada })).status, 400);
 assert.equal((await act({ type: 'table.item.add', tableId: 'B1', item: { itemId: 'x' } })).status, 400);
