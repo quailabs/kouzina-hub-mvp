@@ -111,7 +111,7 @@ En la primera conexión manda quien ya haya trabajado, el local o la nube, y los
 ## Qué pasa en el ordenador del local
 
 - **Ordenador nuevo**: arranca con el nombre, la carta, las mesas y los datos fiscales del perfil. La facturación viene rellenada, pero sin activar.
-- **Actualización**: se abre el archivo nuevo encima. Se conservan la carta, las mesas, los cobros y las facturas. Lo que el local haya cambiado gana al perfil, que solo pone el nombre y rellena lo que esté vacío.
+- **Actualización**: se abre el archivo nuevo encima. Se conservan la carta, las mesas, los cobros y las facturas. Lo que el local haya cambiado gana al perfil, que solo pone el nombre, rellena lo que esté vacío y cambia por lo del cliente la carta, las mesas y el inventario de El Rincón si nadie los ha tocado.
 - **Venía del instalador genérico (`el-rincon`)**: si los datos son del mismo restaurante, por NIF o por nombre, los trae solos. Si no está claro, no mezcla nada y lo pregunta en la app. Los QR de las mesas y la tarjeta de fidelidad llevan el identificador en el enlace: los que se hicieron con `el-rincon` hay que volver a sacarlos.
 - **Tenía el ejecutable de otro cliente**: cada uno conserva sus datos y su configuración, y el certificado no pasa de uno a otro.
 

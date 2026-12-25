@@ -76,6 +76,7 @@ const now = await install(client);
 assert.deepEqual([now.shop, now.cliente, now.nombre], ['los-portales', 'los-portales', 'Los Portales']);
 state = (await (await fetch(`${BASE}/api/state?shop=los-portales`)).json()).state;
 assert.equal(state.paid.length, 1, 'conserva la venta'); assert.equal(state.settings.venueName, 'Los Portales');
+assert.ok(!state.menu.some(c => c.items.some(i => i.id === 'desayuno-chico')), 'la carta de El Rincón ya no está'); assert.ok(!state.tables.some(t => t.id === 'B1'), 'ni sus mesas'); assert.deepEqual(state.inventory, []);
 const page = await (await fetch(BASE)).text();
 assert.match(page, /<title>Los Portales/); assert.match(page, /LOS PORTALES/);
 assert.match(log(), /Los Portales · Kouzina Local .* local "los-portales"/);

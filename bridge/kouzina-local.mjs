@@ -31,7 +31,7 @@ import { createXadesSigner } from './xades.mjs';
 import { loadPerfil, seedOf, fillState, forgetTicketBrand, withTicketDefaults, withoutTicketDefaults, resolveConfig, importShop, previousShop, hasActivity } from './perfil.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
-export const VERSION = '2.1.0';
+export const VERSION = '2.1.1';
 const configPath = () => process.env.KOUZINA_BRIDGE_CONFIG || CONFIG_PATH;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const firstExisting = (...candidates) => candidates.find(p => fs.existsSync(p));
@@ -43,6 +43,7 @@ const Escpos = require(path.join(APP_DIR, 'escpos.js'));
 export const PERFIL = loadPerfil(HERE);
 const readSaved = () => { try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_) { return {}; } };
 const writeSaved = saved => fs.writeFileSync(configPath(), JSON.stringify(saved, null, 2), { mode: 0o600 });
+const loadDemo = () => import(pathToFileURL(path.join(SRC_DIR, 'demo.js')).href);
 const isLoopback = req => /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '');
 
 // --- Almacenamiento en disco con la misma interfaz que un Durable Object ----
@@ -152,7 +153,7 @@ export function joinStates(local, cloud, rank) {
 // --- Servidor del local -------------------------------------------------------
 export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet, perfil = PERFIL }) {
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
-  const { isDemo } = await import(pathToFileURL(path.join(SRC_DIR, 'demo.js')).href);
+  const { isDemo } = await loadDemo();
   const storage = createDiskStorage(dataDir);
   // Impresora con su IP de fábrica en otra red: el servidor se une a esa red
   // (una vez por red y arranque; Windows pide permiso en este ordenador).
@@ -187,7 +188,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   const ctx = { id: { toString: () => config.shop }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [...sockets], acceptWebSocket() {} };
   const room = new RestaurantRoom(ctx, env);
   await room.ready;
-  if (fillState(room.state, perfil)) await storage.put('state', room.state);
+  if (fillState(room.state, perfil, isDemo)) await storage.put('state', room.state);
   room.onBackgroundChange = () => { status.version++; }; // existencias nuevas de Lovable: subir copia a la nube
   storage.setAlarmHandler(() => room.alarm());
   if (room.link.active) await room.scheduleSubmission();
@@ -278,7 +279,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       await storage.put('__alta', { at: Date.now(), local, nube: cloudState });
       const seed = seedOf(perfil) || {};
       const merged = joinStates(local, cloudState, (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2));
-      fillState(merged, perfil);
+      fillState(merged, perfil, isDemo);
       room.state = merged;
       const entries = { state: merged };
       for (const inv of invoices) entries[`inv:${inv.numSerie}`] = inv;
@@ -334,7 +335,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function importPrevious() {
     importShop(shopsDir, config.anterior, path.basename(dataDir));
     room.state = await storage.get('state');
-    fillState(room.state, perfil);
+    fillState(room.state, perfil, isDemo);
     await storage.put('state', room.state);
     await room.link?.load?.();
     for (const o of room.state.orders || []) printed.add(o.id); // no se reimprime lo que ya estaba en cocina
@@ -354,7 +355,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const url = new URL(req.url, 'http://local');
     try {
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
-      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cliente: perfil?.id || '', nombre: perfil?.nombre || '', anterior: canImport() ? previousShop(shopsDir, config.anterior) : null, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cliente: perfil?.id || '', nombre: perfil?.nombre || '', anterior: canImport() ? previousShop(shopsDir, config.anterior, isDemo) : null, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
         if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
         
@@ -490,7 +491,7 @@ export async function main(argv = process.argv) {
     if (changed.importFrom) {
       importShop(shopsDir, changed.importFrom, config.shop);
       console.log(`Este ordenador ya tenía los datos de ${PERFIL.nombre} como «${changed.importFrom}»: se han traído (carta, mesas, cobros y facturas). Los originales siguen en ${path.join(shopsDir, changed.importFrom)}`);
-    } else if (save.local.anterior) console.log(`Este ordenador tenía otro local, «${changed.previous}». Sus datos siguen en ${path.join(shopsDir, changed.previous)}`);
+    } else if (previousShop(shopsDir, save.local.anterior, (await loadDemo()).isDemo)) console.log(`Este ordenador tenía otro local, «${changed.previous}». Sus datos siguen en ${path.join(shopsDir, changed.previous)}`);
     if (!changed.same) forgetTicketBrand(shopsDir);
     writeSaved(save);
   }

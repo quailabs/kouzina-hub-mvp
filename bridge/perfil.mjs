@@ -39,17 +39,24 @@ export function seedOf(perfil) {
   };
 }
 
-// En un local que ya funciona solo se pone el nombre y se rellena lo que esté vacío.
-export function fillState(state, perfil) {
+// En un local que ya funciona solo se pone el nombre, se rellena lo que esté vacío y se
+// cambia lo que siga siendo de la demostración (El Rincón) por lo del cliente.
+//   isDemo(clave, valor) → si la carta, las mesas o el inventario siguen sin tocar (src/demo.js)
+export function fillState(state, perfil, isDemo) {
   if (!perfil) return false;
-  const before = JSON.stringify([state.settings, state.fiscal]);
+  const before = JSON.stringify([state.settings, state.fiscal]), seed = seedOf(perfil);
+  const demo = ['menu', 'tables', 'inventory'].filter(key => seed[key] && isDemo(key, state[key]) && !(key === 'tables' && state.orders?.length)); // con cuentas abiertas, las mesas esperan
+  for (const key of demo) state[key] = structuredClone(seed[key]);
   state.settings = { ...state.settings, venueName:perfil.nombre };
   const given = fiscalOf(perfil), f = { ...state.fiscal };
   for (const key of ['tradeName', 'legalName', 'nif', 'address']) if (!filled(f[key]) && filled(given[key])) f[key] = given[key];
-  // La serie solo mientras no haya ninguna factura: después cambiaría la numeración.
-  if (!state.vfLast && !state.invoices?.length && !f.enabled && given.series && (!f.series || f.series === 'T')) f.series = given.series;
+  // La serie y la modalidad, solo mientras no haya ninguna factura.
+  if (!state.vfLast && !state.invoices?.length && !f.enabled) {
+    if (given.series && (!f.series || f.series === 'T')) f.series = given.series;
+    if (given.mode && !f.mode) f.mode = given.mode;
+  }
   state.fiscal = f;
-  return JSON.stringify([state.settings, state.fiscal]) !== before;
+  return demo.length > 0 || JSON.stringify([state.settings, state.fiscal]) !== before;
 }
 
 // Logo y pies del tique del cliente mientras nadie ponga otros en Hardware e impresoras.
@@ -123,9 +130,10 @@ export function importShop(root, from, to) {
   }
 }
 
-// Resumen de los datos que quedaron con el identificador anterior, para ofrecerlos en la app.
-export function previousShop(root, shop) {
+// Resumen de los datos que quedaron con el identificador anterior, para ofrecerlos en la
+// app. La demostración sin estrenar no se ofrece: no es de nadie.
+export function previousShop(root, shop, isDemo) {
   const state = shop && shopState(root, shop);
-  if (!state) return null;
+  if (!state || (!hasActivity(state) && !filled(state.fiscal?.nif) && isDemo('menu', state.menu) && isDemo('tables', state.tables))) return null;
   return { shop, productos:(state.menu || []).reduce((n, c) => n + (c.items?.length || 0), 0), mesas:(state.tables || []).length, cobros:(state.paid || []).length, facturas:(state.invoices || []).length };
 }
