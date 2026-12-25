@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadPerfil, seedOf, fillState, withTicketDefaults, withoutTicketDefaults, sameRestaurant, resolveConfig, importShop, previousShop } from '../bridge/perfil.mjs';
+import { isDemo, DEMO_MENU, DEMO_TABLES, DEMO_INVENTORY } from '../src/demo.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kz-perfil-'));
 const perfil = {
@@ -57,7 +58,9 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
   const dir = root('dudoso'); shop(dir, 'el-rincon', { ...sale, menu:[{ items:[1, 2] }], tables:[1] });
   const { config, changed } = resolveConfig({ local:{ shop:'el-rincon', aeat:{ pfxPath:'/c.pfx' }, cloudUrl:'https://kh.example' } }, perfil, dir);
   assert.deepEqual([changed.importFrom, config.anterior, config.aeat, config.cloudUrl], ['', 'el-rincon', undefined, 'https://kh.example']);
-  assert.deepEqual(previousShop(dir, 'el-rincon'), { shop:'el-rincon', productos:2, mesas:1, cobros:1, facturas:0 }); assert.equal(previousShop(dir, 'nada'), null);
+  assert.deepEqual(previousShop(dir, 'el-rincon', isDemo), { shop:'el-rincon', productos:2, mesas:1, cobros:1, facturas:0 }); assert.equal(previousShop(dir, 'nada', isDemo), null);
+  const offered = extra => { shop(dir, 'demo', { menu:DEMO_MENU, tables:DEMO_TABLES, orders:[], paid:[], invoices:[], ...extra }); return Boolean(previousShop(dir, 'demo', isDemo)); };
+  assert.deepEqual([offered({}), offered(sale), offered({ menu:DEMO_MENU.slice(1) }), offered({ fiscal:{ nif:'A58818501' } })], [false, true, true, true], 'la demostración sin estrenar no se ofrece');
 }
 
 // 5) El ejecutable de otro cliente en el mismo ordenador: cada uno conserva lo suyo
@@ -73,10 +76,16 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
 // 6) En un local que ya funciona solo se pone el nombre y se rellena lo vacío
 {
   const state = { settings:{ instantPaymentAll:false }, fiscal:{ enabled:true, nif:'', legalName:'La de siempre SL', series:'T', mode:'verifactu' }, invoices:[{}] };
-  assert.equal(fillState(state, perfil), true);
+  assert.equal(fillState(state, perfil, isDemo), true);
   assert.deepEqual([state.settings, state.fiscal], [{ instantPaymentAll:false, venueName:'Los Portales' }, { enabled:true, nif:'B12345674', legalName:'La de siempre SL', series:'T', mode:'verifactu', tradeName:'Los Portales Restaurante', address:'Plaza Mayor 1' }]);
-  assert.equal(fillState(state, perfil), false, 'la segunda vez no cambia nada');
-  const fresh = { settings:{}, fiscal:{ series:'T' }, invoices:[] }; fillState(fresh, perfil); assert.equal(fresh.fiscal.series, 'LP', 'sin facturas todavía, la serie es la del cliente');
+  assert.equal(fillState(state, perfil, isDemo), false, 'la segunda vez no cambia nada');
+  const fresh = { settings:{}, fiscal:{ series:'T' }, invoices:[] }; fillState(fresh, perfil, isDemo); assert.deepEqual([fresh.fiscal.series, fresh.fiscal.mode], ['LP', 'noverifactu'], 'sin facturas todavía, la serie y la modalidad son las del cliente');
+  const chosen = { fiscal:{ series:'B', mode:'verifactu' } }; fillState(chosen, perfil, isDemo); assert.deepEqual([chosen.fiscal.series, chosen.fiscal.mode], ['B', 'verifactu'], 'salvo que el local haya elegido otras');
+  // Lo que siga siendo de El Rincón pasa a ser del cliente; lo que alguien haya tocado, no
+  const demo = extra => { const s = structuredClone({ menu:DEMO_MENU, tables:DEMO_TABLES, inventory:DEMO_INVENTORY, orders:[], ...extra }), changed = fillState(s, perfil, isDemo); return [changed, s.menu[0].name, s.tables.length, s.inventory.length]; };
+  assert.deepEqual(demo({}), [true, 'Cafés', 2, 0]);
+  assert.deepEqual(demo({ orders:[{ id:'o', tableId:'B2' }] }), [true, 'Cafés', 16, 0], 'con una cuenta abierta las mesas no se mueven');
+  assert.deepEqual(demo({ menu:[{ name:'Mía', items:[] }], tables:DEMO_TABLES.slice(1), inventory:[{ id:'pan' }] }), [true, 'Mía', 15, 1]);
 }
 
 // 7) Logo y pies del tique: del cliente hasta que el local ponga los suyos
@@ -104,6 +113,25 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
   assert.equal((await get('/api/hub/info')).anterior, null); assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).local.anterior, undefined);
   assert.equal((await fetch(`${base}/api/hub/import`, { method:'POST' })).status, 409, 'solo una vez');
   server.closeAllConnections(); server.close();
+}
+
+// 8 bis) Instalador genérico al que ya se le puso «los-portales» a mano: deja de parecer El Rincón
+{
+  const { createLocalServer } = await import('../bridge/kouzina-local.mjs'), dataDir = path.join(root('a-mano'), 'los-portales');
+  const open = async (profile, work) => {
+    const { server } = await createLocalServer({ config:{ shop:'los-portales', token:'t' }, dataDir, perfil:profile, listPrinters:async () => [], scan:async () => [], log:() => {} });
+    await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.address().port}`;
+    const act = async body => (await (await fetch(`${base}/api/action?shop=los-portales`, { method:'POST', body:JSON.stringify(body) })).json()).state;
+    const state = (await (await fetch(`${base}/api/state?shop=los-portales`)).json()).state, result = work ? await work(act) : state;
+    server.closeAllConnections(); await new Promise(r => server.close(r)); return result;
+  };
+  const before = await open(null, async act => {
+    const { orders } = await act({ type:'table.item.add', tableId:'B1', item:{ itemId:'cafe', name:'Café', qty:1, unitPrice:1.5, lineTotal:1.5, modifiers:[] } });
+    return act({ type:'table.account.close', tableId:'B1', orderIds:orders.map(o => o.id), method:'Efectivo' });
+  });
+  assert.deepEqual([before.menu[0].name, before.tables.length, before.paid.length], ['Desayunos', 16, 1]);
+  const after = await open(perfil); assert.deepEqual([after.menu[0].name, after.tables.map(t => t.id), after.inventory, after.paid.length, after.settings.venueName, after.fiscal.mode], ['Cafés', ['M1', 'T1'], [], 1, 'Los Portales', 'noverifactu']);
+  assert.deepEqual((await open(perfil)).menu, after.menu); assert.equal(perfil.carta[0].items.length, 1);
 }
 
 // 9) Primera conexión con la nube: nadie pierde lo que ya tenía

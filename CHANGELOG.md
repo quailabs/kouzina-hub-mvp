@@ -1,3 +1,8 @@
+# Los Portales sin restos de El Rincón
+- En un ordenador que ya tenía Kouzina, el ejecutable del cliente cambia la carta, las mesas y el inventario de la demostración por los suyos si nadie los ha tocado. Los cobros y las facturas se conservan, y con una cuenta abierta las mesas esperan.
+- Si en ese ordenador no se ha facturado todavía, toma también la modalidad de facturación del cliente.
+- La demostración sin estrenar ya no se ofrece como datos por recuperar.
+
 # Fábrica de ejecutables por cliente
 - **`node fabrica`** abre un panel para dar de alta clientes y sacar su ejecutable de Windows, Mac o Linux con su nombre, icono, color, logo del tique, mesas, carta y datos fiscales. También funciona desde la terminal, y GitHub Actions prueba la instalación en cada sistema. Guía en fabrica/README.md.
 - **Herencia**: base común, tipo de negocio (restaurante, bar, cafetería, para llevar) y cliente. Cada nivel solo dice lo que cambia, y se ve de dónde sale cada dato. Un segundo local puede heredar de otro cliente.
