@@ -1,0 +1,11 @@
+{
+  "hereda": "bar",
+  "titulo": "Cafetería",
+  "descripcion": "Como un bar, con desayunos, cafés y bollería.",
+  "carta": "cartas/cafeteria.txt",
+  "mesas": [
+    { "zona": "Barra", "prefijo": "B", "cantidad": 6 },
+    { "zona": "Sala", "prefijo": "M", "cantidad": 8 },
+    { "zona": "Terraza", "prefijo": "T", "cantidad": 6 }
+  ]
+}

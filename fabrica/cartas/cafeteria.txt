@@ -1,0 +1,28 @@
+// Carta de ejemplo para cafeterías. Cámbiala en cada cliente (carta.txt) o en la app.
+# ☕ Cafés e infusiones
+Café solo | 1,30
+Café cortado | 1,40
+Café con leche | 1,60
++ Leche de avena | 0,40
++ Doble de café | 0,60
+Capuchino | 2,20
+Infusión | 1,60
+Chocolate a la taza | 2,80
+
+# ☀️ Desayunos
+Tostada con tomate | 2,20
++ Pan sin gluten | 1,00
++ Jamón | 1,20
+Tostada con mantequilla y mermelada | 2,00
+Desayuno completo | 4,50 | Tostada, café y zumo
+
+# 🥐 Bollería
+Cruasán | 1,60
++ A la plancha | 0,30
+Napolitana | 1,80
+Porción de bizcocho | 2,50
+
+# 🥤 Bebidas
+Zumo de naranja natural | 2,80
+Agua | 1,30
+Refresco | 2,00

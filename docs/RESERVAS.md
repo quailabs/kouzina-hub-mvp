@@ -35,7 +35,7 @@ Cada operación se guarda en disco a la vez que el cobro y se envía en orden al
 
 ## Ejecutables por cliente
 
-El perfil del cliente puede llevar `config.reservas = { url, key }` (datos públicos): salen ya rellenados en la pantalla de conexión. Con el módulo `reservas` apagado no aparecen ni la pestaña ni la configuración.
+El perfil del cliente puede llevar la dirección y la clave publicable de Supabase en las opciones del módulo `reservas` (ver [fabrica/README.md](../fabrica/README.md)): salen ya rellenadas en la pantalla de conexión. Con el módulo `reservas` apagado no aparecen ni la pestaña ni la configuración.
 
 ## Límites
 

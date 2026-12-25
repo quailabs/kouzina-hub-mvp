@@ -1,0 +1,141 @@
+// Kouzina Local con el perfil de un cliente (perfil.json, lo pone la fábrica): arranca con
+// su nombre, su carta y sus datos fiscales, y respeta lo que ya había en el ordenador.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadPerfil, seedOf, fillState, withTicketDefaults, withoutTicketDefaults, sameRestaurant, resolveConfig, importShop, previousShop } from '../bridge/perfil.mjs';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kz-perfil-'));
+const perfil = {
+  formato:1, id:'los-portales', nombre:'Los Portales', nombreCorto:'Los Portales', local:'los-portales', tipo:'restaurante', marca:{ color:'#a3362a' },
+  modulos:{ reservas:{ activo:true, opciones:{ url:'https://demo.supabase.co', key:'sb_publishable_x' } } },
+  fiscal:{ nombreComercial:'Los Portales Restaurante', razonSocial:'Empresa de Prueba SL', nif:'B12345674', direccion:'Plaza Mayor 1', serie:'LP', iva:10, modalidad:'sin-remision', entorno:'pruebas' },
+  mesas:[{ id:'M1', area:'Sala', sort:0 }, { id:'T1', area:'Terraza', sort:0 }], carta:[{ id:'cafes', name:'Cafés', icon:'☕', items:[{ id:'cafe', name:'Café', description:'', price:1.5, modifiers:[] }] }],
+  ajustes:{ pagoInmediato:true, costeObjetivo:28 }, tique:{ pieCobro:'Vuelvan pronto', logo:{ width:8, height:1, data:'AA==' } }, nube:{ url:'https://kh.example', clave:'kl1_suya' }, fabricante:{ nif:'12345678Z', nombre:'Fabricante' },
+};
+const other = { ...perfil, id:'la-plaza', local:'la-plaza', nombre:'La Plaza', fiscal:{ nombreComercial:'La Plaza', nif:'A58818501' }, nube:{} };
+const root = name => { const dir = path.join(tmp, name); fs.mkdirSync(dir, { recursive:true }); return dir; };
+const shop = (dir, name, state) => { fs.mkdirSync(path.join(dir, name), { recursive:true }); fs.writeFileSync(path.join(dir, name, 'state.json'), JSON.stringify(state)); };
+const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
+
+// 1) Sin perfil, el instalador genérico de siempre
+{
+  assert.equal(loadPerfil(root('vacio')), null);
+  assert.equal(resolveConfig({ token:'t' }, null, root('vacio')).config.shop, 'el-rincon');
+  assert.equal(resolveConfig({ local:{ shop:'mi-bar' } }, null, root('vacio')).config.shop, 'mi-bar'); assert.equal(seedOf(null), undefined);
+  fs.writeFileSync(path.join(tmp, 'perfil.json'), JSON.stringify(perfil)); assert.equal(loadPerfil(tmp).nombre, 'Los Portales');
+  fs.writeFileSync(path.join(tmp, 'mal.json'), '{}'); assert.throws(() => loadPerfil(tmp, path.join(tmp, 'mal.json')), /no es un perfil/);
+}
+
+// 2) Ordenador nuevo: el local es el del cliente, con su nube y su fabricante
+{
+  const { config, save, changed } = resolveConfig({ token:'t' }, perfil, root('nuevo'));
+  assert.deepEqual([config.shop, config.cloudUrl, config.hubSecret, config.producer.nif, config.reservas.url], ['los-portales', 'https://kh.example', 'kl1_suya', '12345678Z', 'https://demo.supabase.co']);
+  assert.deepEqual([changed.importFrom, save.local.cliente, save.local.shop, save.local.anterior], ['', 'los-portales', 'los-portales', undefined]);
+  // La segunda vez ya no cambia nada, y lo que se ajuste en este ordenador gana al perfil
+  const again = resolveConfig({ ...save, local:{ ...save.local, cloudUrl:'https://otra.example', producer:{ nif:'87654321X' } } }, perfil, root('nuevo'));
+  assert.deepEqual([again.save, again.config.cloudUrl, again.config.producer.nif, again.config.producer.name], [null, 'https://otra.example', '87654321X', 'Fabricante']);
+}
+
+// 3) Trabajaba como «el-rincon» y es el mismo restaurante: se traen sus datos y su configuración
+{
+  const dir = root('mismo'), saved = { token:'t', local:{ shop:'el-rincon', cloudUrl:'https://kh.example', hubSecret:'s', aeat:{ pfxPath:'/c.pfx' } } };
+  shop(dir, 'el-rincon', { ...sale, fiscal:{ tradeName:'LOS PORTALES Restaurante' } });
+  const { config, changed, save } = resolveConfig(saved, perfil, dir);
+  assert.deepEqual([changed.importFrom, config.shop, config.aeat.pfxPath, config.hubSecret], ['el-rincon', 'los-portales', '/c.pfx', 's']);
+  fs.writeFileSync(path.join(dir, 'el-rincon', 'vfChain.json'), '1'); fs.writeFileSync(path.join(dir, 'el-rincon', '__adopted.json'), 'true');
+  importShop(dir, changed.importFrom, config.shop);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'los-portales')).sort(), ['state.json', 'vfChain.json']); assert.ok(fs.existsSync(path.join(dir, 'el-rincon', 'state.json')), 'los originales se quedan');
+  // Con datos propios en «los-portales» no se pisa nada
+  shop(dir, 'los-portales', sale); assert.equal(resolveConfig(saved, perfil, dir).changed.importFrom, '');
+  assert.equal(resolveConfig({ local:{ shop:'los-portales', hubSecret:'s' } }, perfil, dir).changed.importFrom, ''); assert.equal(save.clientes.generico.shop, 'el-rincon');
+}
+
+// 4) No se sabe si es el mismo: no se mezcla nada, se ofrece en la app y el certificado no pasa
+{
+  const dir = root('dudoso'); shop(dir, 'el-rincon', { ...sale, menu:[{ items:[1, 2] }], tables:[1] });
+  const { config, changed } = resolveConfig({ local:{ shop:'el-rincon', aeat:{ pfxPath:'/c.pfx' }, cloudUrl:'https://kh.example' } }, perfil, dir);
+  assert.deepEqual([changed.importFrom, config.anterior, config.aeat, config.cloudUrl], ['', 'el-rincon', undefined, 'https://kh.example']);
+  assert.deepEqual(previousShop(dir, 'el-rincon'), { shop:'el-rincon', productos:2, mesas:1, cobros:1, facturas:0 }); assert.equal(previousShop(dir, 'nada'), null);
+}
+
+// 5) El ejecutable de otro cliente en el mismo ordenador: cada uno conserva lo suyo
+{
+  const dir = root('otro'); shop(dir, 'los-portales', { ...sale, fiscal:{ nif:'B12345674' } });
+  const first = { token:'t', local:{ cliente:'los-portales', shop:'los-portales', hubSecret:'s1', aeat:{ pfxPath:'/lp.pfx' } } };
+  const { config, save } = resolveConfig(first, other, dir);
+  assert.deepEqual([config.shop, config.hubSecret, config.aeat], ['la-plaza', '', undefined]); assert.equal(save.clientes['los-portales'].aeat.pfxPath, '/lp.pfx');
+  const back = resolveConfig(save, perfil, dir).config; assert.deepEqual([back.shop, back.hubSecret, back.aeat.pfxPath], ['los-portales', 's1', '/lp.pfx'], 'al volver recupera lo suyo');
+  assert.ok(sameRestaurant({ fiscal:{ nif:'B12345674', tradeName:'Otro nombre' } }, perfil)); assert.ok(!sameRestaurant({ fiscal:{ nif:'A58818501', tradeName:'Los Portales' } }, perfil), 'manda el NIF'); assert.ok(!sameRestaurant({}, perfil));
+}
+
+// 6) En un local que ya funciona solo se pone el nombre y se rellena lo vacío
+{
+  const state = { settings:{ instantPaymentAll:false }, fiscal:{ enabled:true, nif:'', legalName:'La de siempre SL', series:'T', mode:'verifactu' }, invoices:[{}] };
+  assert.equal(fillState(state, perfil), true);
+  assert.deepEqual([state.settings, state.fiscal], [{ instantPaymentAll:false, venueName:'Los Portales' }, { enabled:true, nif:'B12345674', legalName:'La de siempre SL', series:'T', mode:'verifactu', tradeName:'Los Portales Restaurante', address:'Plaza Mayor 1' }]);
+  assert.equal(fillState(state, perfil), false, 'la segunda vez no cambia nada');
+  const fresh = { settings:{}, fiscal:{ series:'T' }, invoices:[] }; fillState(fresh, perfil); assert.equal(fresh.fiscal.series, 'LP', 'sin facturas todavía, la serie es la del cliente');
+}
+
+// 7) Logo y pies del tique: del cliente hasta que el local ponga los suyos
+{
+  const seen = withTicketDefaults([{ id:'kitchen' }], perfil); assert.deepEqual(seen, [{ id:'kitchen' }, { logo:perfil.tique.logo, footerSale:'Vuelvan pronto', id:'cash' }]);
+  const saved = withoutTicketDefaults([{ ...seen[1], address:'192.168.1.200' }], perfil); assert.deepEqual(saved, [{ id:'cash', address:'192.168.1.200' }], 'no se guarda una copia: así otro ejecutable puede cambiarlo');
+  assert.equal(withTicketDefaults([{ id:'cash', footerSale:'El mío' }], perfil)[0].footerSale, 'El mío'); assert.equal(withoutTicketDefaults([{ id:'cash', footerSale:'El mío' }], perfil)[0].footerSale, 'El mío');
+}
+
+// 8) El servidor entero: ordenador con datos dudosos que después se traen desde la app
+{
+  const dir = root('servidor'), configFile = path.join(tmp, 'config.json');
+  shop(dir, 'el-rincon', { menu:[{ id:'x', name:'Mía', items:[{ id:'mio', name:'Mi plato', price:7, modifiers:[] }] }], tables:[{ id:'Z9', area:'Patio', sort:0 }], orders:[], paid:[{ id:'viejo', tableId:'Z9', total:7, paidAt:1, items:[], method:'Efectivo' }], calls:[], inventory:[], settings:{ instantPaymentAll:true }, invoices:[] });
+  fs.writeFileSync(configFile, JSON.stringify({ token:'token-de-prueba-123', local:{ shop:'el-rincon' } }));
+  process.env.KOUZINA_BRIDGE_CONFIG = configFile; process.env.KOUZINA_PERFIL = path.join(tmp, 'perfil.json'); fs.writeFileSync(process.env.KOUZINA_PERFIL, JSON.stringify({ ...perfil, nube:{} }));
+  const { createLocalServer, PERFIL } = await import('../bridge/kouzina-local.mjs'); assert.equal(PERFIL.nombre, 'Los Portales');
+  const { config, save } = resolveConfig(JSON.parse(fs.readFileSync(configFile, 'utf8')), PERFIL, dir); fs.writeFileSync(configFile, JSON.stringify(save));
+  const { server } = await createLocalServer({ config, dataDir:path.join(dir, config.shop), listPrinters:async () => [], scan:async () => [], log:() => {} });
+  await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.address().port}`, get = async (url, init) => (await fetch(base + url, init)).json();
+  const state = (await get('/api/state?shop=los-portales')).state;
+  assert.deepEqual([state.settings.venueName, state.settings.targetFoodCostPct, state.menu[0].name, state.tables.map(t => t.id), state.inventory, state.fiscal.enabled, state.fiscal.mode, state.fiscal.nif, state.fiscal.series], ['Los Portales', 28, 'Cafés', ['M1', 'T1'], [], false, 'noverifactu', 'B12345674', 'LP']);
+  const info = await get('/api/hub/info'); assert.deepEqual([info.shop, info.cliente, info.nombre, info.anterior.shop, info.anterior.cobros], ['los-portales', 'los-portales', 'Los Portales', 'el-rincon', 1]);
+  await get('/api/hub/import', { method:'POST' });
+  const after = (await get('/api/state?shop=los-portales')).state; assert.deepEqual([after.menu[0].name, after.tables[0].id, after.paid[0].id, after.settings.venueName, after.fiscal.nif], ['Mía', 'Z9', 'viejo', 'Los Portales', 'B12345674']);
+  assert.equal((await get('/api/hub/info')).anterior, null); assert.equal(JSON.parse(fs.readFileSync(configFile, 'utf8')).local.anterior, undefined);
+  assert.equal((await fetch(`${base}/api/hub/import`, { method:'POST' })).status, 409, 'solo una vez');
+  server.closeAllConnections(); server.close();
+}
+
+// 9) Primera conexión con la nube: nadie pierde lo que ya tenía
+{
+  const { createLocalServer, createDiskStorage } = await import('../bridge/kouzina-local.mjs'), { RestaurantRoom } = await import('../src/worker.js');
+  const mine = [{ id:'x', name:'Mía', items:[{ id:'mio', name:'Mi plato', price:7, modifiers:[] }] }], web = [{ id:'w', name:'De la web', items:[{ id:'web', name:'Plato web', price:9, modifiers:[] }] }];
+  const paid = (id, paidAt) => ({ id, tableId:'M1', total:5, paidAt, items:[], method:'Efectivo' }), order = id => ({ id, tableId:'M1', total:4, items:[], status:'new', createdAt:1 });
+  let n = 0;
+  const connect = async (local, cloud) => {
+    const dir = root(`nube-${++n}`), online = createDiskStorage(path.join(dir, 'nube'));
+    const room = new RestaurantRoom({ id:{ toString:() => 'nube' }, storage:online, blockConcurrencyWhile:fn => fn(), getWebSockets:() => [], acceptWebSocket() {} }, { KOUZINA_HUB_SECRET:'maestra' });
+    await room.ready; Object.assign(room.state, cloud);
+    if (local) { const st = createDiskStorage(path.join(dir, 'los-portales')); const seeded = new RestaurantRoom({ id:{ toString:() => 'l' }, storage:st, blockConcurrencyWhile:fn => fn(), getWebSockets:() => [], acceptWebSocket() {} }, {}); await seeded.ready; await st.put('state', { ...seeded.state, ...local }); }
+    const { server } = await createLocalServer({ config:{ shop:'los-portales', token:'t', cloudUrl:'https://nube.example', hubSecret:'maestra', syncIntervalMs:3600000 }, dataDir:path.join(dir, 'los-portales'), cloudFetch:async (url, init) => room.fetch(new Request(url, init)), listPrinters:async () => [], scan:async () => [], log:() => {} });
+    await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.address().port}`;
+    const { cloud:status } = await (await fetch(`${base}/api/hub/sync`, { method:'POST' })).json(); assert.equal(status.lastError, '');
+    const { state } = await (await fetch(`${base}/api/state?shop=los-portales`)).json(); server.closeAllConnections(); server.close();
+    assert.deepEqual([room.state.menu, room.state.paid], [state.menu, state.paid], 'la nube recibe la copia');
+    return { state, saved:JSON.parse(fs.readFileSync(path.join(dir, 'los-portales', '__alta.json'), 'utf8')) };
+  };
+  const see = s => [s.menu[0].name, s.tables.length, s.paid.map(p => p.id), s.orders.map(o => o.id), s.settings.venueName, s.fiscal.nif];
+  // El local traía ventas y carta propia, y su nube está sin estrenar
+  const a = await connect({ menu:mine, tables:[{ id:'Z9', area:'Patio', sort:0 }], paid:[paid('l1', 10)], orders:[order('abierta')], expenses:[{ id:'g', amount:3 }] }, {});
+  assert.deepEqual(see(a.state), ['Mía', 1, ['l1'], ['abierta'], 'Los Portales', 'B12345674']); assert.equal(a.state.expenses.length, 1); assert.deepEqual([a.saved.local.paid.length, a.saved.nube.menu[0].name], [1, 'Desayunos']);
+  // Ordenador nuevo y carta preparada en la web: manda la web, con las mesas del cliente y sin el inventario de muestra
+  const b = (await connect(null, { menu:web, settings:{ instantPaymentAll:false } })).state;
+  assert.deepEqual(see(b), ['De la web', 2, [], [], 'Los Portales', 'B12345674']); assert.deepEqual([b.inventory, b.settings.instantPaymentAll, b.fiscal.mode], [[], false, 'noverifactu']);
+  // Los dos han trabajado: se juntan cobros y pedidos, y lo ya cobrado no vuelve a salir abierto
+  const c = (await connect({ menu:mine, paid:[paid('l1', 10), paid('w9', 30)], orders:[order('l2')] }, { menu:web, paid:[paid('w1', 20)], orders:[order('w2'), order('w9')] })).state;
+  assert.deepEqual([c.menu[0].name, c.paid.map(p => p.id), c.orders.map(o => o.id).sort()], ['De la web', ['w9', 'w1', 'l1'], ['l2', 'w2']]);
+}
+
+fs.rmSync(tmp, { recursive:true, force:true });
+console.log('Kouzina Local con perfil de cliente: OK');
+process.exit(0);

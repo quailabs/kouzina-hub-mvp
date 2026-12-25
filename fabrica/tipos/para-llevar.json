@@ -1,0 +1,6 @@
+{
+  "titulo": "Comida para llevar",
+  "descripcion": "Mostrador sin servicio de mesa.",
+  "carta": "cartas/para-llevar.txt",
+  "mesas": [{ "zona": "Mostrador", "prefijo": "P", "cantidad": 12 }]
+}

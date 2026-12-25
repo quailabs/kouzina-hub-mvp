@@ -8,6 +8,11 @@
   const tableParam = params.get('mesa') || params.get('table');
   const loyaltyMode = params.get('fidelidad') === '1';
   const customerMode = loyaltyMode || params.get('pedido') === '1' || Boolean(tableParam) || params.get('llevar') === '1';
+  // Cliente para el que se sacó este ejecutable (fabrica/). null en la web y en el instalador genérico.
+  const PERFIL = window.KOUZINA_PERFIL || null;
+  // Pestaña → módulo del perfil. Todo módulo está encendido salvo que el perfil diga lo contrario.
+  const MODULE_OF = { kitchen:'cocina', menu:'carta', owner:'control', management:'informes', inventory:'inventario', purchasing:'compras', fiscal:'facturacion', ai:'ia', 'reservas-config':'reservas' };
+  const moduleOn = id => PERFIL?.modulos?.[MODULE_OF[id] || id]?.activo !== false;
   const currency = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
   const money = value => currency.format(Number(value || 0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
@@ -119,9 +124,18 @@
     updateHubPill();
   }
 
+  // Nombre del restaurante: el del ejecutable, el que envió su servidor a la nube o el identificador.
+  const venueName = () => PERFIL?.nombre || state.settings?.venueName || (shop === 'el-rincon' ? 'El Rincón · Demo' : shop.replace(/-/g, ' '));
+  function renderVenue() {
+    const product = PERFIL?.marca?.producto || 'Kouzina Hub', name = venueName();
+    $('.brand-copy strong').textContent = (PERFIL ? name : product).toUpperCase();
+    $('#venueName').textContent = (PERFIL ? product : name).toUpperCase();
+    document.title = PERFIL ? `${name} · ${product}` : `${product} | ${name}`;
+  }
+
   function updateHeader() {
   document.body.classList.toggle('customer-mode', customerMode);
-  $('#venueName').textContent = shop === 'el-rincon' ? 'EL RINCÓN · DEMO' : shop.toUpperCase();
+  renderVenue();
   $('#editionSwitch').hidden = customerMode;
   $('#topActions').hidden = customerMode;
 
@@ -143,13 +157,11 @@
     { id: 'hardware', label: 'Configuración', group: 'config' }
   ];
 
-  const tabs = edition === 'owner'
-    ? [...commonTabs, ...ownerTabs]
-    : commonTabs;
+  const tabs = (edition === 'owner' ? [...commonTabs, ...ownerTabs] : commonTabs).filter(tab => tab.group ? subViews(tab.group).length : moduleOn(tab.id));
 
   $('#topNav').innerHTML = customerMode ? '' : tabs.map(tab => {
     const active = tab.group ? VIEW_GROUPS[tab.group].some(sub => sub.id === view) : view === tab.id;
-    const target = tab.group ? (lastSubView[tab.group] || tab.id) : tab.id;
+    const target = tab.group ? (lastSubView[tab.group] || subViews(tab.group)[0].id) : tab.id;
     return `<button type="button" class="nav-btn ${active ? 'is-active' : ''}" data-view="${target}">${tab.label}</button>`;
   }).join('');
 
@@ -162,7 +174,7 @@
     stock: [{ id: 'inventory', label: 'Inventario + IA' }, { id: 'purchasing', label: 'Compras y márgenes' }],
     config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }, { id: 'ai', label: 'IA' }, { id: 'reservas-config', label: 'Reservas e inventario' }]
   };
-  if (window.KouzinaReservas?.moduleOn() === false) VIEW_GROUPS.config = VIEW_GROUPS.config.filter(sub => sub.id !== 'reservas-config');
+  const subViews = group => VIEW_GROUPS[group].filter(sub => moduleOn(sub.id));
   const lastSubView = {};
   function groupOf(id) { return Object.keys(VIEW_GROUPS).find(g => VIEW_GROUPS[g].some(sub => sub.id === id)); }
   function renderSubnav() {
@@ -171,12 +183,12 @@
     lastSubView[group] = view;
     const bar = document.createElement('div');
     bar.className = 'subnav';
-    bar.innerHTML = VIEW_GROUPS[group].map(sub => `<button type="button" class="subnav-btn ${sub.id === view ? 'is-active' : ''}" data-view="${sub.id}">${sub.label}</button>`).join('');
+    bar.innerHTML = subViews(group).map(sub => `<button type="button" class="subnav-btn ${sub.id === view ? 'is-active' : ''}" data-view="${sub.id}">${sub.label}</button>`).join('');
     $('#main').prepend(bar);
   }
 
   function setView(next) {
-    view = next;
+    view = moduleOn(next) ? next : 'salon';
     updateHeader();
     render();
   }
@@ -192,6 +204,7 @@
   function tableTotal(tableId) { return getOrdersForTable(tableId).reduce((sum, order) => sum + Number(order.remainingTotal ?? order.total ?? 0), 0); }
 
   function render() {
+    renderVenue();
     if (loyaltyMode) window.KouzinaLoyalty?.renderCustomer($('#main'));
     else if (customerMode) renderCustomerOrder();
     else if (view === 'salon') renderSalon();
@@ -235,6 +248,7 @@
         <div class="summary-card"><div><span>Listos para cobrar</span><strong>${ready}</strong></div><div class="summary-icon">✓</div></div>
         <div class="summary-card"><div><span>Cobrado hoy</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
       </div>
+      ${previousShopNote()}
       ${window.KouzinaReservas?.salonNote() || ''}
       ${areas.map(area => {
         const tables = state.tables.filter(table => (table.area || 'Sala') === area).sort((a,b) => (a.sort ?? 0) - (b.sort ?? 0));
@@ -261,7 +275,7 @@
     if (!category) { $('#main').innerHTML = '<div class="empty-state">Todavía no hay productos en la carta.</div>'; return; }
     const visibleItems = category.items || [];
     $('#main').innerHTML = `
-      <section class="customer-header"><div><div class="page-kicker">${staffTableMode ? 'Nuevo pedido · Equipo' : 'Carta digital · '+esc(shop)}</div><h1 class="page-title">${staffTableMode ? 'Mesa '+esc(activeTable) : '¿Qué te apetece?'}</h1><p class="page-subtitle">${staffTableMode ? 'Selecciona los productos y confirma para enviarlos directamente a cocina.' : 'Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.'}</p></div><div class="customer-table-label">${esc(title)}</div></section>
+      <section class="customer-header"><div><div class="page-kicker">${staffTableMode ? 'Nuevo pedido · Equipo' : 'Carta digital · '+esc(venueName())}</div><h1 class="page-title">${staffTableMode ? 'Mesa '+esc(activeTable) : '¿Qué te apetece?'}</h1><p class="page-subtitle">${staffTableMode ? 'Selecciona los productos y confirma para enviarlos directamente a cocina.' : 'Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.'}</p></div><div class="customer-table-label">${esc(title)}</div></section>
       <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${categories.length} categorías</span></div>
       <div class="category-grid">${categories.map(cat => `<button type="button" class="category-tile ${cat.id === category.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.filter(item => item.available !== false).length} opciones</span></span></button>`).join('')}</div>
       ${staffTableMode ? '' : renderReelsLauncher()}
@@ -464,7 +478,7 @@
       receiptOnPay:station.id==='cash' ? (document.getElementById('hw-cash-receipt')?.checked ?? true) : undefined,
       footerSale:station.id==='cash' ? (document.getElementById('hw-cash-footer-sale')?.value ?? getHardwareConfig().find(x=>x.id==='cash')?.footerSale) : undefined,
       footerAccount:station.id==='cash' ? (document.getElementById('hw-cash-footer-account')?.value ?? getHardwareConfig().find(x=>x.id==='cash')?.footerAccount) : undefined,
-      logo:station.id==='cash' ? (pendingLogo === null ? undefined : pendingLogo || getHardwareConfig().find(x=>x.id==='cash')?.logo) : undefined};});
+      logo:station.id==='cash' ? (pendingLogo === null ? null : pendingLogo || getHardwareConfig().find(x=>x.id==='cash')?.logo) : undefined};});
     pendingLogo = undefined;
     if (hub) { saveHubHardware(config).then(ok => { if (ok) { toast('Configuración guardada en el servidor del local'); renderHardware(); } }); return; }
     localStorage.setItem(HARDWARE_KEY,JSON.stringify(config));
@@ -496,6 +510,20 @@
       ${hub.printer?.lastError ? `<div class="inline-note"><span><strong>Última impresión fallida:</strong> ${esc(hub.printer.lastError)}</span></div>` : ''}
       <div class="modal-actions"><button class="btn btn-small" data-action="hub-sync">Sincronizar ahora</button><button class="btn btn-small" data-action="find-printers" data-kind="scan">🔎 Buscar impresoras de red</button><button class="btn btn-small" data-action="find-printers" data-kind="system">🖨 Impresoras de este ordenador (USB)</button><button class="btn btn-small" data-action="hub-config">Conexión con la nube y AEAT</button></div>
     </section>`;
+  }
+  // Primer arranque de un ejecutable a medida en un ordenador que ya tenía otro local:
+  // sus datos no se mezclan solos si no está claro que son del mismo restaurante.
+  function previousShopNote() {
+    const old = hub?.anterior;
+    if (!old || !['127.0.0.1', 'localhost'].includes(location.hostname)) return '';
+    return `<div class="inline-note"><span><strong>Este ordenador tenía datos de «${esc(old.shop)}»:</strong> ${old.productos} productos, ${old.mesas} mesas, ${old.cobros} cobros y ${old.facturas} facturas. Si eran de ${esc(venueName())}, tráelos antes de empezar a trabajar. Si no, sigue sin ellos.</span><button class="btn btn-small" data-action="hub-import">Traer esos datos</button></div>`;
+  }
+  async function importPreviousShop() {
+    try {
+      const r = await fetch('/api/hub/import', { method:'POST' }), j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `respuesta ${r.status}`);
+      hub.anterior = null; closeModal(); await loadRemoteState(); toast('Datos recuperados.');
+    } catch (error) { toast(`No se pudieron traer: ${error.message}`, true); }
   }
   async function openHubConfig() {
     let cfg;
@@ -582,8 +610,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
   async function imageToLogo(file) {
     const img = await createImageBitmap(file);
-    const width = Math.max(8, Math.min(384, Math.floor(img.width / 8) * 8));
-    const height = Math.max(1, Math.min(320, Math.round(img.height * width / img.width)));
+    // Cabe en 384 × 320 puntos sin deformarse; el ancho va de 8 en 8.
+    const width = Math.max(8, Math.floor(img.width * Math.min(1, 384 / img.width, 320 / img.height) / 8) * 8);
+    const height = Math.max(1, Math.round(img.height * width / img.width));
     const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
     const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, width, height); ctx.drawImage(img, 0, 0, width, height);
     const px = ctx.getImageData(0, 0, width, height).data;
@@ -927,7 +956,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           <label class="mod-label"><input id="fiscalEnabled" type="checkbox" ${f.enabled?'checked':''}> Emitir factura simplificada en cada cobro</label>
           <div class="form-field"><label for="fiscalNif">NIF</label><input id="fiscalNif" value="${esc(f.nif||'')}" ${locked?'disabled':''} placeholder="B12345674">${locked?'<span class="mod-label">Bloqueado: ya hay facturas emitidas con este NIF.</span>':''}</div>
           <div class="form-field"><label for="fiscalLegal">Razón social</label><input id="fiscalLegal" value="${esc(f.legalName||'')}" placeholder="Restaurante Ejemplo, S.L."></div>
-          <div class="form-field"><label for="fiscalTrade">Nombre comercial</label><input id="fiscalTrade" value="${esc(f.tradeName||'')}" placeholder="El Rincón"></div>
+          <div class="form-field"><label for="fiscalTrade">Nombre comercial</label><input id="fiscalTrade" value="${esc(f.tradeName||'')}" placeholder="${esc(PERFIL?.nombre || 'Nombre del restaurante')}"></div>
           <div class="form-field"><label for="fiscalAddress">Dirección</label><input id="fiscalAddress" value="${esc(f.address||'')}" placeholder="Calle, número, CP, localidad"></div>
           <div class="form-row"><div class="form-field"><label for="fiscalSeries">Serie</label><input id="fiscalSeries" value="${esc(f.series||'T')}" maxlength="10"></div>
           <div class="form-field"><label for="fiscalVat">IVA por defecto</label><select id="fiscalVat">${[10,21,4,5,0].map(r=>`<option value="${r}" ${Number(f.defaultVatRate??10)===r?'selected':''}>${r} %${r===10?' · hostelería':''}</option>`).join('')}</select></div></div>
@@ -1030,7 +1059,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
     ];
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span><button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button><button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span>${moduleOn('marketing') ? '<button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button>' : ''}<button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
       ${calls.length ? `<div class="call-list">${calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} pide ayuda <span>×</span></button>`).join('')}</div>` : ''}
       <div class="kitchen-columns">${groups.map(group => {
         const items = orders.filter(order => group.statuses.includes(order.status));
@@ -2258,6 +2287,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     else if (action === 'hub-sync') { try { const r=await fetch('/api/hub/sync',{method:'POST'}); const j=await r.json(); toast(j.cloud?.online?'Sincronizado con la nube.':`Sin conexión con la nube: ${j.cloud?.lastError||'revisa internet'}`, !j.cloud?.online); } catch(_) { toast('No hay conexión con el servidor del local.', true); } await refreshHubInfo(); renderHardware(); }
     else if (action === 'hub-config') await openHubConfig();
+    else if (action === 'hub-import') showModal(`<div class="modal-head"><div><h2>Traer los datos de «${esc(hub?.anterior?.shop || '')}»</h2><p>La carta, las mesas, los cobros y las facturas que tenía este ordenador pasan a ${esc(venueName())}. Sustituyen a la carta y las mesas de ahora. La copia original se queda guardada.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="modal-actions"><button class="btn" data-action="close-modal">Seguir sin ellos</button><button class="btn btn-primary" data-action="hub-import-confirm">Traer los datos</button></div>`);
+    else if (action === 'hub-import-confirm') await importPreviousShop();
     else if (action === 'hub-config-save') await saveHubConfig();
     else if (action === 'find-printers' && hub) await openPrinterFinder(button.dataset.kind);
     else if (action === 'find-printers') { saveDevicePrintSettings({ bridgeUrl:$('#dev-bridge-url')?.value.trim()||'http://127.0.0.1:9101', bridgeToken:$('#dev-bridge-token')?.value.trim()||'' }); await openPrinterFinder(button.dataset.kind); }
@@ -2298,7 +2329,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         ticket.footer = ['*** TIQUE DE PRUEBA ***', ...ticket.footer];
         await printEscPos('cash', ticket); return;
       }
-      await printEscPos(button.dataset.station, { logo:true, header:'Kouzina Hub', subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
+      await printEscPos(button.dataset.station, { logo:true, header:venueName(), subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
     }
     else if (action === 'print-order') {
       const order = state.orders.find(item => item.id === button.dataset.id);
@@ -2626,7 +2657,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       view = 'owner';
     }
     updateHeader();
-    render();
+    // Un local recién instalado espera a sus datos: si no, se vería un instante la demostración.
+    if (!PERFIL || localStorage.getItem(storageKey)) render();
     detectHub().finally(loadRemoteState);
   }
   setInterval(refreshHubInfo, 15000);

@@ -1,5 +1,5 @@
-const CACHE = 'kouzina-hub-static-v34';
-const STATIC = ['/','/index.html','/styles.css','/escpos.js','/app.js','/loyalty.js','/reservas.js','/vendor/jsqr.js','/manifest.webmanifest','/assets/favicon.svg','/assets/icon-192.png','/assets/icon-512.png'];
+const CACHE = 'kouzina-hub-static-v35';
+const STATIC = ['/','/index.html','/styles.css','/perfil.js','/escpos.js','/app.js','/loyalty.js','/reservas.js','/vendor/jsqr.js','/manifest.webmanifest','/assets/favicon.svg','/assets/icon-192.png','/assets/icon-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(STATIC)).then(() => self.skipWaiting()));
 });
@@ -12,7 +12,8 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/')) return;
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then(response => {
-      const copy = response.clone(); caches.open(CACHE).then(cache => cache.put('/index.html', copy)); return response;
+      if (response.ok) { const copy = response.clone(); caches.open(CACHE).then(cache => cache.put('/index.html', copy)); }
+      return response;
     }).catch(() => caches.match('/index.html')));
     return;
   }

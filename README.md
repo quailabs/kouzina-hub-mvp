@@ -35,6 +35,10 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Reservas e inventario enlazados con el proyecto de Lovable: pestaña Reservas, avisos en las mesas del Salón y stock que baja con cada venta, también sin internet. Ver [docs/RESERVAS.md](docs/RESERVAS.md).
 - Carta en vídeo: foto y vídeo por plato (Cloudflare R2), visor vertical tipo reels en la carta QR y generación opcional del vídeo con IA a partir de la foto (fal.ai · Kling).
 
+## Un ejecutable por restaurante
+
+`node fabrica` abre un panel para dar de alta un restaurante y sacar su programa para Windows, Mac o Linux, con su nombre, icono, carta y datos fiscales. Los clientes heredan de un tipo de negocio y de una base común. Ver [fabrica/README.md](fabrica/README.md).
+
 ## Fuera del MVP
 
 Cobro online y facturación electrónica (VeriFactu en preparación). El OCR/VLM, inventario, cálculo de raciones, Insights IA y división sencilla de cuenta ya están incorporados en esta ampliación. El pago con tarjeta se registra aquí después de cobrarlo en el terminal habitual; este proyecto no procesa tarjetas.

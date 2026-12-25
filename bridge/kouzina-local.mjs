@@ -28,9 +28,10 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isOffSubnet, joinPrinterNetwork } from './netjoin.mjs';
 import { createXadesSigner } from './xades.mjs';
+import { loadPerfil, seedOf, fillState, forgetTicketBrand, withTicketDefaults, withoutTicketDefaults, resolveConfig, importShop, previousShop, hasActivity } from './perfil.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 const configPath = () => process.env.KOUZINA_BRIDGE_CONFIG || CONFIG_PATH;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const firstExisting = (...candidates) => candidates.find(p => fs.existsSync(p));
@@ -38,6 +39,11 @@ export const APP_DIR = firstExisting(path.join(HERE, 'app'), path.join(HERE, '..
 const SRC_DIR = firstExisting(path.join(HERE, 'src'), path.join(HERE, '..', 'src'));
 const require = createRequire(import.meta.url);
 const Escpos = require(path.join(APP_DIR, 'escpos.js'));
+// Cliente para el que se hizo este ejecutable (fabrica/). null en el instalador genérico.
+export const PERFIL = loadPerfil(HERE);
+const readSaved = () => { try { return JSON.parse(fs.readFileSync(configPath(), 'utf8')); } catch (_) { return {}; } };
+const writeSaved = saved => fs.writeFileSync(configPath(), JSON.stringify(saved, null, 2), { mode: 0o600 });
+const isLoopback = req => /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '');
 
 // --- Almacenamiento en disco con la misma interfaz que un Durable Object ----
 export function createDiskStorage(dir) {
@@ -124,9 +130,29 @@ export function upgradeWebSocket(req, socket, sockets, onOpen) {
   onOpen(client);
 }
 
+// --- Primera conexión con la nube: qué se queda de cada lado -----------------
+// Manda quien ya factura; si no, quien ya tiene pedidos o cobros (la nube antes que el
+// local) y, si nadie ha empezado, la nube con carta propia. Los pedidos abiertos y los
+// cobros de los dos se juntan, y lo que ese lado no tenga hecho se toma del otro.
+//   rank(clave, valor) → 0 de la demostración · 1 vacío o de partida · 2 hecho a mano
+export function joinStates(local, cloud, rank) {
+  const cloudLeads = !local.vfLast && (hasActivity(cloud) || (!hasActivity(local) && rank('menu', cloud.menu) === 2));
+  const [main, other] = cloudLeads ? [cloud, local] : [local, cloud];
+  const joined = { ...other, ...main, settings: { ...other.settings, ...main.settings } };
+  for (const key of Object.keys(joined)) if (Array.isArray(joined[key]) && rank(key, other[key]) > rank(key, main[key])) joined[key] = other[key];
+  const both = (key, idOf) => { const seen = new Set((main[key] || []).map(idOf)); return [...(main[key] || []), ...(other[key] || []).filter(x => !seen.has(idOf(x)))]; };
+  joined.paid = both('paid', p => `${p.id} ${p.paidAt} ${p.part || ''}`).sort((a, b) => b.paidAt - a.paidAt);
+  const closed = new Set(joined.paid.filter(p => !p.partial).flatMap(p => [p.id, ...(p.orderIds || [])]));
+  joined.orders = both('orders', o => o.id).filter(o => !closed.has(o.id));
+  if (!cloud.fiscal?.nif) joined.fiscal = local.fiscal; else if (!local.fiscal?.nif) joined.fiscal = cloud.fiscal;
+  delete joined.hub;
+  return joined;
+}
+
 // --- Servidor del local -------------------------------------------------------
-export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet }) {
+export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet, perfil = PERFIL }) {
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
+  const { isDemo } = await import(pathToFileURL(path.join(SRC_DIR, 'demo.js')).href);
   const storage = createDiskStorage(dataDir);
   // Impresora con su IP de fábrica en otra red: el servidor se une a esa red
   // (una vez por red y arranque; Windows pide permiso en este ordenador).
@@ -157,17 +183,19 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   if (config.reservas?.url) env.KOUZINA_LOVABLE_URL = config.reservas.url;
   if (config.reservas?.key) env.KOUZINA_LOVABLE_KEY = config.reservas.key;
   env.KOUZINA_INSTALLATION_ID = config.installationId || `LOCAL-${os.hostname()}`.slice(0, 20);
+  env.KOUZINA_SEED = seedOf(perfil);
   const ctx = { id: { toString: () => config.shop }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [...sockets], acceptWebSocket() {} };
   const room = new RestaurantRoom(ctx, env);
   await room.ready;
+  if (fillState(room.state, perfil)) await storage.put('state', room.state);
   room.onBackgroundChange = () => { status.version++; }; // existencias nuevas de Lovable: subir copia a la nube
   storage.setAlarmHandler(() => room.alarm());
   if (room.link.active) await room.scheduleSubmission();
 
   const status = { startedAt: Date.now(), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
   const hardwarePath = path.join(dataDir, '..', 'hardware.json');
-  const loadHardware = () => { try { return JSON.parse(fs.readFileSync(hardwarePath, 'utf8')); } catch (_) { return []; } };
-  const saveHardware = list => fs.writeFileSync(hardwarePath, JSON.stringify(list, null, 2));
+  const loadHardware = () => { let list = []; try { list = JSON.parse(fs.readFileSync(hardwarePath, 'utf8')); } catch (_) {} return withTicketDefaults(list, perfil); };
+  const saveHardware = list => fs.writeFileSync(hardwarePath, JSON.stringify(withoutTicketDefaults(list, perfil), null, 2));
   const printed = new Set(await storage.get('__printed') || []);
   // Al arrancar no se reimprime lo que ya estaba en cocina.
   if (!(await storage.get('__printed'))) for (const o of room.state.orders || []) printed.add(o.id);
@@ -245,10 +273,12 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     if (local.vfLast && cloudState.vfLast && local.vfLast.huella !== cloudState.vfLast.huella) {
       throw new Error('la nube y este servidor ya tienen facturas distintas; contacta con soporte antes de seguir');
     }
-    if (!local.vfLast) {
-      const ids = new Set((cloudState.orders || []).map(o => o.id));
-      const merged = { ...cloudState, hub: undefined, orders: [...(local.orders || []).filter(o => !ids.has(o.id)), ...(cloudState.orders || [])] };
-      delete merged.hub;
+    if (!(local.vfLast && cloudState.vfLast)) {
+      // Una copia de cada lado tal como estaba, por si hay que recuperar algo a mano.
+      await storage.put('__alta', { at: Date.now(), local, nube: cloudState });
+      const seed = seedOf(perfil) || {};
+      const merged = joinStates(local, cloudState, (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2));
+      fillState(merged, perfil);
       room.state = merged;
       const entries = { state: merged };
       for (const inv of invoices) entries[`inv:${inv.numSerie}`] = inv;
@@ -297,9 +327,26 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   const syncTimer = setInterval(syncOnce, Number(config.syncIntervalMs) || 5000); syncTimer.unref?.();
 
   const publicCloudUrl = () => config.cloudUrl ? publicCloudUrlOf(config.cloudUrl) : '';
+  // Datos que este ordenador tenía con otro identificador y que no se sabe si son de
+  // este restaurante: se pueden traer mientras el local nuevo esté sin estrenar.
+  const shopsDir = path.dirname(dataDir);
+  const canImport = () => Boolean(perfil && config.anterior && !hasActivity(room.state));
+  async function importPrevious() {
+    importShop(shopsDir, config.anterior, path.basename(dataDir));
+    room.state = await storage.get('state');
+    fillState(room.state, perfil);
+    await storage.put('state', room.state);
+    await room.link?.load?.();
+    for (const o of room.state.orders || []) printed.add(o.id); // no se reimprime lo que ya estaba en cocina
+    await storage.put('__printed', [...printed].slice(-500));
+    delete config.anterior;
+    const saved = readSaved(); if (saved.local) { delete saved.local.anterior; writeSaved(saved); }
+    status.version++;
+    room.broadcast();
+  }
   // --- HTTP -----------------------------------------------------------------
   const bridge = createBridgeServer({ token: config.token, allowedOrigins: config.allowedOrigins || [], listPrinters, scan, send: printNetwork, sendToSystem: printSystem });
-  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
+  const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
   const jsonReply = (res, status, body) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
   const readBody = async req => { let raw = ''; for await (const c of req) { raw += c; if (raw.length > 2e6) throw new Error('demasiado grande'); } return raw; };
 
@@ -307,7 +354,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const url = new URL(req.url, 'http://local');
     try {
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
-      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cliente: perfil?.id || '', nombre: perfil?.nombre || '', anterior: canImport() ? previousShop(shopsDir, config.anterior) : null, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
         if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
         
@@ -315,10 +362,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       }
       if (url.pathname === '/api/hub/config') {
         // Solo desde el propio ordenador del local: contiene el secreto de la nube.
-        const loopback = /^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '');
-        if (!loopback) return jsonReply(res, 403, { error: 'Configúralo desde el ordenador donde está instalado el servidor.' });
-        const file = configPath();
-        const saved = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return {}; } })();
+        if (!isLoopback(req)) return jsonReply(res, 403, { error: 'Configúralo desde el ordenador donde está instalado el servidor.' });
+        const saved = readSaved();
         if (req.method === 'PUT') {
           const patch = JSON.parse(await readBody(req));
           const local = { ...(saved.local || {}) };
@@ -327,21 +372,27 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
           if (typeof patch.hubSecret === 'string' && patch.hubSecret.trim()) local.hubSecret = patch.hubSecret.trim();
           if (patch.producer && typeof patch.producer === 'object') local.producer = { nif: String(patch.producer.nif || '').toUpperCase(), name: String(patch.producer.name || '') };
           if (patch.aeat && typeof patch.aeat === 'object') local.aeat = { pfxPath: String(patch.aeat.pfxPath || ''), passphrase: String(patch.aeat.passphrase ?? local.aeat?.passphrase ?? ''), certType: patch.aeat.certType === 'sello' ? 'sello' : '' };
-          fs.writeFileSync(file, JSON.stringify({ ...saved, local }, null, 2), { mode: 0o600 });
+          writeSaved({ ...saved, local });
           Object.assign(config, local);
           return jsonReply(res, 200, { ok: true, restartNeeded: true });
         }
         const l = saved.local || {};
-        return jsonReply(res, 200, { shop: l.shop || config.shop, cloudUrl: l.cloudUrl || '', hubSecretSet: Boolean(l.hubSecret), producer: l.producer || {}, aeat: { pfxPath: l.aeat?.pfxPath || '', certType: l.aeat?.certType || '' } });
+        return jsonReply(res, 200, { shop: l.shop || config.shop, cloudUrl: l.cloudUrl || config.cloudUrl || '', hubSecretSet: Boolean(l.hubSecret || config.hubSecret), producer: l.producer?.nif || l.producer?.name ? l.producer : config.producer || {}, aeat: { pfxPath: l.aeat?.pfxPath || '', certType: l.aeat?.certType || '' } });
       }
       if (url.pathname === '/api/hub/join-network' && req.method === 'POST') {
         // El aviso de permisos sale en la pantalla del servidor: solo desde ese ordenador.
-        if (!/^(::1|127\.|::ffff:127\.)/.test(req.socket.remoteAddress || '')) return jsonReply(res, 403, { error: 'hazlo desde el ordenador donde está instalado Kouzina Local' });
+        if (!isLoopback(req)) return jsonReply(res, 403, { error: 'hazlo desde el ordenador donde está instalado Kouzina Local' });
         let body = {}; try { body = JSON.parse(await readBody(req) || '{}'); } catch (_) {}
         const st = loadHardware().find(s => s.id === body.station) || loadHardware().find(s => s?.enabled && s.connection === 'network' && offSubnet(s.address));
         if (!st?.address) return jsonReply(res, 400, { error: 'no hay ninguna impresora de red configurada' });
         const r = await joinPrinterNet(st.address, { force: true });
         return jsonReply(res, r.ok ? 200 : 502, r);
+      }
+      if (url.pathname === '/api/hub/import' && req.method === 'POST') {
+        if (!isLoopback(req)) return jsonReply(res, 403, { error: 'hazlo desde el ordenador donde está instalado Kouzina Local' });
+        if (!canImport()) return jsonReply(res, 409, { error: 'este local ya tiene pedidos o cobros: traer otros datos los mezclaría' });
+        await importPrevious();
+        return jsonReply(res, 200, { ok: true });
       }
       if (url.pathname === '/api/hub/printers') return jsonReply(res, 200, { printers: await listPrinters() });
       if (url.pathname === '/api/hub/scan') return jsonReply(res, 200, { printers: await scan() });
@@ -366,6 +417,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         let body; if (!['GET', 'HEAD'].includes(req.method)) { const parts = []; let size = 0; for await (const c of req) { size += c.length; if (size > 3e6) throw new Error('demasiado grande'); parts.push(c); } body = Buffer.concat(parts); }
         const headers = {}; for (const h of ['content-type', 'x-loyalty-pin']) if (req.headers[h]) headers[h] = req.headers[h];
         // Nube protegida con contraseña (staging): sellar, canjear y Marketing la necesitan.
+        if (config.hubSecret) headers['x-kouzina-hub'] = config.hubSecret;
         try { const c = new URL(normalizeCloudUrl(config.cloudUrl)); if (c.username) headers.authorization = 'Basic ' + Buffer.from(`${safeDecode(c.username)}:${safeDecode(c.password)}`).toString('base64'); } catch (_) {}
         const r = await cloudFetch(new URL(url.pathname + url.search, cloud).toString(), { method: req.method, headers, body, signal: AbortSignal.timeout(20000) });
         if (r.status === 401 && r.headers.get('www-authenticate')) return jsonReply(res, 502, { error: headers.authorization ? 'La nube rechazó el usuario y la contraseña de staging. Revisa la dirección de la nube en Kouzina Local.' : 'La nube pide usuario y contraseña. En Kouzina Local pon la dirección de la nube como https://usuario:contraseña@…' });
@@ -385,8 +437,9 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         if (!cloud) { res.writeHead(404); return res.end('Sin nube configurada'); }
         res.writeHead(302, { location: new URL(url.pathname, cloud).href, 'cache-control': 'no-store' }); return res.end();
       }
-      // Archivos de la app. Sin ?shop se abre siempre el local de este servidor.
-      if (url.pathname === '/' && !url.searchParams.get('shop')) { res.writeHead(302, { location: `/?shop=${encodeURIComponent(config.shop)}` }); return res.end(); }
+      // Archivos de la app. Siempre se abre el local de este servidor, también desde un
+      // enlace o un icono guardado cuando tenía otro identificador (p. ej. «el-rincon»).
+      if (url.pathname === '/' && url.searchParams.get('shop') !== config.shop) { url.searchParams.set('shop', config.shop); res.writeHead(302, { location: `/${url.search}`, 'cache-control': 'no-store' }); return res.end(); }
       let rel = decodeURIComponent(url.pathname); if (rel === '/' || !path.extname(rel)) rel = '/index.html';
       const file = path.join(APP_DIR, path.normalize(rel).replace(/^([/\\])+/, ''));
       if (!file.startsWith(APP_DIR) || !fs.existsSync(file)) { res.writeHead(404); return res.end('No encontrado'); }
@@ -430,15 +483,23 @@ export async function main(argv = process.argv) {
   }
   // Un fallo puntual (red, impresora, nube) se anota y el servidor sigue en marcha.
   process.on('unhandledRejection', error => console.error('Error no controlado:', error?.stack || error));
-  const base = loadOrCreateConfig();
-  const config = { shop: 'el-rincon', port: 9101, ...base, ...(base.local || {}) };
-  const dataDir = process.env.KOUZINA_DATA_DIR || path.join(os.homedir(), '.kouzina-local', config.shop);
+  const shopsDir = process.env.KOUZINA_DATA_DIR ? path.dirname(process.env.KOUZINA_DATA_DIR) : path.join(os.homedir(), '.kouzina-local');
+  const { config, save, changed } = resolveConfig(loadOrCreateConfig(), PERFIL, shopsDir);
+  const dataDir = process.env.KOUZINA_DATA_DIR || path.join(shopsDir, config.shop);
+  if (save) {
+    if (changed.importFrom) {
+      importShop(shopsDir, changed.importFrom, config.shop);
+      console.log(`Este ordenador ya tenía los datos de ${PERFIL.nombre} como «${changed.importFrom}»: se han traído (carta, mesas, cobros y facturas). Los originales siguen en ${path.join(shopsDir, changed.importFrom)}`);
+    } else if (save.local.anterior) console.log(`Este ordenador tenía otro local, «${changed.previous}». Sus datos siguen en ${path.join(shopsDir, changed.previous)}`);
+    if (!changed.same) forgetTicketBrand(shopsDir);
+    writeSaved(save);
+  }
   const { server, joinOffSubnetPrinters } = await createLocalServer({ config, dataDir });
   const host = process.env.KOUZINA_BRIDGE_HOST || '0.0.0.0';
   const port = Number(process.env.KOUZINA_BRIDGE_PORT || config.port);
   config.port = port;
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
-  console.log(`Kouzina Local ${VERSION}${process.env.KOUZINA_BUILD ? ` (compilación ${process.env.KOUZINA_BUILD})` : ''} · local "${config.shop}"`);
+  console.log(`${PERFIL ? `${PERFIL.nombre} · ` : ''}Kouzina Local ${VERSION}${process.env.KOUZINA_BUILD ? ` (compilación ${process.env.KOUZINA_BUILD})` : ''} · local "${config.shop}"`);
   console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
   for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
   console.log(`  Código de vinculación (Print Bridge): ${config.token}`);

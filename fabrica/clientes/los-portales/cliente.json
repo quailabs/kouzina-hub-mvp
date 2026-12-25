@@ -1,0 +1,14 @@
+{
+  "hereda": "restaurante",
+  "descripcion": "Arroyo de la Luz (Cáceres).",
+  "nombre": "Los Portales",
+  "marca": {
+    "color": "#a3362a",
+    "icono": "marca/icono.png",
+    "logoTique": "marca/logo-tique.png"
+  },
+  "fiscal": {
+    "nombreComercial": "Los Portales Restaurante",
+    "modalidad": "sin-remision"
+  }
+}

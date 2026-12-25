@@ -1,0 +1,17 @@
+{
+  "descripcion": "Lo que comparten todos los clientes. Un cambio aquí llega a todos en su siguiente ejecutable.",
+  "marca": {
+    "producto": "Kouzina Hub",
+    "lema": "Pedido claro. Cocina sincronizada.",
+    "color": "#21664f",
+    "icono": "marca/icono.png"
+  },
+  "fiscal": { "serie": "T", "iva": 10, "modalidad": "verifactu", "entorno": "pruebas" },
+  "ajustes": { "pagoInmediato": true, "costeObjetivo": 30 },
+  "tique": {
+    "pieCobro": "IVA incluido\nGracias, vuelvan pronto",
+    "pieCuenta": "Cuenta provisional\nNo válida como factura"
+  },
+  "ejecutable": { "maquinas": ["windows", "mac-apple", "mac-intel", "linux"], "node": "22.24.0" },
+  "fabricante": { "marca": "QuAI Labs", "web": "https://quailabs.tech" }
+}

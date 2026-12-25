@@ -1,0 +1,9 @@
+{
+  "titulo": "Restaurante",
+  "descripcion": "Sala y terraza, menú del día y platos con cocina.",
+  "carta": "cartas/restaurante.txt",
+  "mesas": [
+    { "zona": "Sala", "prefijo": "M", "cantidad": 10 },
+    { "zona": "Terraza", "prefijo": "T", "cantidad": 10 }
+  ]
+}

@@ -7,38 +7,14 @@ import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfi
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
 import { LovableLink } from './lovable-link.js';
 import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer, SYSTEM_INFO } from './verifactu.js';
+import { DEMO_MENU, DEMO_TABLES, DEMO_INVENTORY } from './demo.js';
+import { hubKeyValid } from './hub-key.js';
 import { createEvent, eventXml, verifyEventChain, modeChangeProblem, summaryText, exportDocument, madridYear, SUMMARY_EVERY_MS } from './sif.js';
-const DEFAULT_MENU = [
-  { id:'desayunos', name:'Desayunos', icon:'☀️', items:[
-    { id:'tostada', name:'Tostada con tomate', description:'Pan tostado, tomate y aceite de oliva.', price:2.20, modifiers:[{id:'singluten',name:'Pan sin gluten',price:1.00},{id:'mantequilla',name:'Extra mantequilla',price:.40},{id:'jamon',name:'Jamón york extra',price:.90}] },
-    { id:'desayuno-chico', name:'Mi desayuno', description:'Tostada, café y zumo.', price:4.50, modifiers:[] }
-  ]},
-  { id:'comidas', name:'Comidas', icon:'🍽️', items:[
-    { id:'menu-dia', name:'Menú del día', description:'Elige un primero, un segundo y un postre. Bebida incluida.', price:13.50, kind:'package', courses:[{id:'primero',name:'Primer plato',required:true,options:[{id:'sopa',name:'Sopa del día',supplement:0,available:true},{id:'ensalada',name:'Ensalada mixta',supplement:0,available:true},{id:'torreznos',name:'Torreznos',supplement:1.5,available:true}]},{id:'segundo',name:'Segundo plato',required:true,options:[{id:'cocido',name:'Cocido completo',supplement:0,available:true},{id:'pollo',name:'Pollo asado',supplement:0,available:true},{id:'merluza',name:'Merluza a la plancha',supplement:1.5,available:true}]},{id:'postre',name:'Postre',required:true,options:[{id:'fruta',name:'Fruta de temporada',supplement:0,available:true},{id:'flan',name:'Flan casero',supplement:0,available:true},{id:'tarta',name:'Tarta de la casa',supplement:1,available:true}]}] },
-    { id:'ensalada', name:'Ensalada de la casa', description:'Ensalada fresca con ingredientes de temporada.', price:7.00, modifiers:[{id:'sinqueso',name:'Sin queso',price:0},{id:'extrapollo',name:'Extra pollo',price:1.50}] }
-  ]},
-  { id:'bebidas', name:'Bebidas', icon:'🥤', items:[
-    { id:'refresco', name:'Refresco', description:'Consulta las variedades disponibles.', price:2.00, modifiers:[{id:'hielo',name:'Con hielo',price:0},{id:'sinhielo2',name:'Sin hielo',price:0}] },
-    { id:'cerveza', name:'Cerveza', description:'', price:2.30, modifiers:[] }
-  ]},
-  { id:'cafes', name:'Cafés', icon:'☕', items:[
-    { id:'cafe', name:'Café', description:'Café recién hecho.', price:1.50, modifiers:[{id:'doble',name:'Doble',price:.60},{id:'leche-avena',name:'Leche de avena',price:.40}] }
-  ]},
-  { id:'postres', name:'Postres', icon:'🍰', items:[
-    { id:'tarta', name:'Tarta de la casa', description:'Pregunta por el sabor del día.', price:3.50, modifiers:[] }
-  ]}
-];
-const DEFAULT_TABLES = [
-  ...['B1','B2','B3','B4','B5','B6'].map((id,i)=>({id,area:'Sala',sort:i})),
-  ...Array.from({length:10},(_,i)=>({id:`M${i+1}`,area:'Terraza',sort:i}))
-];
-const DEFAULT_INVENTORY = [
-  {id:'queso',name:'Queso curado',unit:'raciones',quantity:150,expiry:'2026-12-28',opened:'2026-12-26',postOpenDays:5,avgPerDay:40},
-  {id:'jamon',name:'Jamón york',unit:'raciones',quantity:60,expiry:'2026-12-15',opened:'2026-12-10',postOpenDays:4,avgPerDay:18}
-];
-
-function initialState() {
-  return { menu:structuredClone(DEFAULT_MENU), tables:structuredClone(DEFAULT_TABLES), orders:[], paid:[], calls:[], inventory:structuredClone(DEFAULT_INVENTORY), recipes:[], expenses:[], settings:{instantPaymentAll:true}, fiscal:defaultFiscal(), invoices:[], invoiceCounters:{}, vfLast:null, updatedAt:Date.now() };
+// `seed`: carta, mesas, ajustes y datos fiscales con los que arranca un cliente de la
+// fábrica (los pone Kouzina Local desde su perfil). Sin él, el local de demostración.
+function initialState(seed = {}) {
+  const demo = { menu:DEMO_MENU, tables:DEMO_TABLES, orders:[], paid:[], calls:[], inventory:DEMO_INVENTORY, recipes:[], expenses:[], invoices:[], invoiceCounters:{}, vfLast:null, updatedAt:Date.now() };
+  return structuredClone({ ...demo, ...seed, settings:{ instantPaymentAll:true, ...seed.settings }, fiscal:{ ...defaultFiscal(), ...seed.fiscal } });
 }
 // Instant payment: a menu item (or the whole menu, via settings.instantPaymentAll) can skip the
 // kitchen entirely and go straight to the "Listos para cobrar" list. Shared logic so the server
@@ -52,7 +28,7 @@ function allItemsInstant(state, items) {
   return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
 const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update','invoice.fromPaid']);
-function timingSafeEqualStr(a, b) { let diff = 0; for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i); return diff === 0; }
+const shopOf = url => (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
 const round2 = n => Math.round(Number(n) * 100) / 100;
 function sanitizeOrderItem(item) {
   const qty = Math.max(1, Math.min(50, Number(item.qty) || 1));
@@ -102,12 +78,18 @@ function json(data, status=200) {
   return new Response(JSON.stringify(data), { status, headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store'} });
 }
 
+// Kouzina Local solo llama a la sincronización y a la tarjeta de fidelidad de su local.
+async function isLocalServer(request, env, url) {
+  return /^\/api\/(hub|loyalty)\//.test(url.pathname) && hubKeyValid(request.headers.get('x-kouzina-hub'), env.KOUZINA_HUB_SECRET, shopOf(url));
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // El webhook de WhatsApp lo llama Meta (sin la contraseña de staging); va firmado y se verifica dentro.
     // La tarjeta de fidelidad es pública para los clientes (ver isPublicLoyaltyPath).
-    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !isPublicLoyaltyPath(url.pathname)) {
+    // El servidor de cada local entra con su clave: su ejecutable no lleva la contraseña de staging.
+    if (env.STAGING_PROTECTED === 'true' && url.pathname !== '/api/whatsapp/webhook' && !isPublicLoyaltyPath(url.pathname) && !(await isLocalServer(request, env, url))) {
       const password = env.STAGING_PASSWORD;
       if (!password) return new Response('Staging protection is not configured.', {status:503,headers:{'cache-control':'no-store'}});
       const expected = 'Basic ' + btoa((env.STAGING_USER || 'kouzina-staging') + ':' + password);
@@ -123,7 +105,7 @@ export default {
     const walletMatch = /^\/wallet\/([a-z0-9-]{1,60})\/v1\//.exec(url.pathname);
     if (walletMatch) return env.RESTAURANT_ROOM.get(env.RESTAURANT_ROOM.idFromName(walletMatch[1])).fetch(request);
     if (url.pathname.startsWith('/api/')) {
-      const shop = (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
+      const shop = shopOf(url);
       const id = env.RESTAURANT_ROOM.idFromName(shop);
       const room = env.RESTAURANT_ROOM.get(id);
       if (url.pathname === '/api/media') return handleMedia(request, env, room, shop);
@@ -220,12 +202,12 @@ export class RestaurantRoom {
     this.ready = ctx.blockConcurrencyWhile(async () => {
       let state = await ctx.storage.get('state');
       if (!state) {
-        state = initialState();
+        state = initialState(env.KOUZINA_SEED);
         await ctx.storage.put('state', state);
       }
       this.state = state;
       const dailyMenu=this.state.menu.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');
-      if(dailyMenu&&!dailyMenu.kind){const seed=DEFAULT_MENU.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');if(seed)Object.assign(dailyMenu,structuredClone(seed));await ctx.storage.put('state',this.state);}
+      if(dailyMenu&&!dailyMenu.kind){const seed=DEMO_MENU.flatMap(cat=>cat.items||[]).find(item=>item.id==='menu-dia');if(seed)Object.assign(dailyMenu,structuredClone(seed));await ctx.storage.put('state',this.state);}
       // One-time migration: shops seeded before Instant payment existed have no `settings` at
       // all yet. Default it on, same as a brand-new shop now gets from initialState().
       if (!this.state.settings) { this.state.settings = { instantPaymentAll:true }; await ctx.storage.put('state', this.state); }
@@ -259,7 +241,7 @@ export class RestaurantRoom {
     if (url.pathname === '/api/reservas' || url.pathname.startsWith('/api/reservas/')) return this.link.handle(request, url);
     if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
     if (url.pathname.startsWith('/api/loyalty/') || url.pathname.startsWith('/wallet/')) {
-      const shop = url.pathname.startsWith('/wallet/') ? url.pathname.split('/')[2] : (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
+      const shop = url.pathname.startsWith('/wallet/') ? url.pathname.split('/')[2] : shopOf(url);
       return handleLoyalty(this, request, url, shop);
     }
     if (url.pathname === '/api/action' && request.method === 'POST') {
@@ -780,9 +762,8 @@ export class RestaurantRoom {
   // --- Kouzina Local: sincronización con el servidor del local ------------
   async handleHub(request, url) {
     const secret = String(this.env?.KOUZINA_HUB_SECRET || '');
-    const given = String(request.headers.get('x-kouzina-hub') || '');
     if (!secret) return json({error:'La nube no tiene configurado KOUZINA_HUB_SECRET'},503);
-    if (given.length !== secret.length || !timingSafeEqualStr(given, secret)) return json({error:'Clave del servidor local incorrecta'},401);
+    if (!(await hubKeyValid(request.headers.get('x-kouzina-hub'), secret, shopOf(url)))) return json({error:'Clave del servidor local incorrecta'},401);
     if (url.pathname === '/api/hub/adopt' && request.method === 'POST') {
       // Alta del servidor local: se lleva el estado y el registro de facturas
       // de la nube y, desde ese momento, la nube deja de cobrar y de remitir.
