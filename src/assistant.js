@@ -6,6 +6,7 @@
 // Muse Spark de Meta por su API compatible con OpenAI (MUSE_API_KEY). Ver docs/ASISTENTE.md.
 
 import { zinaRecommendations } from './zina.js';
+import { workDay, addDays, salesReport } from './caja.js';
 import { dishMargins, reorderSuggestions, dishesUsing, orderMessage, orderTotal } from './purchasing.js';
 
 export const GRAPH_VERSION = 'v27.0';
@@ -41,7 +42,7 @@ Reglas para acciones:
 Hoy es {HOY}.`;
 
 export const TOOLS = [
-  { name:'resumen_ventas', description:'Ventas cobradas en los últimos N días: total, número de cobros, ticket medio, por día y por forma de pago.', parameters:{ type:'object', properties:{ dias:{ type:'integer', description:'Días hacia atrás, de 1 a 31. Hoy = 1.' } }, required:[] } },
+  { name:'resumen_ventas', description:'Ventas cobradas en los últimos N días: total, número de cobros, ticket medio, por día, por forma de pago y productos más vendidos.', parameters:{ type:'object', properties:{ dias:{ type:'integer', description:'Días hacia atrás, de 1 a 31. Hoy = 1.' } }, required:[] } },
   { name:'margenes_platos', description:'Coste de receta, precio sin IVA, margen y food cost % de cada plato con receta, y el objetivo de food cost.', parameters:{ type:'object', properties:{ solo_problemas:{ type:'boolean', description:'true para ver solo platos por encima del objetivo o sin costes.' } }, required:[] } },
   { name:'alertas_precio', description:'Subidas recientes del coste de ingredientes y los platos que las usan.', parameters:{ type:'object', properties:{}, required:[] } },
   { name:'stock_bajo', description:'Productos por debajo del mínimo o sin cobertura hasta la próxima entrega, agrupados por proveedor, con la cantidad sugerida.', parameters:{ type:'object', properties:{}, required:[] } },
@@ -61,13 +62,11 @@ export function runTool(name, args, state, now = Date.now()) {
   args = args || {};
   if (name === 'resumen_ventas') {
     const dias = Math.max(1, Math.min(31, Math.round(Number(args.dias) || 1)));
-    const today = madridDay(now), from = madridDay(now - (dias - 1) * 86400000);
-    const paid = (state.paid || []).filter(p => { const d = madridDay(p.paidAt || 0); return d >= from && d <= today; });
-    const total = paid.reduce((s, p) => s + Number(p.total || 0), 0);
-    const byDay = {}, byMethod = {};
-    for (const p of paid) { const d = madridDay(p.paidAt); byDay[d] = Math.round(((byDay[d] || 0) + Number(p.total || 0)) * 100) / 100; byMethod[p.method || 'Otro'] = Math.round(((byMethod[p.method || 'Otro'] || 0) + Number(p.total || 0)) * 100) / 100; }
-    const tickets = new Set(paid.map(p => p.id)).size;
-    return { desde:from, hasta:today, total:Math.round(total * 100) / 100, cobros:paid.length, tickets, ticketMedio:tickets ? Math.round(total / tickets * 100) / 100 : 0, porDia:byDay, porFormaDePago:byMethod,
+    // Las mismas cuentas que Informes → Ventas (el día va de 4:00 a 4:00).
+    const today = workDay(now), from = addDays(today, 1 - dias), report = salesReport({ menu:state.menu });
+    for (let day = from; day <= today; day = addDays(day, 1)) report.add(day, (state.paid || []).filter(p => workDay(p.paidAt) === day));
+    const r = report.result(), totals = (rows, key) => Object.fromEntries(rows.map(row => [row[key], row.total]));
+    return { desde:from, hasta:today, total:r.total, cobros:r.cobros, tickets:r.tickets, ticketMedio:r.ticketMedio, porDia:totals(r.porDia, 'dia'), porFormaDePago:totals(r.porMetodo, 'metodo'), masVendidos:r.productos.slice(0, 10).map(({ nombre, uds, total }) => ({ nombre, uds, total })),
       abiertoAhora:{ pedidos:(state.orders || []).length, importe:Math.round((state.orders || []).reduce((s, o) => s + Number(o.remainingTotal ?? o.total ?? 0), 0) * 100) / 100 } };
   }
   if (name === 'margenes_platos') {
@@ -138,7 +137,7 @@ function fromOpenAi(data) {
 const parseArgs = a => { if (a && typeof a === 'object') return a; try { return JSON.parse(a || '{}'); } catch (_) { return {}; } };
 
 // ── Conversación ────────────────────────────────────────────────────────────
-async function roomState(room) { return (await (await room.fetch(new Request('https://room/api/state'))).json()).state; }
+async function roomState(room) { return (await (await room.fetch(new Request('https://room/estado-con-ventas'))).json()).state; }
 async function roomAction(room, action) {
   const res = await room.fetch(new Request('https://room/api/action', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action) }));
   const data = await res.json().catch(() => ({}));

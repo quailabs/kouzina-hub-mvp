@@ -789,7 +789,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const lines = list => [].concat(list || []).filter(x => x !== '' && x != null).map(x => `<div>${esc(x)}</div>`).join('');
     const qr = ticket.qr ? `<div class="c qr"><div>QR tributario:</div><img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=4&data=${encodeURIComponent(ticket.qr)}" alt="${esc(ticket.qr)}"></div>` : '';
     const money = window.KouzinaEscpos.money;
-    const table = ticket.table ? (rows => `<div class="b">${esc(rows[0])}</div>${lines(rows.slice(1))}`)(tableLines(ticket.table, cols)) : '';
+    const table = (ticket.table ? (rows => `<div class="b">${esc(rows[0])}</div>${lines(rows.slice(1))}`)(tableLines(ticket.table, cols)) : '')
+      + window.KouzinaEscpos.rowLines(ticket.rows, cols).map(([row, bold]) => (/^-+$/.test(row) ? '<div class="hr"></div>' : `<div${bold ? ' class="b"' : ''}>${esc(row)}</div>`)).join('');
     const vat = ticket.vat?.length ? `${lines(vatLines(ticket.vat, cols))}<div class="hr"></div>` : '';
     return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(ticket.header || 'Tique')}</title><style>
       @page{size:${a4 ? 'A4' : `${paper} auto`};margin:${a4 ? '15mm' : '3mm'}}
