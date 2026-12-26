@@ -272,7 +272,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function applyAction(action) {
     const res = await room.fetch(new Request(`http://local/api/action?shop=${config.shop}`, { method: 'POST', body: JSON.stringify(action) }));
     const body = await res.json();
-    if (res.ok) afterChange({ action, invoices: body.invoices || [], corte: body.corte }).catch(e => log('Tras el cambio:', e.message));
+    if (res.ok && !body.repetido) afterChange({ action, invoices: body.invoices || [], corte: body.corte }).catch(e => log('Tras el cambio:', e.message));
     return { res, body };
   }
 

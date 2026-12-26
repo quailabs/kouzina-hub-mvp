@@ -308,6 +308,8 @@ export class RestaurantRoom {
     // se vea al momento y se deja en el buzón para que el local lo recoja.
     const hubManaged = this.state.hub?.managed === true;
     if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
+    // Reintento de un cobro que sí llegó, aunque se perdiera la respuesta: ya está hecho.
+    if (action?.op && this.state.paid.some(p => p.op === action.op)) return json({ state:this.state, invoices:[], repetido:true });
     const now = Date.now();
     await this.caja.prepare(action, now);
     this.newInvoices = []; this.newEvents = [];

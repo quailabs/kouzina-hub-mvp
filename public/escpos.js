@@ -325,7 +325,7 @@
         ...(v.porOrigen.length ? [null, 'POR DÓNDE SE PIDIÓ', ...v.porOrigen.map(o => [names[o.origen] || o.origen, num(o.total)])] : []),
         null, 'EFECTIVO', ['Fondo inicial', num(cash.fondo)], ['Cobros en efectivo', num(cash.cobros)], ...(cash.entradas ? [['Entradas', `+${num(cash.entradas)}`]] : []), ...(cash.salidas ? [['Salidas', `-${num(cash.salidas)}`]] : []), ...(cash.gastos ? [['Gastos pagados', `-${num(cash.gastos)}`]] : []),
         ['Debe haber', num(cash.esperado), true],
-        ...(cash.contado === null ? ['Sin recuento'] : [['Contado', num(cash.contado), true], [`Descuadre${word(cash.descuadre)}`, gap(cash.descuadre), true]]),
+        ...(cash.contado === null ? [['Contado', 'sin contar']] : [['Contado', num(cash.contado), true], [`Descuadre${word(cash.descuadre)}`, gap(cash.descuadre), true]]),
         ['Se retira', num(cash.retirada)], ['Queda en el cajón', num(cash.fondoSiguiente)],
         ...(card.cobrado || card.datafono !== null ? [null, 'TARJETA', ['Cobrado', num(card.cobrado)], ...(card.datafono === null ? [] : [['Total del datáfono', num(card.datafono)], [`Diferencia${word(card.descuadre)}`, gap(card.descuadre), true]])] : []),
         ...(moves.length || drawer ? [null, 'MOVIMIENTOS DE CAJA', ...moves, ...(drawer ? [['Cajón abierto sin cobrar', `${drawer} ${drawer === 1 ? 'vez' : 'veces'}`]] : [])] : []),

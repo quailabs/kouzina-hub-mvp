@@ -11,7 +11,7 @@
   // Cliente para el que se sacó este ejecutable (fabrica/). null en la web y en el instalador genérico.
   const PERFIL = window.KOUZINA_PERFIL || null;
   // Pestaña → módulo del perfil. Todo módulo está encendido salvo que el perfil diga lo contrario.
-  const MODULE_OF = { kitchen:'cocina', menu:'carta', owner:'control', management:'informes', inventory:'inventario', purchasing:'compras', fiscal:'facturacion', ai:'ia', 'reservas-config':'reservas' };
+  const MODULE_OF = { kitchen:'cocina', menu:'carta', owner:'control', sales:'informes', closings:'informes', management:'informes', inventory:'inventario', purchasing:'compras', fiscal:'facturacion', ai:'ia', 'reservas-config':'reservas' };
   const moduleOn = id => PERFIL?.modulos?.[MODULE_OF[id] || id]?.activo !== false;
   const currency = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
   const money = value => currency.format(Number(value || 0));
@@ -151,7 +151,7 @@
   // Las secciones con subpestañas agrupan vistas que van juntas.
   const ownerTabs = [
     { id: 'owner', label: 'Control básico' },
-    { id: 'management', label: 'Informes' },
+    { id: 'sales', label: 'Informes', group: 'informes' },
     { id: 'inventory', label: 'Inventario y compras', group: 'stock' },
     { id: 'marketing', label: 'Marketing' },
     { id: 'hardware', label: 'Configuración', group: 'config' }
@@ -171,6 +171,7 @@
   }
 
   const VIEW_GROUPS = {
+    informes: [{ id: 'sales', label: 'Ventas' }, { id: 'closings', label: 'Cortes de caja' }, { id: 'management', label: 'Gastos y reposición' }],
     stock: [{ id: 'inventory', label: 'Inventario + IA' }, { id: 'purchasing', label: 'Compras y márgenes' }],
     config: [{ id: 'hardware', label: 'Hardware e impresoras' }, { id: 'fiscal', label: 'Facturación' }, { id: 'ai', label: 'IA' }, { id: 'reservas-config', label: 'Reservas e inventario' }]
   };
@@ -181,6 +182,7 @@
     const group = groupOf(view);
     if (!group || edition !== 'owner') return;
     lastSubView[group] = view;
+    $('#main > .subnav')?.remove(); // Ventas y Cortes no se repintan enteras
     const bar = document.createElement('div');
     bar.className = 'subnav';
     bar.innerHTML = subViews(group).map(sub => `<button type="button" class="subnav-btn ${sub.id === view ? 'is-active' : ''}" data-view="${sub.id}">${sub.label}</button>`).join('');
@@ -214,6 +216,8 @@
     else if (view === 'reservas-config' && edition === 'owner') window.KouzinaReservas?.renderConfig($('#main'));
     else if (view === 'owner') renderOwner();
     else if (view === 'inventory') renderInventory();
+    else if (view === 'sales' && edition === 'owner') window.KouzinaVentas?.renderSales($('#main'));
+    else if (view === 'closings' && edition === 'owner') window.KouzinaVentas?.renderClosings($('#main'));
     else if (view === 'management' && edition === 'owner') renderManagement();
     else if (view === 'purchasing' && edition === 'owner') renderPurchasing();
     else if (view === 'marketing' && edition === 'owner') window.KouzinaLoyalty?.renderMarketing($('#main'));
@@ -222,14 +226,14 @@
     else if (view === 'ai' && edition === 'owner') renderAiSettings();
     else renderSalon();
     if (!customerMode && !loyaltyMode) renderSubnav();
-    if (!customerMode) setTimeout(autoPrintKitchen, 0);
+    if (!customerMode) { window.KouzinaVentas?.refresh(); setTimeout(autoPrintKitchen, 0); }
   }
 
-  // Cobros de hoy (hora local del dispositivo), tal como los guarda el servidor:
-  // todas las tablets ven lo mismo.
+  // Cobros de hoy, tal como los guarda el servidor: todas las tablets ven lo mismo. El día
+  // empieza a las 4:00, así que lo cobrado de madrugada sigue siendo de la misma noche.
   function paidToday(tableId = null) {
-    const start = new Date(); start.setHours(0, 0, 0, 0);
-    return (state.paid || []).filter(p => Number(p.paidAt || 0) >= start.getTime() && (!tableId || p.tableId === tableId));
+    const start = window.KouzinaVentas.dayStart();
+    return (state.paid || []).filter(p => Number(p.paidAt || 0) >= start && (!tableId || p.tableId === tableId));
   }
   function renderSalon() {
     const occupied = state.tables.filter(table => tableStatus(table.id) !== 'free').length;
@@ -1009,18 +1013,20 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
 
   function renderManagement() {
     const expenses=state.expenses||[], inventory=state.inventory||[];
-    const today=new Date(), monthKey=today.toISOString().slice(0,7);
+    const today=window.KouzinaVentas.workDay(), monthKey=today.slice(0,7);
     const monthExpenses=expenses.filter(e=>(e.date||'').slice(0,7)===monthKey);
     const monthTotal=monthExpenses.reduce((s,e)=>s+Number(e.amount||0),0);
     const cashOut=monthExpenses.filter(e=>e.method==='cash').reduce((s,e)=>s+Number(e.amount||0),0);
     const supplierTotals={}; expenses.forEach(e=>{const n=e.supplier||e.payee||'Sin proveedor';supplierTotals[n]=(supplierTotals[n]||0)+Number(e.amount||0);});
     const coverage=inventory.map(item=>{const daily=Number(item.avgWeeklyUse||0)/7,qty=Number(item.quantity||0),days=daily>0?qty/daily:null,lead=Number(item.deliveryDays??7),buffer=Number(item.alertDays??2);return {...item,daily,days,suggested:Math.max(0,Math.ceil(daily*(lead+buffer)-qty)),needs:daily>0&&days<=lead+buffer};});
     const alerts=coverage.filter(i=>i.needs);
+    // Otro aparato que cobra repinta esta pantalla: lo que se está escribiendo se conserva.
+    const typed=$$('#main [id^="expense"]').map(el=>[el.id,el.value]), focused=document.activeElement?.id;
     $('#main').innerHTML=`
-      <div class="page-head"><div><div class="page-kicker">Edición Owner · Finanzas y operaciones</div><h1 class="page-title">Informes</h1><p class="page-subtitle">Gastos, salidas de caja, pagos a proveedores y previsión de reposición.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Finanzas y operaciones</div><h1 class="page-title">Gastos y reposición</h1><p class="page-subtitle">Gastos, salidas de caja, pagos a proveedores y previsión de reposición.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Gastos del mes</span><strong>${money(monthTotal)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Salidas en efectivo</span><strong>${money(cashOut)}</strong></div><div class="summary-icon">↘</div></div><div class="summary-card"><div><span>Proveedores / destinatarios</span><strong>${Object.keys(supplierTotals).length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Alertas de reposición</span><strong>${alerts.length}</strong></div><div class="summary-icon">◷</div></div></div>
-      <section class="panel management-section"><div class="management-head"><div><h2>Registrar una salida de caja o gasto</h2><p class="panel-intro">Compras, ingredientes, publicidad, patrocinios y pagos sin factura.</p></div></div>
-        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="15.00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today.toISOString().slice(0,10)}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
+      <section class="panel management-section"><div class="management-head"><div><h2>Registrar una salida de caja o gasto</h2><p class="panel-intro">Compras, ingredientes, publicidad, patrocinios y pagos sin factura. Lo pagado en efectivo se descuenta de la caja abierta.</p></div></div>
+        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="15.00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
         <div class="head-actions"><button class="btn btn-primary" data-action="expense-create">Registrar gasto y salida</button></div></section>
       <div class="management-grid"><section class="panel"><div class="management-head"><div><h2>Gastos por proveedor</h2><p class="panel-intro">Acumulado según los movimientos registrados.</p></div></div>${Object.entries(supplierTotals).length?Object.entries(supplierTotals).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`<div class="demo-line"><span>${esc(n)}</span><strong>${money(v)}</strong></div>`).join(''):'<div class="empty-state">Todavía no hay gastos registrados.</div>'}</section>
       <section class="panel"><div class="management-head"><div><h2>Últimos movimientos</h2><p class="panel-intro">Incluye facturas, tickets, notas y gastos sin justificante.</p></div></div>${expenses.length?expenses.slice(0,12).map(e=>`<div class="supplier-demo"><div><strong>${esc(e.concept)}</strong><small>${esc(e.supplier||e.category)} · ${esc(e.date||'')}</small><small>${esc(e.receiptLabel||'Sin justificante')} · ${esc(e.note||'')}</small></div><div class="supplier-meta"><strong>${money(e.amount)}</strong><small>${e.method==='cash'?'Caja':e.method==='card'?'Tarjeta':e.method==='transfer'?'Transferencia':'Otro'}</small></div></div>`).join(''):'<div class="empty-state">No hay movimientos todavía.</div>'}</section></div>
@@ -1028,6 +1034,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       ${coverage.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Consumo semanal</th><th>Entrega (días)</th><th>Seguridad</th><th>Cobertura</th><th>Reponer</th></tr></thead><tbody>${coverage.map(item=>`<tr><td><strong>${esc(item.name)}</strong><input style="width:130px" placeholder="Proveedor habitual" data-stock-field="supplier" data-id="${esc(item.id)}" value="${esc(item.supplier||'')}"></td><td>${Number(item.quantity||0)} ${esc(item.unit||'uds.')}</td><td><input style="width:76px" type="number" min="0" step="0.1" data-stock-field="avgWeeklyUse" data-id="${esc(item.id)}" value="${Number(item.avgWeeklyUse||0)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="deliveryDays" data-id="${esc(item.id)}" value="${Number(item.deliveryDays??7)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="alertDays" data-id="${esc(item.id)}" value="${Number(item.alertDays??2)}"></td><td><span class="management-status ${item.needs?'is-alert':'is-ok'}">${item.days==null?'Configura consumo':item.days.toFixed(1)+' días'}</span></td><td><strong>${item.needs?item.suggested+' '+esc(item.unit||'uds.'):'—'}</strong></td></tr>`).join('')}</tbody></table></div><div class="head-actions"><button class="btn btn-primary" data-action="save-replenishment">Guardar alertas y previsión</button></div>`:'<div class="empty-state">Añade ingredientes en Inventario + IA para configurar alertas.</div>'}
       ${alerts.length?`<div class="inline-note"><strong>Necesitan revisión:</strong> ${alerts.map(i=>esc(i.name)+' ('+(i.days.toFixed(1)+' días')+')').join(' · ')}</div>`:'<div class="inline-note">No hay alertas de reposición con los parámetros configurados.</div>'}</section>
       <div class="inline-note"><strong>Nota:</strong> el registro interno de un gasto sin factura no sustituye la documentación fiscal exigible. Conserva el justificante disponible y consulta a tu gestoría sobre su tratamiento.</div>`;
+    for (const [id,value] of typed) { const el=document.getElementById(id); if (el) el.value=value; }
+    if (typed.some(([id])=>id===focused)) document.getElementById(focused)?.focus();
   }
   function effectiveExpiry(item) { const dates=[item.expiry].filter(Boolean); if(item.opened && Number(item.postOpenDays)>0){const d=new Date(item.opened+'T12:00:00');d.setDate(d.getDate()+Number(item.postOpenDays));dates.push(d.toISOString().slice(0,10));} return dates.sort()[0]||''; }
   function daysUntil(date) { if (!date) return 9999; return Math.ceil((new Date(date+'T23:59:59').getTime()-Date.now())/86400000); }
@@ -1060,15 +1068,13 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       { id:'ready', title:'Listos para cobrar', statuses:['ready'] }
     ];
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span>${moduleOn('marketing') ? '<button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button>' : ''}<button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span>${moduleOn('marketing') ? '<button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button>' : ''}<button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="caja-ir">€ Ir a la caja</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
       ${calls.length ? `<div class="call-list">${calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} pide ayuda <span>×</span></button>`).join('')}</div>` : ''}
       <div class="kitchen-columns">${groups.map(group => {
         const items = orders.filter(order => group.statuses.includes(order.status));
         return `<section class="kitchen-column"><div class="column-head"><strong>${group.title}</strong><span class="count-badge">${items.length}</span></div>${items.length ? items.map(order => renderTicket(order)).join('') : '<div class="empty-state">Sin comandas</div>'}</section>`;
       }).join('')}</div>
-      <section class="area-block"><div class="area-head"><div class="area-title">Cobrados en esta sesión <small>${state.paid.length} tickets</small></div><strong>${money(state.paid.reduce((sum,p)=>sum+Number(p.total||0),0))}</strong></div>
-        ${state.paid.length ? `<div class="panel">${state.paid.slice(0,12).map(p => `<div class="detail-row"><span>${esc(p.tableId || 'Recogida')} · ${esc(p.method)} <small style="color:var(--muted)">${timeAgo(p.paidAt)}</small>${paidInvoiceButton(p)}</span><strong>${money(p.total)}</strong></div>`).join('')}</div>` : '<div class="empty-state">Todavía no hay cobros registrados.</div>'}
-      </section>
+      ${window.KouzinaVentas?.boxBlock() || ''}
     `;
   }
 
@@ -1905,31 +1911,34 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     return order.instant ? '⚡ Pago inmediato' : order.status === 'ready' ? 'Lista' : order.status === 'preparing' ? 'En cocina' : 'Sin enviar a cocina';
   }
   // Factura de un cobro ya hecho (el cliente la pide después de pagar).
-  function paidInvoiceButton(p) {
+  // `day`: su día en el libro de ventas, si puede que ya no esté en el estado.
+  function paidInvoiceButton(p, day = '') {
     if (p.courtesy || !(Number(p.total) > 0)) return '';
     const done = ['F1','F3'].includes(p.invoice?.tipo) ? p.invoice : null;
     if (done) return ` <small class="ticket-mods">🧾 Factura ${esc(done.numSerie)}${done.customerName ? ` · ${esc(done.customerName)}` : ''}</small>`;
-    return ` <button class="btn btn-small" data-action="paid-invoice" data-id="${esc(p.id)}">🧾 Factura</button>`;
+    if (state.hub?.managed && !hub) return ''; // en la web de un local con servidor, la emite el local
+    return ` <button class="btn btn-small" data-action="paid-invoice" data-id="${esc(p.id)}" data-day="${esc(day)}">🧾 Factura</button>`;
   }
-  function openPaidInvoice(paidId) {
-    const p = state.paid.find(item => item.id === paidId);
+  const findPaid = id => state.paid.find(item => item.id === id) || window.KouzinaVentas?.findPaid(id);
+  function openPaidInvoice(paidId, day = '') {
+    const p = findPaid(paidId);
     if (!p) { toast('No se encontró el cobro.', true); return; }
     const ticket = p.invoice?.tipo === 'F2' ? p.invoice : null;
     showModal(`<div class="modal-head"><div><h2>Factura de un cobro</h2><p>${esc(p.tableId || 'Recogida')} · ${money(p.total)} · ${esc(p.method || '')}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <p class="panel-intro">${ticket ? `Sustituye al tique (factura simplificada) <strong>${esc(ticket.numSerie)}</strong> por una factura completa con los mismos importes.` : 'Se emite una factura completa con los datos del cliente por este cobro.'}</p>
       <input type="checkbox" id="tableInvoice" checked hidden>
       ${customerInvoiceFields().replace('id="customerInvoice" class="panel" style="margin:10px 0;padding:12px" hidden', 'id="customerInvoice" class="panel" style="margin:10px 0;padding:12px"')}
-      <div class="modal-actions"><button class="btn btn-primary" data-action="paid-invoice-confirm" data-id="${esc(p.id)}">Emitir factura</button></div>`);
+      <div class="modal-actions"><button class="btn btn-primary" data-action="paid-invoice-confirm" data-id="${esc(p.id)}" data-day="${esc(day)}">Emitir factura</button></div>`);
     wireCustomerInvoice();
     $('#custNif')?.focus();
   }
   function tableHistoryMarkup(tableId) {
     const today = paidToday(tableId);
-    const voids = (state.voids || []).filter(v => v.tableId === tableId && Number(v.at || 0) >= new Date().setHours(0, 0, 0, 0));
+    const voids = (state.voids || []).filter(v => v.tableId === tableId && Number(v.at || 0) >= window.KouzinaVentas.dayStart());
     if (!today.length && !voids.length) return '<div class="empty-state">Todavía no se ha cobrado nada en esta mesa hoy.</div>';
     const hour = t => new Date(Number(t)).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
     const rows = [
-      ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${paidInvoiceButton(p)}${p.items?.length ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
+      ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${paidInvoiceButton(p)}${p.items?.length && (!p.partial || p.last) ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
       ...voids.map(v => ({ at:v.at, html:`<div class="ticket-line"><span><strong>${hour(v.at)} · Pedido cancelado</strong><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong style="text-decoration:line-through;color:var(--muted)">${money(v.total)}</strong></div>` }))
     ].sort((a, b) => b.at - a.at);
     return rows.map(r => r.html).join('') + `<div class="cart-total"><span>Cobrado hoy en esta mesa</span><strong>${money(today.reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></div>`;
@@ -2057,7 +2066,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         }
         break;
       }
-      case 'order.pay.partial': { const order=state.orders.find(o=>o.id===action.id); if(order){ const amount=Math.min(Number(order.remainingTotal ?? order.total),Number(action.amount)||0); order.remainingTotal=Math.max(0,Math.round(((order.remainingTotal ?? order.total)-amount)*100)/100); order.splitPaidCount=Number(order.splitPaidCount||0)+1; state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:action.method,paidAt:Date.now(),partial:true}); if(order.remainingTotal<=0.009) { consumeLocalInventory(order); state.orders=state.orders.filter(o=>o.id!==order.id); } } break; }
+      case 'order.pay.partial': { const order=state.orders.find(o=>o.id===action.id); if(order){ const amount=Math.min(Number(order.remainingTotal ?? order.total),Number(action.amount)||0); order.remainingTotal=Math.max(0,Math.round(((order.remainingTotal ?? order.total)-amount)*100)/100); order.splitPaidCount=Number(order.splitPaidCount||0)+1; state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:action.method,paidAt:action.at||Date.now(),partial:true,part:order.splitPaidCount,parts:action.splitCount,offline:action.offline}); if(order.remainingTotal<=0.009) { consumeLocalInventory(order); state.orders=state.orders.filter(o=>o.id!==order.id); } } break; }
       case 'table.account.close': {
         const ids=Array.isArray(action.orderIds)?action.orderIds:[];
         const orders=state.orders.filter(o=>o.tableId===action.tableId && ids.includes(o.id));
@@ -2066,7 +2075,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
           const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
           const courtesy=Boolean(action.courtesy);
           const total=courtesy?0:Math.round(gross*(1-discount/100)*100)/100;
-          state.paid.unshift({id:crypto.randomUUID?crypto.randomUUID():`acct-${Date.now()}`,tableId:action.tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':action.method,paidAt:Date.now(),orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
+          state.paid.unshift({id:crypto.randomUUID?crypto.randomUUID():`acct-${Date.now()}`,tableId:action.tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':action.method,paidAt:action.at||Date.now(),offline:action.offline,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested)});
           orders.forEach(consumeLocalInventory);
           state.orders=state.orders.filter(o=>!ids.includes(o.id));
         }
@@ -2076,7 +2085,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         const index = state.orders.findIndex(item => item.id === action.id);
         if (index >= 0) {
           const order = state.orders.splice(index,1)[0];
-          state.paid.unshift({ id:order.id, tableId:order.tableId, total:Number(order.remainingTotal ?? order.total), method:action.method, paidAt:Date.now() });
+          state.paid.unshift({ id:order.id, tableId:order.tableId, total:Number(order.remainingTotal ?? order.total), method:action.method, paidAt:action.at || Date.now(), offline:action.offline });
           consumeLocalInventory(order);
         }
         break;
@@ -2115,16 +2124,39 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     saveLocalState();
   }
 
+  // Sin conexión, la acción se guarda con la hora a la que se hizo y se envía al volver.
+  const PAYMENTS = ['order.pay', 'order.pay.partial', 'table.account.close'];
+  function queueAction(action) {
+    const queued = { ...action, offline:true, at:Date.now() };
+    applyAction(queued);
+    const paid = state.paid[0];
+    if (PAYMENTS.includes(action.type) && paid?.paidAt === queued.at) { queued.importe = Number(paid.total || 0); queued.mesa = paid.tableId; }
+    setQueue([...getQueue(), queued]);
+  }
+  function queuedPayments() {
+    const list = getQueue().filter(a => PAYMENTS.includes(a.type));
+    return { n:list.length, total:Math.round(list.reduce((s, a) => s + Number(a.importe || 0) * 100, 0)) / 100 };
+  }
+  // Un cobro hecho sin conexión que el servidor no admite no se puede perder sin más: queda
+  // avisado en la caja de este aparato hasta que alguien lo revise.
+  const refusedKey = `kouzina:${shop}:cobros-sin-apuntar`;
+  const refusedPayments = () => { try { return JSON.parse(localStorage.getItem(refusedKey)) || []; } catch (_) { return []; } };
+  const setRefusedPayments = list => { try { localStorage.setItem(refusedKey, JSON.stringify(list)); } catch (_) {} };
+
   async function commit(action) {
+    // En la web de un local con servidor propio no se cobra, tampoco sin conexión: al volver se rechazaría.
+    if (state.hub?.managed && !hub && PAYMENTS.includes(action.type)) return { offline:false, error:new Error('API 409'), serverError:'este local cobra desde su propio ordenador. Hazlo desde el TPV del local' };
+    // Con su identificador, repetir el envío de un cobro que ya llegó no lo apunta dos veces.
+    if (PAYMENTS.includes(action.type)) action = { ...action, op:crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}` };
     if (offline) {
-      applyAction(action);
-      const queue = getQueue(); queue.push(action); setQueue(queue);
+      queueAction(action);
       render();
       return { offline:true };
     }
     try {
       const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, {
-        method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action)
+        method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify(action),
+        ...(action.op ? { signal:AbortSignal.timeout?.(10000) } : {}) // un cobro no espera a un servidor apagado: se guarda y se reintenta
       });
       if (!response.ok) {
         const failure = await response.json().catch(() => ({}));
@@ -2136,22 +2168,26 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       else applyAction(action);
       saveLocalState();
       render();
-      if (payload.invoices?.length) printIssuedInvoices(payload.invoices);
-      printSaleReceipt(action, payload.invoices);
-      return { offline:false, invoices:payload.invoices || [] };
+      return finishAction(action, payload.invoices);
     } catch (error) {
       // An HTTP rejection is not an offline event: never fake a successful local payment.
       if (/^API \d+/.test(String(error?.message||''))) {
         setConnection(true);
         return { offline:false, error };
       }
-      applyAction(action);
-      const queue = getQueue(); queue.push(action); setQueue(queue);
-      saveLocalState();
+      // Se perdió la respuesta, pero el cobro llegó: el servidor ya lo ha difundido.
+      const arrived = action.op && state.paid.find(p => p.op === action.op);
+      if (arrived) return finishAction(action, arrived.invoice ? [arrived.invoice.numSerie] : []);
+      queueAction(action);
       render();
       setConnection(false);
-      return { offline:true, error };
+      return { offline:true }; // guardada: no es un error, se envía al volver
     }
+  }
+  function finishAction(action, invoices = []) {
+    if (invoices.length) printIssuedInvoices(invoices);
+    printSaleReceipt(action, invoices);
+    return { offline:false, invoices };
   }
 
   function normalizeRemoteState(remote) {
@@ -2160,8 +2196,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
 
   async function loadRemoteState() {
     if (!navigator.onLine) { setConnection(false); render(); return; }
+    const known = offline;
     try {
-      const response = await fetch(`/api/state?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' } });
+      const response = await fetch(`/api/state?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' }, signal:AbortSignal.timeout?.(15000) });
       if (!response.ok) throw new Error('API no disponible');
       const remote = await response.json();
       state = normalizeRemoteState(remote.state || remote);
@@ -2172,8 +2209,17 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       connectRealtime();
     } catch (_) {
       setConnection(false);
-      render();
+      if (!known) render();
     }
+  }
+  // Sin conexión se vuelve a probar solo. El navegador no avisa cuando lo que vuelve es el
+  // servidor (se reinició el ordenador del local) o cuando solo se perdió una respuesta.
+  let retrying = false, ticks = 0;
+  function retryConnection() {
+    if (retrying || syncBusy || !navigator.onLine || $('#demoAdminLogin')) return;
+    if (!offline && ++ticks % 12) return; // con conexión, cada minuto, lo que el servidor no pudo guardar
+    retrying = true;
+    (offline ? loadRemoteState() : syncQueue()).finally(() => { retrying = false; });
   }
 
   async function syncQueue() {
@@ -2181,21 +2227,25 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const queue = getQueue();
     if (!queue.length) return;
     syncBusy = true;
-    const remaining = [];
+    const remaining = [], refused = [];
     for (const action of queue) {
       try {
         const response = await fetch(`/api/action?shop=${encodeURIComponent(shop)}`, { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(action) });
         if (response.status >= 500 || response.status === 429) throw new Error('No se pudo sincronizar');
-        if (!response.ok) { toast('Una acción pendiente ya no se puede aplicar.', true); continue; }
+        // Si algo anterior no ha llegado (el pedido de este cobro, por ejemplo), se reintenta con ello.
+        if (!response.ok) { (remaining.length ? remaining : refused).push(action); continue; }
         const data = await response.json();
         if (data.state) state = normalizeRemoteState(data.state);
       } catch (_) { remaining.push(action); }
     }
-    setQueue(remaining);
+    setQueue([...remaining, ...getQueue().slice(queue.length)]); // y lo que se haya apuntado mientras se enviaba
+    const unpaid = refused.filter(action => action.importe > 0).map(({ at, mesa, importe, method }) => ({ at, mesa, importe, method }));
+    if (unpaid.length) { setRefusedPayments([...refusedPayments(), ...unpaid]); toast('Un cobro hecho sin conexión no se ha podido apuntar. Míralo en Cocina y caja.', true); }
+    if (refused.length > unpaid.length) toast('Una acción pendiente ya no se puede aplicar.', true);
     saveLocalState();
     syncBusy = false;
     render();
-    if (!remaining.length && queue.length) toast('Pedidos pendientes sincronizados');
+    if (!remaining.length && refused.length < queue.length) toast('Pedidos y cobros pendientes sincronizados');
   }
 
   function connectRealtime() {
@@ -2255,7 +2305,10 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     modalOrderId = orderId;
     const order = state.orders.find(item => item.id === orderId);
     if (!order) return;
-    showModal(`<div class="modal-head"><div><h2>Cerrar cuenta</h2><p>${esc(order.tableId)} · ${esc(order.id.slice(-6).toUpperCase())}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="cart-total"><span>Pendiente</span><span>${money(order.remainingTotal ?? order.total)}</span></div><p class="panel-intro" style="margin-top:9px">Puedes cobrar el total o dividirlo en partes iguales. Los pagos parciales quedan registrados por separado; la cuenta solo se cierra al completar el importe.</p><div class="form-row"><div class="form-field"><label>Dividir entre</label><select id="splitCount"><option value="2">2 personas</option><option value="3">3 personas</option><option value="4">4 personas</option><option value="5">5 personas</option><option value="6">6 personas</option></select></div><div class="form-field"><label>Importe por persona</label><input id="splitAmount" readonly value="${money((order.remainingTotal ?? order.total)/Math.max(1,2-Number(order.splitPaidCount||0)))}"></div></div><div class="modal-actions"><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar todo · efectivo</button><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar todo · tarjeta</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar parte · efectivo</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar parte · tarjeta</button></div>`);
+    // Si ya se cobró una parte, se sigue dividiendo entre los mismos: si no, la segunda persona pagaría todo lo que queda.
+    const already = Number(order.splitPaidCount || 0), pending = Number(order.remainingTotal ?? order.total);
+    const parts = Math.max(already + 1, Number(state.paid.find(p => p.id === orderId && p.partial)?.parts) || 2);
+    showModal(`<div class="modal-head"><div><h2>Cerrar cuenta</h2><p>${esc(order.tableId)} · ${esc(order.id.slice(-6).toUpperCase())}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="cart-total"><span>Pendiente</span><span>${money(pending)}</span></div><p class="panel-intro" style="margin-top:9px">Puedes cobrar el total o dividirlo en partes iguales. Los pagos parciales quedan registrados por separado; la cuenta solo se cierra al completar el importe.</p><div class="form-row"><div class="form-field"><label>Dividir entre</label><select id="splitCount">${[2,3,4,5,6].filter(n => n > already).map(n => `<option value="${n}"${n === parts ? ' selected' : ''}>${n} personas</option>`).join('')}</select></div><div class="form-field"><label>Importe por persona</label><input id="splitAmount" readonly value="${money(pending/Math.max(1,parts-already))}"></div></div><div class="modal-actions"><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar todo · efectivo</button><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar todo · tarjeta</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar parte · efectivo</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar parte · tarjeta</button></div>`);
   }
 
   async function createTable(formData) {
@@ -2310,18 +2363,17 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       try { const r=await fetch(`${device.bridgeUrl.replace(/\/$/,'')}/status`,{headers:{'x-kouzina-token':device.bridgeToken}}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||`respuesta ${r.status}`); saveDevicePrintSettings({ bridgeUrl:device.bridgeUrl, bridgeToken:device.bridgeToken }); toast(`Print Bridge conectado (v${j.version||'?'}${j.features?.includes('system')?'':' · actualízalo para usar impresoras USB'}).`); }
       catch (error) { toast(`No se pudo conectar con el Print Bridge: ${error?.message||'sin respuesta'}.`, true); }
     }
-    else if (action === 'paid-invoice') openPaidInvoice(button.dataset.id);
+    else if (action === 'paid-invoice') openPaidInvoice(button.dataset.id, button.dataset.day);
     else if (action === 'paid-invoice-confirm') {
       const cust = readCustomerInvoice();
       if (cust.error) { toast(cust.error, true); return; }
       if (offline) { toast('Sin conexión con el servidor no se puede emitir la factura.', true); return; }
       button.disabled = true;
-      const result = await commit({ type:'invoice.fromPaid', paidId:button.dataset.id, customer:cust.customer });
+      const result = await commit({ type:'invoice.fromPaid', paidId:button.dataset.id, customer:cust.customer, ...(button.dataset.day ? { day:button.dataset.day } : {}) });
       button.disabled = false;
       if (result.error) { toast(`No se pudo emitir la factura: ${result.serverError || result.error.message || 'error del servidor'}.`, true); return; }
       closeModal();
-      const p = state.paid.find(item => item.id === button.dataset.id);
-      toast(p?.invoice?.numSerie ? `Factura ${p.invoice.numSerie} emitida.` : 'Factura emitida.');
+      toast(result.offline ? 'Sin conexión: la factura se emitirá al volver.' : result.invoices?.length ? `Factura ${result.invoices[0]} emitida.` : 'Factura emitida.');
     }
     else if (action === 'print-test') {
       if (button.dataset.station === 'cash') {
@@ -2460,7 +2512,14 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       if(!concept||!Number.isFinite(amount)||amount<=0){toast('Indica un concepto y un importe válido.',true);return;}
       const receipt=$('#expenseReceipt').value,labels={invoice:'Factura',receipt:'Ticket / recibo',note:'Nota / comprobante simple',none:'Sin justificante'};
       const expense={id:crypto.randomUUID?crypto.randomUUID():`exp-${Date.now()}`,concept,amount:Math.round(amount*100)/100,date:$('#expenseDate').value||new Date().toISOString().slice(0,10),category:$('#expenseCategory').value,supplier:$('#expenseSupplier').value.trim(),method:$('#expenseMethod').value,receipt,receiptLabel:labels[receipt],note:$('#expenseNote').value.trim(),createdAt:Date.now()};
-      await commit({type:'expense.create',expense});toast('Gasto registrado'+(expense.method==='cash'?' · salida de caja contabilizada':''));
+      const typed=['expenseConcept','expenseAmount','expenseSupplier','expenseNote'].map(id=>[id,document.getElementById(id).value]);
+      for (const [id] of typed) document.getElementById(id).value='';
+      const result=await commit({type:'expense.create',expense});
+      if (result.error) {
+        for (const [id,value] of typed) { const el=document.getElementById(id); if (el) el.value=value; }
+        toast(`No se pudo registrar el gasto: ${result.serverError||'error del servidor'}.`,true); return;
+      }
+      toast('Gasto registrado'+(expense.method==='cash'?' · sale de la caja':''));
     }
     else if (action === 'save-replenishment') {
       const inventory=state.inventory.map(item=>({...item,avgWeeklyUse:Number($(`[data-stock-field="avgWeeklyUse"][data-id="${item.id}"]`)?.value||0),supplier:$(`[data-stock-field="supplier"][data-id="${item.id}"]`)?.value.trim()||'',deliveryDays:Number($(`[data-stock-field="deliveryDays"][data-id="${item.id}"]`)?.value??7),alertDays:Number($(`[data-stock-field="alertDays"][data-id="${item.id}"]`)?.value??2)}));
@@ -2477,7 +2536,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const order = state.orders.find(o=>o.id===button.dataset.id); if (!order) return;
       const count = Number($('#splitCount')?.value || 2); const pending = Number(order.remainingTotal ?? order.total);
       const already=Number(order.splitPaidCount||0); const amount = Math.round((pending/Math.max(1,count-already))*100)/100;
-      const result=await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count});
+      const result=await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count, part:already+1});
       if (result.error) { toast(`No se pudo registrar el pago: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
       if (isCashMethod(button.dataset.method)) openCashDrawer({reason:'pago parcial'});
       closeModal(); toast(`Pago parcial de ${money(amount)} registrado`);
@@ -2550,6 +2609,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
+    if (target.dataset.action?.startsWith('caja-') && await window.KouzinaVentas?.handle(target)) return;
     if (target.dataset.action?.startsWith('res-') && await window.KouzinaReservas?.handle(target)) return;
     if (target.dataset.action?.startsWith('loy-') && await window.KouzinaLoyalty?.handle(target)) return;
     if ((target.dataset.action?.startsWith('media-') || target.dataset.action?.startsWith('reels-')) && await mediaActions(target)) return;
@@ -2651,6 +2711,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   if (!customerMode) window.KouzinaReservas?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, currentView:() => view, setView, openTable,
     // tabs: han aparecido o desaparecido las pestañas. Nunca se repinta encima del acceso ni de un formulario.
     repaint:(tabs = false) => { if ($('#appFooter')?.hidden) return; if (tabs) updateHeader(); if (['salon', 'reservas'].includes(view)) render(); if (staffTableMode && $('#modalRoot .modal')) renderTableOrderModal(); } });
+  if (!customerMode) window.KouzinaVentas?.init({ shop, getState:() => state, applyState:remote => { state = normalizeRemoteState(remote); saveLocalState(); render(); }, toast, showModal, closeModal, esc, money, currentView:() => view,
+    isHub:() => Boolean(hub), hardware:getHardwareConfig, queued:queuedPayments, refused:refusedPayments, clearRefused:() => setRefusedPayments([]), venue:venueName, invoiceButton:paidInvoiceButton,
+    print:ticket => sendToStation('cash', ticket, { interactive:true }), openDrawer:openCashDrawer });
   if (demoLoginRequired) renderDemoLogin();
   else {
     if (location.hostname.startsWith('kouzina-hub-mvp-staging.')) {
@@ -2663,4 +2726,5 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     detectHub().finally(loadRemoteState);
   }
   setInterval(refreshHubInfo, 15000);
+  setInterval(retryConnection, 5000);
 })();

@@ -136,8 +136,23 @@ assert.equal(typeof workDay(undefined), 'string', 'un cobro sin hora no rompe na
   const range = await t.call('/api/ventas?desde=2026-12-26&hasta=2026-12-27');
   squares(range, 'dos días'); assert.equal(range.total, 34.5); assert.deepEqual(range.cortes.map(x => x.n), [2, 1]);
   assert.equal(range.cortes[0].descuadre, null, 'corte sin recuento');
-  assert.equal((await t.call('/api/ventas?desde=2026-12-27')).anterior.total, 14);
   assert.equal((await t.call('/api/ventas?desde=2026-12-27&hasta=2026-12-26')).status, 400);
+  // El día en curso se compara con el de antes hasta esta misma hora; los ya cerrados, enteros.
+  const before = async q => { const { anterior:a } = await t.call(`/api/ventas?${q}`); return [a.desde, a.hasta, a.total, a.cobros, a.aEstaHora]; };
+  assert.deepEqual(await before('desde=2026-12-27'), ['2026-12-26', '2026-12-26', 0, 0, true], 'el 26 a las 17:00 no se había cobrado nada');
+  at('2026-12-27T21:30:00+01:00'); assert.deepEqual(await before('desde=2026-12-27'), ['2026-12-26', '2026-12-26', 7, 1, true]);
+  at('2026-12-28T12:00:00+01:00'); assert.deepEqual(await before('desde=2026-12-27'), ['2026-12-26', '2026-12-26', 14, 2, false]);
+  assert.deepEqual(await before('desde=2026-12-26&antesDesde=2026-12-27&antesHasta=2026-12-27'), ['2026-12-27', '2026-12-27', 20.5, 2, false], 'con el periodo que se pida');
+  assert.deepEqual(await before('desde=2026-12-28&hasta=2026-12-31&antesDesde=2026-12-24&antesHasta=2026-12-27'), ['2026-12-24', '2026-12-24', 0, 0, true], 'lo que aún no ha llegado no se compara');
+  const partial = async q => (await t.call(`/api/ventas?desde=2026-12-28&${q}`)).anterior.parcial;
+  assert.deepEqual([await partial('antesDesde=2026-12-26&antesHasta=2026-12-27'), await partial('antesDesde=2026-12-20&antesHasta=2026-12-27')], [false, true], 'un periodo de antes de la primera venta no está entero');
+}
+// ── Los cortes antiguos se piden de 60 en 60 ──
+{
+  const t = await makeRoom('cortes', { KOUZINA_LOCAL:true });
+  for (let i = 0; i < 65; i++) { clock += DAY; await t.act('cash.move', { tipo:'entrada', importe:1, concepto:'Cambio' }); await t.close(); }
+  const first = await t.call('/api/caja'), next = await t.call(`/api/caja/cortes?antes=${first.cortes.at(-1).clave}`);
+  assert.deepEqual([first.cortes.length, first.cortes[0].n, first.mas, next.cortes.map(c => c.n), next.mas], [60, 65, true, [5, 4, 3, 2, 1], false]);
 }
 // ── Un ordenador que ya tenía ventas de una versión sin cortes de caja ──
 {
@@ -196,6 +211,11 @@ assert.equal(typeof workDay(undefined), 'string', 'un cobro sin hora no rompe na
   const open = await t.caja(); assert.deepEqual([open.n, open.ventas.total, open.tardios, open.ventas.sinConexion], [2, 15.7, { n:1, total:13.5 }, { n:2, total:15.7 }], 'entra en la caja abierta y se avisa');
   const night = await t.call('/api/ventas?desde=2026-12-26'); assert.deepEqual([night.total, night.porHora.map(h => h.hora)], [20.5, [22]], 'pero cuenta en la hora en que se cobró');
   assert.equal((await t.close()).corte.tardios.n, 1);
+  // El mismo cobro enviado dos veces, porque la primera respuesta se perdió, cuenta una vez. Otro cobro de esa cuenta no entra.
+  const again = { id:await t.order('M4', { tostada:1 }), method:CASH, op:'cobro-1' }; await t.act('order.pay', again);
+  assert.equal((await t.act('order.pay', { ...again, offline:true, at:Date.now() })).repetido, true);
+  assert.match(await t.fail('order.pay', { ...again, op:'cobro-2', offline:true, at:Date.now() }), /not found/);
+  assert.deepEqual([(await t.caja()).ventas.cobros, t.room.state.libro.cobros], [1, 4]);
 }
 
 // ── Factura de un cobro de hace días, cuando ya no está en el estado ──

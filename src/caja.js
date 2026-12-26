@@ -271,9 +271,10 @@ export class Caja {
   }
   // Un cobro hecho sin conexión conserva la hora a la que se cobró; entra en la caja abierta.
   paidAt(action, now) {
-    if (action.offline !== true) return { paidAt:now };
+    const op = action.op ? { op:String(action.op).slice(0, 40) } : {}; // identifica el cobro si se reintenta (worker.js, act)
+    if (action.offline !== true) return { paidAt:now, ...op };
     const at = Number(action.at), usable = at > now - LATE_MS && at <= now + 120000; // reloj del dispositivo mal puesto
-    return { paidAt:usable ? Math.min(at, now) : now, offline:true, reg:now };
+    return { paidAt:usable ? Math.min(at, now) : now, offline:true, reg:now, ...op };
   }
   pay(record) {
     const { state } = this.room, p = { ...record, ...(state.caja ? { caja:state.caja.n } : {}) };
@@ -384,12 +385,20 @@ export class Caja {
       tardios:{ n:late.n, total:euros(late.total) }
     };
   }
-  async sales(from, to) {
-    const report = this.report();
+  // `before`: periodo con el que se compara; si no llega, los días justo anteriores. El día que
+  // toca comparar con hoy se cuenta solo hasta la hora que es ahora.
+  async sales(from, to, before = null) {
+    const report = this.report(), now = Date.now(), today = workDay(now), gap = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
     for (const day of Object.keys(this.book.dias).filter(d => d >= from && d <= to).sort()) { const file = await this.day(day); report.add(day, file.cobros, file.anulados); }
-    const length = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1, before = { desde:addDays(from, -length), hasta:addDays(from, -1), total:0, cobros:0 };
-    for (const [day, [n, c]] of Object.entries(this.book.dias)) if (day >= before.desde && day <= before.hasta) { before.total += c; before.cobros += n; }
-    return { desde:from, hasta:to, hoy:workDay(Date.now()), ...report.result(), anterior:{ ...before, total:euros(before.total) }, cortes:this.closings.filter(c => workDay(c.hasta) >= from && workDay(c.hasta) <= to).reverse(), copia:this.copyStatus() };
+    const { desde, hasta } = before || { desde:addDays(from, -gap(from, to) - 1), hasta:addDays(from, -1) }, old = { total:0, cobros:0 };
+    const open = from <= today && to >= today, same = open ? addDays(hasta, -gap(today, to)) : hasta;
+    for (const [day, [n, c]] of Object.entries(this.book.dias)) {
+      if (day < desde || day > same) continue;
+      if (!open || day < same) { old.total += c; old.cobros += n; continue; }
+      const limit = now - gap(same, today) * 86400000;
+      for (const p of (await this.day(day)).cobros) if (p.paidAt <= limit) { old.total += cents(p.total); old.cobros++; }
+    }
+    return { desde:from, hasta:to, hoy:today, ...report.result(), anterior:{ desde, hasta:same, total:euros(old.total), cobros:old.cobros, aEstaHora:open, parcial:!(Object.keys(this.book.dias).sort()[0] <= desde) }, cortes:this.closings.filter(c => workDay(c.hasta) >= from && workDay(c.hasta) <= to).reverse(), copia:this.copyStatus() };
   }
   // El estado con los cobros de muchos días, para Zina, los márgenes y el asistente.
   async stateWithSales(days) {
@@ -397,6 +406,8 @@ export class Caja {
     for (const day of Object.keys(this.book.dias).filter(d => d >= from).sort()) paid.push(...(await this.day(day)).cobros);
     return { ...this.room.state, paid:paid.reverse() };
   }
+  // De 60 en 60, del más nuevo al más antiguo.
+  closingsBefore(key) { const rows = this.closings.filter(c => c.clave < key); return { cortes:rows.slice(-60).reverse(), mas:rows.length > 60 }; }
   // ¿Esta web tiene todo lo que tiene el ordenador del local?
   copyStatus() {
     const { state } = this.room;
@@ -409,7 +420,8 @@ export class Caja {
   async handle(request, url) {
     if (request.method !== 'GET') return json({ error:'Method not allowed' }, 405);
     const q = url.searchParams, today = workDay(Date.now());
-    if (url.pathname === '/api/caja') return json({ caja:this.room.state.caja ? await this.openSummary() : null, cortes:this.closings.slice(-60).reverse(), copia:this.copyStatus() });
+    if (url.pathname === '/api/caja') return json({ caja:this.room.state.caja ? await this.openSummary() : null, ...this.closingsBefore('~'), copia:this.copyStatus() });
+    if (url.pathname === '/api/caja/cortes') return json(this.closingsBefore(q.get('antes') || '~'));
     if (url.pathname === '/api/caja/corte') {
       const key = q.get('clave') || '', closing = /^corte:\d{13}:\d+$/.test(key) ? await this.storage.get(key) : null;
       return closing ? json({ clave:key, corte:closing }) : json({ error:'Ese corte no está en este servidor' }, 404);
@@ -417,7 +429,8 @@ export class Caja {
     if (url.pathname === '/api/ventas') {
       const from = isDay(q.get('desde')) ? q.get('desde') : today, to = isDay(q.get('hasta')) ? q.get('hasta') : from;
       if (to < from || to > addDays(from, 400)) return json({ error:'Elige un periodo de un año como mucho' }, 400);
-      return json(await this.sales(from, to));
+      const desde = q.get('antesDesde'), hasta = q.get('antesHasta');
+      return json(await this.sales(from, to, isDay(desde) && isDay(hasta) && desde <= hasta ? { desde, hasta } : null));
     }
     if (url.pathname === '/api/ventas/cobros') {
       const day = isDay(q.get('dia')) ? q.get('dia') : today, file = await this.day(day);

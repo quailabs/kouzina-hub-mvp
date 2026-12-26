@@ -36,7 +36,7 @@ async function makeLocal(name, cloud, net = {}) {
     const blocked = await net.block?.(route, init); if (blocked) return blocked;
     return cloud.room.fetch(new Request(url, { method:init.method || 'GET', headers:init.headers, body:init.body }));
   };
-  const server = await createLocalServer({ config:{ shop:'local', token:'token-de-prueba-123', cloudUrl:'https://nube.example', hubSecret:SECRET, syncIntervalMs:3600000 }, dataDir:path.join(tmp, name, 'local'), cloudFetch, listPrinters:async () => [], scan:async () => [], log:() => {} });
+  const server = await createLocalServer({ config:{ shop:'local', token:'token-de-prueba-123', cloudUrl:'https://nube.example', hubSecret:SECRET, syncIntervalMs:3600000 }, dataDir:path.join(tmp, name, 'local'), cloudFetch, listPrinters:async () => [], scan:async () => [], log:() => {}, printNetwork:async (host, port, bytes) => { net.paper?.push(Buffer.from(bytes).toString('latin1')); } });
   await new Promise(r => server.server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.server.address().port}`;
   const sync = async (times = 1) => { for (let i = 0; i < times; i++) await server.syncOnce(); return server.status; };
   const stop = () => { server.server.closeAllConnections(); server.server.close(); };
@@ -170,6 +170,22 @@ async function same(local, cloud, query = '?desde=2026-12-01&hasta=2026-12-31') 
   assert.deepEqual([(await other.call('/api/ventas?desde=2026-11-01&hasta=2026-12-31')).total, (await other.call('/api/caja')).caja.ventas.total], [total, 3]);
   await same(other, cloud, '?desde=2026-11-01&hasta=2026-12-31');
   other.stop(); local.stop();
+}
+
+// ── La impresora y el cajón del local: cada cosa una vez ──
+{
+  const paper = [], local = await makeLocal('impresora', await makeCloud('impresora-nube'), { paper, block:noInternet });
+  local.saveHardware([{ id:'cash', enabled:true, connection:'network', address:'192.168.1.200', port:'9100', drawer:true, width:48 }]);
+  // Lo impreso desde la última vez: [aperturas del cajón, tiques]
+  const printed = async () => { await new Promise(r => setTimeout(r, 120)); const jobs = paper.splice(0), tickets = jobs.filter(j => j.length > 60); return [jobs.length - tickets.length, tickets.map(j => /CORTE|TOTAL/i.exec(j)?.[0].toUpperCase() || 'otro')]; };
+  await local.act('order.create', { order:{ id:'mesa', tableId:'M1', source:'staff', total:9, items:[{ itemId:'x', name:'Ensalada', qty:1, lineTotal:9 }] } }); await printed();
+  const pay = { id:'mesa', method:CASH, op:'cobro-1' };
+  await local.act('order.pay', pay); assert.deepEqual(await printed(), [1, ['TOTAL']]);
+  await local.act('order.pay', { ...pay, offline:true, at:clock }); assert.deepEqual(await printed(), [0, []], 'repetir un envío no imprime ni abre el cajón');
+  await local.act('cash.move', { tipo:'salida', importe:4, concepto:'Hielo' }); assert.deepEqual(await printed(), [1, []]);
+  await local.act('cash.drawer'); assert.deepEqual(await printed(), [1, []]);
+  await local.close(); assert.deepEqual(await printed(), [0, ['CORTE']]);
+  local.stop();
 }
 
 Date.now = realNow;
