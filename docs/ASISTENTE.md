@@ -62,4 +62,4 @@ Hoy es {HOY}.
 
 ## Herramientas
 
-`resumen_ventas`, `margenes_platos`, `alertas_precio`, `stock_bajo`, `pedidos_compra`, `preparar_pedido` y `cambiar_disponibilidad` (definidas en `TOOLS`). Las dos últimas dejan la acción en `assistantPending` durante 15 minutos hasta que llega un «sí» (o un «no»).
+`resumen_ventas`, `margenes_platos`, `alertas_precio`, `stock_bajo`, `pedidos_compra`, `preparar_pedido` y `cambiar_disponibilidad` (definidas en `TOOLS`). `resumen_ventas` da las mismas cifras que Informes › Ventas ([CAJA.md](CAJA.md)). Las dos últimas dejan la acción en `assistantPending` durante 15 minutos hasta que llega un «sí» (o un «no»).

@@ -162,7 +162,7 @@ export function fiscalProblems(f) {
 // desglosa base y cuota por tipo de IVA, cuadrando al céntimo.
 export function buildInvoiceLines(orders, total, vatRateFor) {
   const raw = orders.flatMap(order => (order.items || []).map(item => ({
-    name: item.name, qty: Number(item.qty) || 1, gross: Number(item.lineTotal) || 0, vatRate: vatRateFor(item.itemId)
+    name: item.name, qty: Number(item.qty) || 1, gross: Number(item.lineTotal) || 0, vatRate: item.vatRate ?? vatRateFor(item.itemId)
   })));
   const gross = raw.reduce((s, l) => s + l.gross, 0);
   if (!raw.length || gross <= 0) return [{ name: 'Consumición', qty: 1, total: Number(amount(total)), vatRate: vatRateFor(null) }];

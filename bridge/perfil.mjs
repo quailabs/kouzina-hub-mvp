@@ -85,7 +85,7 @@ export function sameRestaurant(state, perfil) {
   const known = [perfil.nombre, p.nombreComercial, p.razonSocial].map(plain).filter(n => n.length > 2);
   return [f.tradeName, f.legalName].map(plain).some(n => n && known.some(k => ` ${n} `.includes(` ${k} `)));
 }
-export const hasActivity = state => Boolean(state && (state.vfLast || state.orders?.length || state.paid?.length || state.invoices?.length));
+export const hasActivity = state => Boolean(state && (state.vfLast || state.orders?.length || state.paid?.length || state.invoices?.length || state.caja?.n > 1 || state.caja?.movs?.length));
 
 const shopState = (root, shop) => readJson(path.join(root, shop, 'state.json'));
 
@@ -125,7 +125,7 @@ export function importShop(root, from, to) {
   const source = path.join(root, from), target = path.join(root, to);
   fs.mkdirSync(target, { recursive:true });
   for (const name of fs.readdirSync(source)) {
-    if (!name.endsWith('.json') || ['__adopted.json', '__alta.json'].includes(name)) continue; // el alta en la nube es por local
+    if (!name.endsWith('.json') || ['__adopted.json', '__alta.json', '__nube.json'].includes(name)) continue; // el alta en la nube es por local
     fs.copyFileSync(path.join(source, name), path.join(target, name));
   }
 }
@@ -135,5 +135,5 @@ export function importShop(root, from, to) {
 export function previousShop(root, shop, isDemo) {
   const state = shop && shopState(root, shop);
   if (!state || (!hasActivity(state) && !filled(state.fiscal?.nif) && isDemo('menu', state.menu) && isDemo('tables', state.tables))) return null;
-  return { shop, productos:(state.menu || []).reduce((n, c) => n + (c.items?.length || 0), 0), mesas:(state.tables || []).length, cobros:(state.paid || []).length, facturas:(state.invoices || []).length };
+  return { shop, productos:(state.menu || []).reduce((n, c) => n + (c.items?.length || 0), 0), mesas:(state.tables || []).length, cobros:state.libro?.cobros ?? (state.paid || []).length, facturas:(state.invoices || []).length };
 }

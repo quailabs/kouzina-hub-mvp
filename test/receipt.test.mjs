@@ -50,6 +50,16 @@ try {
   await act({ type: 'table.account.close', tableId: 'B1', orderIds: [o2.id], method: 'Tarjeta' });
   await new Promise(r => setTimeout(r, 600));
   assert.equal(jobs.length, 2, 'sin tique si está desactivado');
-  console.log('tique de caja: una impresora para comandas y cobros, con logo e IVA, sin internet OK');
+  // El corte de caja se imprime al hacerlo; el cajón se abre al meter o sacar dinero y para contar.
+  const { caja } = await (await api('/api/caja')).json();
+  await act({ type: 'cash.close', n: caja.n, esperado: caja.efectivo.esperado, contado: caja.efectivo.esperado + 2, por: 'Ana' });
+  await wait(3);
+  for (const text of ['CORTE DE CAJA N', 'Hecho por: Ana', 'Debe haber', 'Descuadre (sobra)', '+2,00', 'Total: 16,20']) assert.ok(jobs[2]?.includes(Buffer.from(text)), `corte: falta "${text}"`);
+  await api('/api/hub/hardware', { method: 'PUT', body: JSON.stringify([{ id: 'cash', enabled: true, connection: 'network', address: '127.0.0.1', port: String(printer.address().port), protocol: 'escpos', codepage: 'cp858', width: 48, drawer: true }]) });
+  const kick = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+  await act({ type: 'cash.move', tipo: 'salida', importe: 5, concepto: 'Hielo' }); await wait(4); assert.ok(jobs[3]?.includes(kick), 'salida de dinero: abre el cajón');
+  await act({ type: 'cash.drawer' }); await wait(5); assert.ok(jobs[4]?.includes(kick), 'contar la caja: abre el cajón');
+  await act({ type: 'cash.float', importe: 100 }); await new Promise(r => setTimeout(r, 400)); assert.equal(jobs.length, 5, 'el fondo no abre nada');
+  console.log('tique de caja: una impresora para comandas y cobros y corte de caja, con logo e IVA, sin internet OK');
 } finally { srv.kill(); printer.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 process.exit(0);

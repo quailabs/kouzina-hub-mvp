@@ -1,3 +1,13 @@
+# Corte de caja diario e informes de ventas
+- **Corte de caja** en Cocina y caja: fondo inicial, entradas y salidas, efectivo contado (también por billetes y monedas), descuadre, total del datáfono y tique impreso. Va de un corte al siguiente, así que cerrar de madrugada no parte la noche. Los cortes van numerados y ya no cambian.
+- **Informes › Ventas**: por día, hora, forma de pago, origen (sala, carta QR o recogida), producto, categoría e IVA, comparado con el periodo equivalente. **Informes › Cortes de caja** guarda el historial. Las dos se descargan para Excel.
+- **La web y el local dan las mismas cifras.** El local sube cada cobro y cada corte, los dos lados comparan sus totales y la web dice cuánto falta por llegar si el local se queda sin internet.
+- **Cobros sin conexión**: un móvil o una tablet que pierde la conexión guarda el cobro, lo avisa y lo envía solo al volver. Cada cobro se apunta una vez aunque se repita el envío, y si la cuenta ya se cobró desde otro aparato queda señalado para revisarlo.
+- **Cuentas divididas**: al cobrar la segunda parte se sigue dividiendo entre las mismas personas. Antes volvía a dos y cobraba todo lo que quedaba.
+- «Cobrado hoy», Zina, los márgenes y el asistente usan estas mismas ventas. El día de trabajo va de 4:00 a 4:00.
+- Los datos del servidor del local llegan al disco antes de sustituir a los anteriores, para que un corte de luz no los deje a medias.
+- Kouzina Local pasa a la 2.2.0. Para que la web guarde ventas y cortes hay que publicarla con esta versión. Ver docs/CAJA.md.
+
 # Los Portales sin restos de El Rincón
 - En un ordenador que ya tenía Kouzina, el ejecutable del cliente cambia la carta, las mesas y el inventario de la demostración por los suyos si nadie los ha tocado. Los cobros y las facturas se conservan, y con una cuenta abierta las mesas esperan.
 - Si en ese ordenador no se ha facturado todavía, toma también la modalidad de facturación del cliente.

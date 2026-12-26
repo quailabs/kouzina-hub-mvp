@@ -45,7 +45,7 @@ Para desinstalarlo: `windows\DESINSTALAR.cmd`. Los datos (pedidos y registro de 
 
 ### Enlazar con la nube
 
-1. En Cloudflare, añade al Worker el secreto `KOUZINA_HUB_SECRET` (una clave larga inventada): `wrangler secret put KOUZINA_HUB_SECRET`.
+1. En Cloudflare, añade al Worker el secreto `KOUZINA_HUB_SECRET` (una clave larga inventada): `npx wrangler secret put KOUZINA_HUB_SECRET --env staging` (sin `--env staging` si es la web de producción).
 2. En el servidor del local → **Conexión con la nube y AEAT**, pon la dirección de la nube y esa misma clave. Si la nube está protegida con contraseña (staging), usa `https://usuario:contraseña@dirección` (usuario: variable `STAGING_USER`, por defecto `kouzina-staging`).
 3. Reinicia el servidor del local (o el ordenador).
 
@@ -53,6 +53,7 @@ En la primera conexión, el local **se trae de la nube** la carta, las mesas, lo
 
 - La nube pasa a ser **copia**: se ve y se pueden recibir pedidos QR, pero **cobrar y facturar solo se hace en el local** (la nube responde "Este local cobra y factura desde su servidor local").
 - Los pedidos QR que llegan a la nube se guardan en un buzón y el local los recoge cada 5 segundos mientras haya internet.
+- Las ventas y los cortes de caja se copian a la nube, que dice si le falta algo por llegar ([docs/CAJA.md](../docs/CAJA.md)). Hace falta que la nube publicada sea la 2.2 o posterior.
 - Las facturas se remiten a la AEAT **desde el local**, con el certificado instalado en ese ordenador. Si no hay internet, quedan en cola y se envían al volver.
 
 Los códigos QR que se generan desde el servidor del local apuntan a la nube, porque los clientes piden desde su móvil por internet.

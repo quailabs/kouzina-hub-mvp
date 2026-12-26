@@ -191,6 +191,7 @@ export function salesByItem(state, days = 30, now = Date.now()) {
   const from = now - days * 86400000, out = {};
   for (const o of state.paid || []) {
     const at = Number(o.paidAt || o.createdAt || 0); if (at && at < from) continue;
+    if (o.partial && !o.last) continue; // cuenta pagada por partes: se vende una vez, al terminar de cobrarla
     for (const l of o.items || []) { const id = l.itemId || l.id; if (id) out[id] = (out[id] || 0) + (Number(l.qty) || 1); }
   }
   return out;

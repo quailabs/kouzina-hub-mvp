@@ -37,7 +37,7 @@ const order = (id, total, tableId='B1') => ({ type:'order.create', order:{ id, t
 // Sin activar: cobra sin facturar (comportamiento anterior)
 await call('/api/action', order('o0', 3));
 assert.equal((await call('/api/action', { type:'order.pay', id:'o0', method:'Efectivo' })).status, 200);
-assert.equal(store.size, 1);
+assert.deepEqual([...store.keys()].filter(k => /^(inv|evt):/.test(k)), [], 'sin facturas ni eventos');
 
 // Activar con datos incompletos se rechaza
 assert.equal((await call('/api/action', { type:'fiscal.update', patch:{ enabled:true, nif:'X' } })).status, 400);

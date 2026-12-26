@@ -160,8 +160,9 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
   const b = (await connect(null, { menu:web, settings:{ instantPaymentAll:false } })).state;
   assert.deepEqual(see(b), ['De la web', 2, [], [], 'Los Portales', 'B12345674']); assert.deepEqual([b.inventory, b.settings.instantPaymentAll, b.fiscal.mode], [[], false, 'noverifactu']);
   // Los dos han trabajado: se juntan cobros y pedidos, y lo ya cobrado no vuelve a salir abierto
-  const c = (await connect({ menu:mine, paid:[paid('l1', 10), paid('w9', 30)], orders:[order('l2')] }, { menu:web, paid:[paid('w1', 20)], orders:[order('w2'), order('w9')] })).state;
-  assert.deepEqual([c.menu[0].name, c.paid.map(p => p.id), c.orders.map(o => o.id).sort()], ['De la web', ['w9', 'w1', 'l1'], ['l2', 'w2']]);
+  // (en el estado quedan los cobros de los últimos días; los demás están en el libro de ventas)
+  const now = Date.now(), c = (await connect({ menu:mine, paid:[paid('l1', now - 3000), paid('w9', now - 1000), paid('w8', 30)], orders:[order('l2')] }, { menu:web, paid:[paid('w1', now - 2000)], orders:[order('w2'), order('w8'), order('w9')] })).state;
+  assert.deepEqual([c.menu[0].name, c.paid.map(p => p.id), c.orders.map(o => o.id).sort(), c.libro.cobros], ['De la web', ['w9', 'w1', 'l1'], ['l2', 'w2'], 4]);
 }
 
 fs.rmSync(tmp, { recursive:true, force:true });

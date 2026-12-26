@@ -6,6 +6,7 @@ import { backofficeSummary } from './zina.js';
 import { aiComplete, parseJsonLoose, loadAiConfig, saveAiConfig, sanitizeAiConfig, publicAiConfig } from './ai.js';
 import { handleLoyalty, isPublicLoyaltyPath } from './loyalty.js';
 import { LovableLink } from './lovable-link.js';
+import { Caja, paidDetail } from './caja.js';
 import { normalizeFiscal, fiscalProblems, nifValid, buildInvoiceLines, createSimplifiedInvoice, verifyChain, defaultFiscal, normalizeCustomer, SYSTEM_INFO } from './verifactu.js';
 import { DEMO_MENU, DEMO_TABLES, DEMO_INVENTORY } from './demo.js';
 import { hubKeyValid } from './hub-key.js';
@@ -27,7 +28,8 @@ function isInstantMenuItem(state, itemId) {
 function allItemsInstant(state, items) {
   return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
-const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update','invoice.fromPaid']);
+const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update','invoice.fromPaid','cash.float','cash.move','cash.move.void','cash.drawer','cash.close']);
+const SALES_DAYS = 32; // lo que miran Zina, los márgenes y el asistente: 30 días o el mes en curso
 const shopOf = url => (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
 const round2 = n => Math.round(Number(n) * 100) / 100;
 function sanitizeOrderItem(item) {
@@ -199,6 +201,8 @@ export class RestaurantRoom {
     this.ctx = ctx;
     this.env = env;
     this.link = new LovableLink(this); // reservas e inventario de Lovable (docs/RESERVAS.md)
+    this.caja = new Caja(this);        // cobros, cortes de caja e informes de ventas (docs/CAJA.md)
+    this.turn = Promise.resolve();
     this.ready = ctx.blockConcurrencyWhile(async () => {
       let state = await ctx.storage.get('state');
       if (!state) {
@@ -222,8 +226,11 @@ export class RestaurantRoom {
         if (lastVf && this.state.vfYear == null) this.state.vfYear = madridYear(lastVf.issuedAt);
       }
       await this.link.load();
+      await this.caja.load();
     });
   }
+  // Una detrás de otra: dos cobros a la vez no pueden leer y guardar el mismo día a la par.
+  exclusive(fn) { const run = this.turn.then(fn); this.turn = run.catch(() => {}); return run; }
 
   async fetch(request) {
     await this.ready;
@@ -236,7 +243,10 @@ export class RestaurantRoom {
       return new Response(null, { status:101, webSocket:client });
     }
     if (url.pathname === '/api/state' && request.method === 'GET') return json({ state:this.state });
-    if (url.pathname === '/api/backoffice' && request.method === 'GET') return json(backofficeSummary(this.state));
+    // Con las ventas del último mes, para el asistente. Fuera de /api/: solo se llega desde el propio Worker.
+    if (url.pathname === '/estado-con-ventas') return json({ state:await this.caja.stateWithSales(SALES_DAYS) });
+    if (url.pathname === '/api/backoffice' && request.method === 'GET') return json(backofficeSummary(await this.caja.stateWithSales(SALES_DAYS)));
+    if (/^\/api\/(caja|ventas)(\/|$)/.test(url.pathname)) return this.caja.handle(request, url);
     if (url.pathname.startsWith('/api/ai/') && ['/api/ai/config','/api/ai/inventory','/api/ai/albaran','/api/ai/insights','/api/ai/zina'].includes(url.pathname)) return this.handleAi(request, url);
     if (url.pathname === '/api/reservas' || url.pathname.startsWith('/api/reservas/')) return this.link.handle(request, url);
     if (url.pathname.startsWith('/api/hub/')) return this.handleHub(request, url);
@@ -247,38 +257,7 @@ export class RestaurantRoom {
     if (url.pathname === '/api/action' && request.method === 'POST') {
       let action;
       try { action = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
-      // Local con servidor propio (Kouzina Local): la nube es una copia. Cobros y
-      // facturación solo se hacen en el local; lo demás se aplica aquí para que
-      // se vea al momento y se deja en el buzón para que el local lo recoja.
-      const hubManaged = this.state.hub?.managed === true;
-      if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
-      this.newInvoices = []; this.newEvents = [];
-      this.link.begin();
-      const snapshot = structuredClone(this.state);
-      const error = this.apply(action);
-      if (error) this.link.begin();
-      if (error) { this.state = snapshot; this.newInvoices = []; this.newEvents = []; return json({error},400); }
-      // Estado y facturas nuevas se guardan en una sola escritura atómica: nunca
-      // queda un cobro sin su registro de facturación ni al revés.
-      const entries = { state:this.state };
-      if (this.link.active) {
-        this.link.afterAction(action, snapshot);
-        if (this.link.cacheDirty) { entries['link:cache'] = this.link.cache; this.link.cacheDirty = false; this.link.notify(); }
-      }
-      const linkPending = this.link.commit(entries);
-      for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
-      for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
-      this.newEvents = [];
-      if (hubManaged) {
-        const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
-        inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
-        entries['hub:inbox'] = inbox.slice(-2000);
-      }
-      await this.ctx.storage.put(entries);
-      this.broadcast();
-      if (this.newInvoices.length || linkPending) await this.scheduleSubmission();
-      if (this.state.sif?.queue?.length) await this.signPending();
-      return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie) });
+      return this.exclusive(() => this.act(action));
     }
     if (url.pathname === '/api/verifactu/flush' && request.method === 'POST') {
       // Envío manual: reanuda tras un error de mensaje corregido, pero respeta
@@ -323,6 +302,48 @@ export class RestaurantRoom {
     return json({error:'Not found'},404);
   }
 
+  async act(action) {
+    // Local con servidor propio (Kouzina Local): la nube es una copia. Cobros y
+    // facturación solo se hacen en el local; lo demás se aplica aquí para que
+    // se vea al momento y se deja en el buzón para que el local lo recoja.
+    const hubManaged = this.state.hub?.managed === true;
+    if (hubManaged && HUB_LOCAL_ONLY.has(action?.type)) return json({error:'Este local cobra y factura desde su servidor local. Hazlo desde el TPV del local.'},409);
+    // Reintento de un cobro que sí llegó, aunque se perdiera la respuesta: ya está hecho.
+    if (action?.op && this.state.paid.some(p => p.op === action.op)) return json({ state:this.state, invoices:[], repetido:true });
+    const now = Date.now();
+    await this.caja.prepare(action, now);
+    this.newInvoices = []; this.newEvents = [];
+    this.link.begin(); this.caja.begin();
+    const snapshot = structuredClone(this.state);
+    this.state.paid.push(...this.caja.recalled);
+    const error = this.apply(action, now);
+    if (error) { this.link.begin(); this.caja.begin(); this.state = snapshot; this.newInvoices = []; this.newEvents = []; return json({error},400); }
+    // Estado, facturas y libro de ventas se guardan en una sola escritura atómica: nunca
+    // queda un cobro sin su registro de facturación ni al revés.
+    let entries = { state:this.state };
+    if (this.link.active) {
+      this.link.afterAction(action, snapshot);
+      if (this.link.cacheDirty) { entries['link:cache'] = this.link.cache; this.link.cacheDirty = false; this.link.notify(); }
+    }
+    const linkPending = this.link.commit(entries);
+    for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+    for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
+    this.newEvents = [];
+    entries = this.caja.commit(entries);
+    if (hubManaged) {
+      const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
+      inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
+      entries['hub:inbox'] = inbox.slice(-2000);
+    }
+    try { await this.ctx.storage.put(entries); }
+    catch (e) { this.state = snapshot; this.caja.rollback(); throw e; }
+    this.broadcast();
+    if (this.newInvoices.length || linkPending) await this.scheduleSubmission();
+    if (this.state.sif?.queue?.length) await this.signPending();
+    const { closing } = this.caja;
+    return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie), ...(closing ? { corte:closing.value } : {}) });
+  }
+
   addDeliveryNote(note, now) {
     const lines = note.lines || [];
     const total = Math.round(lines.reduce((s, l) => s + Number(l.qty) * Number(l.unitPrice || 0), 0) * 100) / 100;
@@ -336,10 +357,14 @@ export class RestaurantRoom {
     this.state.priceAlerts = [...alerts, ...(this.state.priceAlerts || [])].slice(0, 100);
   }
 
-  apply(action) {
+  apply(action, now = Date.now()) {
     if (!action || typeof action.type !== 'string') return 'Invalid action';
-    const now = Date.now();
     switch (action.type) {
+      case 'cash.float': case 'cash.move': case 'cash.move.void': case 'cash.drawer': case 'cash.close': {
+        const error = this.caja.apply(action, now);
+        if (error) return error;
+        break;
+      }
       case 'order.create': {
         const order = action.order;
         if (!order || !Array.isArray(order.items) || !order.items.length || !Number.isFinite(Number(order.total))) return 'Invalid order';
@@ -415,7 +440,7 @@ export class RestaurantRoom {
         if (orders.some(o => o.splitPaidCount)) return 'La mesa tiene pagos parciales: termina de cobrarla';
         this.state.orders = this.state.orders.filter(o => o.tableId !== tableId);
         // Rastro de lo anulado (no es una venta): queda en el historial.
-        this.state.voids = [{ id:crypto.randomUUID(), tableId, at:now, total:round2(orders.reduce((sum, o) => sum + Number(o.total || 0), 0)), items:paidItemsSummary(orders) }, ...(this.state.voids || [])].slice(0, 300);
+        this.caja.void({ id:crypto.randomUUID(), tableId, at:now, total:round2(orders.reduce((sum, o) => sum + Number(o.total || 0), 0)), items:paidItemsSummary(orders) });
         break;
       }
       case 'order.cancel': {
@@ -441,15 +466,18 @@ export class RestaurantRoom {
       case 'order.pay.partial': {
         const order=this.state.orders.find(item=>item.id===action.id); if(!order) return 'Order not found';
         const pending=Number(order.remainingTotal ?? order.total); const paidCount=Number(order.splitPaidCount||0); const count=Math.max(2,Math.min(12,Number(action.splitCount)||2));
-        const amount=Math.min(pending,Math.max(0,Number(action.amount)||0)); if(!amount) return 'Invalid payment amount';
+        // Dos dispositivos a la vez, o el reintento de uno que perdió la conexión: cada parte se cobra una vez.
+        if(Number(action.part) && Number(action.part)!==paidCount+1) return 'Esa parte ya está cobrada';
+        const amount=round2(Math.min(pending,Math.max(0,Number(action.amount)||0))); if(!amount) return 'Invalid payment amount';
         order.remainingTotal=Math.max(0,Math.round((pending-amount)*100)/100); order.splitPaidCount=paidCount+1;
-        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:amount,method:String(action.method||'No especificado').slice(0,40),paidAt:now,partial:true,part:order.splitPaidCount,parts:count});
-        if(order.remainingTotal<=0.009){
+        const last=order.remainingTotal<=0.009;
+        const paid=this.caja.pay({id:order.id,tableId:order.tableId,total:amount,method:String(action.method||'No especificado').slice(0,40),...this.caja.paidAt(action,now),partial:true,last,part:order.splitPaidCount,parts:count,...paidDetail([order],this.vatRateOf())});
+        if(last){
           // La factura se emite por el total del pedido al completarse el último pago.
           const methods=[...new Set(this.state.paid.filter(p=>p.id===order.id&&p.partial).map(p=>p.method))];
           const invoiceError=this.issueInvoice({ orders:[order], total:Number(order.total), method:methods.length>1?'Mixto':methods[0], tableId:order.tableId, now });
           if(invoiceError) return invoiceError;
-          Object.assign(this.state.paid[0], this.takeInvoiceRef());
+          Object.assign(paid, this.takeInvoiceRef());
           this.consumeInventory(order);this.state.orders=this.state.orders.filter(item=>item.id!==order.id);
         }
         break;
@@ -470,7 +498,7 @@ export class RestaurantRoom {
         if (action.customer && !courtesy) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
         const invoiceError = courtesy ? null : this.issueInvoice({ orders, total:Math.round((total+alreadyPaid)*100)/100, method:alreadyPaid?'Mixto':action.method, tableId, discountPercent:discount, now, customer });
         if (invoiceError) return invoiceError;
-        this.state.paid.unshift({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),paidAt:now,orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),...this.takeInvoiceRef(),items:paidItemsSummary(orders)});
+        this.caja.pay({id:crypto.randomUUID(),tableId,total,gross,discountPercent:discount,method:courtesy?'Invitación / cortesía':String(action.method||'No especificado').slice(0,40),...this.caja.paidAt(action,now),orderIds:orders.map(o=>o.id),courtesy,invoiceRequested:Boolean(action.invoiceRequested),...this.takeInvoiceRef(),...paidDetail(orders,this.vatRateOf())});
         for(const order of orders) this.consumeInventory(order, courtesy?0:1-discount/100);
         this.state.orders=this.state.orders.filter(o=>o.tableId!==tableId || !ids.includes(o.id));
         break;
@@ -484,7 +512,7 @@ export class RestaurantRoom {
         const invoiceError = this.issueInvoice({ customer, orders:[pendingOrder], total:Number(pendingOrder.splitPaidCount ? pendingOrder.total : (pendingOrder.remainingTotal ?? pendingOrder.total)), method:pendingOrder.splitPaidCount?'Mixto':action.method, tableId:pendingOrder.tableId, now });
         if (invoiceError) return invoiceError;
         const order = this.state.orders.splice(index,1)[0];
-        this.state.paid.unshift({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),paidAt:now,...this.takeInvoiceRef(),items:paidItemsSummary([order])});
+        this.caja.pay({id:order.id,tableId:order.tableId,total:Number(order.remainingTotal ?? order.total),method:String(action.method || 'No especificado').slice(0,40),...this.caja.paidAt(action,now),...this.takeInvoiceRef(),...paidDetail([order],this.vatRateOf())});
         this.consumeInventory(order);
         break;
       }
@@ -744,7 +772,11 @@ export class RestaurantRoom {
         const method=['cash','card','transfer','other'].includes(expense.method)?expense.method:'other';
         const receipt=['invoice','receipt','note','none'].includes(expense.receipt)?expense.receipt:'none';
         this.state.expenses=this.state.expenses||[];
-        this.state.expenses.unshift({id:String(expense.id||crypto.randomUUID()).slice(0,80),concept:String(expense.concept).slice(0,160),amount:Math.round(Number(expense.amount)*100)/100,date:String(expense.date||new Date(now).toISOString().slice(0,10)).slice(0,10),category:String(expense.category||'Otros').slice(0,60),supplier:String(expense.supplier||'').slice(0,120),method,receipt,receiptLabel:String(expense.receiptLabel||'Sin justificante').slice(0,60),note:String(expense.note||'').slice(0,500),createdAt:now});
+        const id=String(expense.id||crypto.randomUUID()).slice(0,80);
+        if(this.state.expenses.some(e=>e.id===id)) return null; // reintento: el gasto sale de la caja una vez
+        const saved={id,concept:String(expense.concept).slice(0,160),amount:Math.round(Number(expense.amount)*100)/100,date:String(expense.date||new Date(now).toISOString().slice(0,10)).slice(0,10),category:String(expense.category||'Otros').slice(0,60),supplier:String(expense.supplier||'').slice(0,120),method,receipt,receiptLabel:String(expense.receiptLabel||'Sin justificante').slice(0,60),note:String(expense.note||'').slice(0,500),createdAt:now};
+        this.caja.expense(saved);
+        this.state.expenses.unshift(saved);
         break;
       }
       case 'inventory.update':
@@ -764,6 +796,7 @@ export class RestaurantRoom {
     const secret = String(this.env?.KOUZINA_HUB_SECRET || '');
     if (!secret) return json({error:'La nube no tiene configurado KOUZINA_HUB_SECRET'},503);
     if (!(await hubKeyValid(request.headers.get('x-kouzina-hub'), secret, shopOf(url)))) return json({error:'Clave del servidor local incorrecta'},401);
+    if (url.pathname === '/api/hub/libro') return this.exclusive(() => this.caja.handleHub(request, url));
     if (url.pathname === '/api/hub/adopt' && request.method === 'POST') {
       // Alta del servidor local: se lleva el estado y el registro de facturas
       // de la nube y, desde ese momento, la nube deja de cobrar y de remitir.
@@ -773,22 +806,26 @@ export class RestaurantRoom {
       this.broadcast();
       return json({ state:this.state, invoices });
     }
-    if (url.pathname === '/api/hub/inbox' && request.method === 'GET') return json({ items:(await this.ctx.storage.get('hub:inbox')) || [] });
+    if (url.pathname === '/api/hub/inbox' && request.method === 'GET') { await this.caja.seen(); return json({ items:(await this.ctx.storage.get('hub:inbox')) || [] }); }
     if (url.pathname === '/api/hub/snapshot' && request.method === 'PUT') {
       let body; try { body = await request.json(); } catch (_) { return json({error:'Invalid JSON'},400); }
       if (!body?.state || !Array.isArray(body.state.orders) || !Array.isArray(body.state.menu)) return json({error:'Estado no válido'},400);
-      const ack = new Set(Array.isArray(body.ack) ? body.ack : []);
-      let inbox = ((await this.ctx.storage.get('hub:inbox')) || []).filter(item => !ack.has(item.id));
-      this.state = { ...body.state, hub:{ managed:true, lastSnapshotAt:Date.now(), version:String(body.hub?.version || '') } };
-      // Lo que llegó a la nube después de que el local leyera el buzón sigue visible.
-      for (const item of inbox) { const copy = structuredClone(item.action); const snapshot = structuredClone(this.state); if (this.apply(copy)) this.state = snapshot; }
-      await this.ctx.storage.put({ state:this.state, 'hub:inbox':inbox });
-      this.broadcast();
-      return json({ ok:true, pending:inbox.length });
+      return this.exclusive(async () => {
+        const ack = new Set(Array.isArray(body.ack) ? body.ack : []);
+        let inbox = ((await this.ctx.storage.get('hub:inbox')) || []).filter(item => !ack.has(item.id));
+        this.state = { ...body.state, hub:{ managed:true, lastSnapshotAt:Date.now(), version:String(body.hub?.version || '') } };
+        const ledger = this.state.libro ? {} : await this.caja.absorb(this.state);
+        // Lo que llegó a la nube después de que el local leyera el buzón sigue visible.
+        for (const item of inbox) { const copy = structuredClone(item.action); const snapshot = structuredClone(this.state); if (this.apply(copy)) this.state = snapshot; }
+        await this.ctx.storage.put({ state:this.state, 'hub:inbox':inbox, ...ledger });
+        await this.caja.seen();
+        this.broadcast();
+        return json({ ok:true, pending:inbox.length, libro:this.caja.totals() });
+      });
     }
     if (url.pathname === '/api/hub/snapshot' && request.method === 'DELETE') {
       this.state.hub = { managed:false };
-      await this.ctx.storage.put('state', this.state);
+      delete this.state.libro; await this.caja.load(); // la web vuelve a mandar: sus cuentas son las de aquí
       return json({ ok:true });
     }
     return json({error:'Not found'},404);
@@ -956,6 +993,12 @@ export class RestaurantRoom {
     return { ok:!outcome.fault, sent:batch.length, accepted:Object.values(updated).filter(i => i.verifactu.estado !== 'rechazado').length, error:outcome.fault ? flow.lastError : '' };
   }
 
+  // Tipo de IVA de un producto: el de su ficha o, si no tiene, el general del local.
+  vatRateOf() {
+    const own = new Map(this.state.menu.flatMap(cat => (cat.items || []).map(item => [item.id, Number(item.vatRate)])));
+    const general = this.state.fiscal?.defaultVatRate ?? 10;
+    return itemId => ([0,4,5,10,21].includes(own.get(itemId)) ? own.get(itemId) : general);
+  }
   // Emite la factura simplificada (F2) y su registro VERI*FACTU encadenado.
   // Devuelve un mensaje de error si la facturación está activa pero no se puede
   // emitir: en ese caso el cobro se rechaza para no dejar ventas sin registrar.
@@ -967,9 +1010,7 @@ export class RestaurantRoom {
     if (!(Number(total) > 0)) return customer ? 'No se puede emitir una factura de 0 €' : null;
     const problems = fiscalProblems(fiscal);
     if (problems.length) return `No se puede facturar: ${problems.join(', ')}`;
-    const menuItems = this.state.menu.flatMap(cat => cat.items || []);
-    const vatRateFor = itemId => { const found = menuItems.find(item => item.id === itemId); return [0,4,5,10,21].includes(Number(found?.vatRate)) ? Number(found.vatRate) : fiscal.defaultVatRate; };
-    const lines = fixedLines || buildInvoiceLines(orders, Number(total), vatRateFor);
+    const lines = fixedLines || buildInvoiceLines(orders, Number(total), this.vatRateOf());
     const year = new Intl.DateTimeFormat('en-GB', { timeZone:'Europe/Madrid', year:'numeric' }).format(new Date(now));
     // Las facturas completas (F1) llevan su propia serie: la de las simplificadas + «F».
     const series = customer ? `${fiscal.series}F` : fiscal.series;
@@ -1008,6 +1049,7 @@ export class RestaurantRoom {
     if (!paid) return 'No se encontró el cobro';
     for (const p of group) for (const id of [p.id, ...(p.orderIds || [])]) ids.add(id);
     const all = this.state.paid.filter(p => ids.has(p.id) || (p.orderIds || []).some(id => ids.has(id)));
+    if (this.state.orders.some(o => ids.has(o.id))) return 'Esa cuenta sigue abierta: termina de cobrarla y haz la factura';
     if (all.some(p => p.courtesy) || !(all.reduce((s, p) => s + Number(p.total || 0), 0) > 0)) return 'Una invitación no lleva factura';
     if (all.some(p => ['F1', 'F3'].includes(p.invoice?.tipo))) return `Ese cobro ya tiene factura (${all.find(p => ['F1','F3'].includes(p.invoice?.tipo)).invoice.numSerie})`;
     const overlaps = inv => (inv.orderIds || []).some(id => ids.has(id));
@@ -1016,10 +1058,11 @@ export class RestaurantRoom {
     const method = [...new Set(all.map(p => p.method))].length > 1 ? 'Mixto' : paid.method;
     const err = ticket
       ? this.issueInvoice({ orders:(ticket.orderIds || [...ids]).map(id => ({ id })), total:ticket.importeTotal, method, tableId, now, customer, lines:ticket.lines, replaces:[{ numSerie:ticket.numSerie, fecha:ticket.fecha }] })
-      : this.issueInvoice({ orders:[{ id:paid.id, items:all.flatMap(p => p.items || []) }], total:round2(all.reduce((s, p) => s + Number(p.total || 0), 0)), method, tableId, now, customer, discountPercent:Number(paid.discountPercent) || 0 });
+      : this.issueInvoice({ orders:[{ id:paid.id, items:all.filter(p => !p.partial || p.last).flatMap(p => p.items || []) }], total:round2(all.reduce((s, p) => s + Number(p.total || 0), 0)), method, tableId, now, customer, discountPercent:Number(paid.discountPercent) || 0 });
     if (err) return err;
     const ref = this.takeInvoiceRef();
     for (const p of all) Object.assign(p, ref);
+    this.caja.paidChanged(all);
     return null;
   }
 
@@ -1043,7 +1086,7 @@ export class RestaurantRoom {
     const env = this.env;
     if (url.pathname === '/api/ai/inventory') return handleInventoryVision(request, env, cfg);
     if (url.pathname === '/api/ai/albaran') return handleDeliveryNoteVision(request, env, cfg);
-    if (url.pathname === '/api/ai/zina') return handleZinaAnalysis(this.state, env, cfg);
+    if (url.pathname === '/api/ai/zina') return handleZinaAnalysis(await this.caja.stateWithSales(SALES_DAYS), env, cfg);
     return handleInsights(request, env, cfg);
   }
 

@@ -80,6 +80,24 @@
     }
     return out;
   }
+  // Resumen en dos columnas: 'Título', ['Concepto', 'importe'], ['Concepto', 'importe', true]
+  // en negrita, y null para una raya. Devuelve [texto, negrita] por línea de papel.
+  function rowLines(rows, width = 48) {
+    const w = Number(width) >= 40 ? Number(width) : 32, out = [];
+    for (const row of rows || []) {
+      if (!row) { out.push(['-'.repeat(w), false]); continue; }
+      const [left, right = '', bold = false] = Array.isArray(row) ? row : [row, '', true];
+      const room = right === '' ? w : w - cols(right) - 1, chunks = []; let cur = '';
+      for (const word of String(left).split(/\s+/)) {
+        if (cols(cur ? `${cur} ${word}` : word) <= room) cur = cur ? `${cur} ${word}` : word;
+        else { if (cur) chunks.push(cur); cur = word.slice(0, room); }
+      }
+      chunks.push(cur);
+      out.push([right === '' ? chunks[0] : padR(chunks[0], w - cols(right)) + right, bold]);
+      for (const extra of chunks.slice(1)) out.push([`  ${extra}`, bold]);
+    }
+    return out;
+  }
   // Desglose de IVA: base, tipo y cuota por tipo, y los totales.
   function vatLines(vat, width = 48) {
     const w = Number(width) >= 40 ? Number(width) : 32;
@@ -109,7 +127,7 @@
   }
   // Un "tique" es una descripción neutra; se convierte en bytes al enviarlo,
   // con la página de códigos, el ancho y el logo de la estación de destino.
-  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr, table, vat, bigTotal, logo, title, note, bigLines }, options = {}) {
+  function buildTicketBytes({ header, subheader, lines, total, footer, preLines, qr, table, rows, vat, bigTotal, logo, title, note, bigLines }, options = {}) {
     const codepage = options.codepage || 'cp858';
     const width = Number(options.width) || 32;
     const line = text => [...encodeText(text, codepage), 0x0a];
@@ -145,10 +163,11 @@
     for (const pre of preLines || []) bytes.push(...wrapped(pre));
     if (!bigLines) bytes.push(...line('-'.repeat(width)));
     if (table) {
-      const rows = tableLines(table, width);
-      bytes.push(ESC, 0x45, 0x01, ...line(rows[0]), ESC, 0x45, 0x00);
-      for (const row of rows.slice(1)) bytes.push(...line(row));
+      const [head, ...body] = tableLines(table, width);
+      bytes.push(ESC, 0x45, 0x01, ...line(head), ESC, 0x45, 0x00);
+      for (const row of body) bytes.push(...line(row));
     }
+    for (const [row, bold] of rowLines(rows, width)) bytes.push(...(bold ? [ESC, 0x45, 0x01, ...line(row), ESC, 0x45, 0x00] : line(row)));
     if (bigLines) {
       // Productos en letra grande para leerlos de un vistazo en cocina.
       bytes.push(0x0a, GS, 0x21, width >= 40 ? 0x11 : 0x01);
@@ -285,10 +304,44 @@
     };
   }
   function invoiceTicket(invoice, fiscal, tables) { return saleReceipt({ invoice, fiscal:fiscal || invoice?.emisor || {}, tables }); }
+  // Corte de caja: ventas, efectivo contado, tarjeta, IVA y movimientos. `corte` es el
+  // cierre guardado (src/caja.js): se imprime igual al hacerlo que al sacar otra copia.
+  function cashTicket(corte, { fiscal = {}, venue } = {}) {
+    const v = corte.ventas, cash = corte.efectivo, card = corte.tarjeta, live = kind => corte.movs.filter(m => m.tipo === kind && !m.anulado);
+    const hour = at => new Date(at).toLocaleTimeString('es-ES', { timeZone:'Europe/Madrid', hour:'2-digit', minute:'2-digit' });
+    const gap = n => (n > 0 ? '+' : '') + num(n), word = n => (n > 0 ? ' (sobra)' : n < 0 ? ' (falta)' : ' (cuadra)');
+    const names = { sala:'Sala', qr:'Carta QR', recogida:'Para recoger', 'sin-dato':'Sin dato' };
+    const some = (label, x) => (x.n ? [[`${label} (${x.n})`, num(x.total)]] : []);
+    const moves = [...live('entrada').map(m => [m.at, `${hour(m.at)} ${m.concepto}`, `+${num(m.importe)}`]), ...live('salida').map(m => [m.at, `${hour(m.at)} ${m.concepto}`, `-${num(m.importe)}`]), ...corte.gastos.map(g => [g.at, `${hour(g.at)} ${g.concepto}`, `-${num(g.importe)}`])].sort((a, b) => a[0] - b[0]).map(m => m.slice(1));
+    const drawer = live('cajon').length;
+    return {
+      header:venue || fiscal.tradeName || fiscal.legalName || 'Kouzina Hub',
+      subheader:`CORTE DE CAJA N.º ${corte.n}`,
+      preLines:[`Desde: ${stamp(corte.desde)}`, `Hasta: ${stamp(corte.hasta)}`, ...(corte.por ? [`Hecho por: ${corte.por}`] : [])],
+      rows:[
+        'VENTAS', ['Cobros', String(v.cobros)], ['Cuentas', String(v.tickets)], ['Tique medio', num(v.ticketMedio)],
+        ...v.porMetodo.map(m => [`${m.metodo} (${m.cobros})`, num(m.total)]),
+        ...some('Descuentos', v.descuentos), ...some('Invitaciones', v.invitaciones), ...some('Anulado sin cobrar', v.anulados),
+        ...(v.porOrigen.length ? [null, 'POR DÓNDE SE PIDIÓ', ...v.porOrigen.map(o => [names[o.origen] || o.origen, num(o.total)])] : []),
+        null, 'EFECTIVO', ['Fondo inicial', num(cash.fondo)], ['Cobros en efectivo', num(cash.cobros)], ...(cash.entradas ? [['Entradas', `+${num(cash.entradas)}`]] : []), ...(cash.salidas ? [['Salidas', `-${num(cash.salidas)}`]] : []), ...(cash.gastos ? [['Gastos pagados', `-${num(cash.gastos)}`]] : []),
+        ['Debe haber', num(cash.esperado), true],
+        ...(cash.contado === null ? [['Contado', 'sin contar']] : [['Contado', num(cash.contado), true], [`Descuadre${word(cash.descuadre)}`, gap(cash.descuadre), true]]),
+        ['Se retira', num(cash.retirada)], ['Queda en el cajón', num(cash.fondoSiguiente)],
+        ...(card.cobrado || card.datafono !== null ? [null, 'TARJETA', ['Cobrado', num(card.cobrado)], ...(card.datafono === null ? [] : [['Total del datáfono', num(card.datafono)], [`Diferencia${word(card.descuadre)}`, gap(card.descuadre), true]])] : []),
+        ...(moves.length || drawer ? [null, 'MOVIMIENTOS DE CAJA', ...moves, ...(drawer ? [['Cajón abierto sin cobrar', `${drawer} ${drawer === 1 ? 'vez' : 'veces'}`]] : [])] : []),
+        ...(v.facturas.n ? [null, 'FACTURAS', ...v.facturas.series.map(s => [s.n > 1 ? `${s.primera} a ${s.ultima}` : s.primera, String(s.n)])] : []),
+        ...(corte.abiertas.mesas ? [null, [`Mesas sin cobrar (${corte.abiertas.mesas})`, num(corte.abiertas.total)]] : []),
+        ...(corte.tardios.n ? [null, [`Cobros sin conexión de antes del corte anterior (${corte.tardios.n})`, num(corte.tardios.total)]] : []),
+        ...(corte.nota ? [null, [`Nota: ${corte.nota}`]] : [])
+      ],
+      vat:v.iva.map(i => ({ rate:i.tipo, base:i.base, cuota:i.cuota })),
+      total:v.total, bigTotal:true
+    };
+  }
   function orderNeedsKitchenTicket(order) {
     if (!order || order.instant) return false;
     return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
   }
 
-  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, orderNeedsKitchenTicket, money };
+  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, rowLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, cashTicket, orderNeedsKitchenTicket, money };
 });

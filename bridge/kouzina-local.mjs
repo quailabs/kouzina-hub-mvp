@@ -31,7 +31,7 @@ import { createXadesSigner } from './xades.mjs';
 import { loadPerfil, seedOf, fillState, forgetTicketBrand, withTicketDefaults, withoutTicketDefaults, resolveConfig, importShop, previousShop, hasActivity } from './perfil.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
-export const VERSION = '2.1.1';
+export const VERSION = '2.2.0';
 const configPath = () => process.env.KOUZINA_BRIDGE_CONFIG || CONFIG_PATH;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const firstExisting = (...candidates) => candidates.find(p => fs.existsSync(p));
@@ -51,7 +51,13 @@ export function createDiskStorage(dir) {
   fs.mkdirSync(dir, { recursive: true });
   const file = key => path.join(dir, encodeURIComponent(key) + '.json');
   const read = key => { try { return JSON.parse(fs.readFileSync(file(key), 'utf8')); } catch (_) { return undefined; } };
-  const write = (key, value) => { const f = file(key), tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(value)); fs.renameSync(tmp, f); };
+  // Los datos llegan al disco antes de sustituir a los anteriores: un corte de luz no deja a
+  // medias el estado, el libro de ventas ni una factura.
+  const write = (key, value) => {
+    const f = file(key), tmp = f + '.tmp', fd = fs.openSync(tmp, 'w');
+    try { fs.writeFileSync(fd, JSON.stringify(value)); if (!key.startsWith('__')) fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, f);
+  };
   let alarmTimer = null, alarmAt = read('__alarm') ?? null, onAlarm = null;
   const arm = () => {
     clearTimeout(alarmTimer); alarmTimer = null;
@@ -143,6 +149,8 @@ export function joinStates(local, cloud, rank) {
   for (const key of Object.keys(joined)) if (Array.isArray(joined[key]) && rank(key, other[key]) > rank(key, main[key])) joined[key] = other[key];
   const both = (key, idOf) => { const seen = new Set((main[key] || []).map(idOf)); return [...(main[key] || []), ...(other[key] || []).filter(x => !seen.has(idOf(x)))]; };
   joined.paid = both('paid', p => `${p.id} ${p.paidAt} ${p.part || ''}`).sort((a, b) => b.paidAt - a.paidAt);
+  joined.expenses = both('expenses', e => e.id).sort((a, b) => b.createdAt - a.createdAt);
+  joined.voids = both('voids', v => v.id).sort((a, b) => b.at - a.at);
   const closed = new Set(joined.paid.filter(p => !p.partial).flatMap(p => [p.id, ...(p.orderIds || [])]));
   joined.orders = both('orders', o => o.id).filter(o => !closed.has(o.id));
   if (!cloud.fiscal?.nif) joined.fiscal = local.fiscal; else if (!local.fiscal?.nif) joined.fiscal = cloud.fiscal;
@@ -155,6 +163,10 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
   const { isDemo } = await loadDemo();
   const storage = createDiskStorage(dataDir);
+  // Días y cortes que la nube aún no tiene. Al arrancar no se sabe: se compara con ella.
+  const ledger = { compare: true, pending: new Set(), waitUntil: 0, compareAt: 0, old: false, error: '' };
+  const put = storage.put;
+  storage.put = async (key, value) => { await put(key, value); for (const k of typeof key === 'object' ? Object.keys(key) : [key]) if (/^(ventas|corte):/.test(k)) ledger.pending.add(k); };
   // Impresora con su IP de fábrica en otra red: el servidor se une a esa red
   // (una vez por red y arranque; Windows pide permiso en este ordenador).
   const joinTried = new Map();
@@ -193,7 +205,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   storage.setAlarmHandler(() => room.alarm());
   if (room.link.active) await room.scheduleSubmission();
 
-  const status = { startedAt: Date.now(), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
+  const status = { startedAt: Date.now(), ledger: await storage.get('__nube'), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
   const hardwarePath = path.join(dataDir, '..', 'hardware.json');
   const loadHardware = () => { let list = []; try { list = JSON.parse(fs.readFileSync(hardwarePath, 'utf8')); } catch (_) {} return withTicketDefaults(list, perfil); };
   const saveHardware = list => fs.writeFileSync(hardwarePath, JSON.stringify(withoutTicketDefaults(list, perfil), null, 2));
@@ -227,7 +239,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       return { ok: false, error: error.message };
     }
   }
-  async function afterChange({ action, invoices = [] } = {}) {
+  async function afterChange({ action, invoices = [], corte = null } = {}) {
     status.version++;
     // 1) Comandas nuevas en cocina, se tomen donde se tomen.
     for (const order of [...(room.state.orders || [])].reverse()) {
@@ -236,9 +248,9 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       await printToStation('kitchen', Escpos.kitchenTicketBytes(order, { tables: room.state.tables }));
     }
     await storage.put('__printed', [...printed].slice(-500));
-    // 2) Cajón tras un cobro en efectivo.
+    // 2) Cajón tras un cobro en efectivo, una entrada o salida de dinero, o para contar la caja.
     const paying = action && ['order.pay', 'order.pay.partial', 'table.account.close'].includes(action.type);
-    if (paying && /efectivo/i.test(String(action.method || '')) && !action.courtesy) {
+    if ((paying && /efectivo/i.test(String(action.method || '')) && !action.courtesy) || ['cash.move', 'cash.drawer'].includes(action?.type)) {
       const cash = loadHardware().find(s => s.id === 'cash');
       if (cash?.enabled && cash.drawer) await printToStation('cash', Escpos.drawerKickBytes());
     }
@@ -247,6 +259,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const cash = loadHardware().find(s => s.id === 'cash');
     const ctx = { fiscal: st.fiscal || {}, menu: st.menu, tables: st.tables, footerText: cash?.footerSale };
     if (!loadHardware().some(s => s.enabled)) return;
+    if (corte) await printToStation('cash', Escpos.cashTicket(corte, { fiscal: st.fiscal, venue: st.settings?.venueName }));
     for (const numSerie of invoices) {
       const invoice = (st.invoices || []).find(i => i.numSerie === numSerie);
       if (invoice) await printToStation('cash', Escpos.saleReceipt({ ...ctx, invoice }));
@@ -259,39 +272,99 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function applyAction(action) {
     const res = await room.fetch(new Request(`http://local/api/action?shop=${config.shop}`, { method: 'POST', body: JSON.stringify(action) }));
     const body = await res.json();
-    if (res.ok) afterChange({ action, invoices: body.invoices || [] }).catch(e => log('Tras el cambio:', e.message));
+    if (res.ok && !body.repetido) afterChange({ action, invoices: body.invoices || [], corte: body.corte }).catch(e => log('Tras el cambio:', e.message));
     return { res, body };
   }
 
   // --- Sincronización con la nube ---------------------------------------------
-  // Primera conexión: el local continúa donde lo dejó la nube (carta, mesas,
-  // pedidos abiertos, numeración y huella de las facturas).
-  async function adoptCloud(base, q, headers) {
-    const r = await cloudFetch(`${base}/api/hub/adopt?${q}`, { method: 'POST', headers, signal: AbortSignal.timeout(15000) });
+  // El libro de ventas de la nube, entero. Una nube sin cortes de caja (404) no tiene.
+  async function downloadLedger(hub) {
+    const values = {};
+    for (let after = ''; ;) {
+      const r = await hub('GET', 'libro', null, `&despues=${encodeURIComponent(after)}`);
+      if (r.status === 404) return {};
+      if (!r.ok) throw new Error(`nube ${r.status}: ${(await r.json().catch(() => ({}))).error || 'no se pudieron leer las ventas'}`);
+      const page = await r.json();
+      Object.assign(values, page.claves);
+      if (!page.sigue) return values;
+      after = page.sigue;
+    }
+  }
+  // Primera conexión: el local continúa donde lo dejó la nube (carta, mesas, pedidos
+  // abiertos, ventas, cortes de caja, numeración y huella de las facturas). Las ventas se
+  // bajan antes del alta: si se corta a medias, en la nube no ha cambiado nada.
+  async function adoptCloud(hub) {
+    const sales = await downloadLedger(hub);
+    const r = await hub('POST', 'adopt');
     if (!r.ok) throw new Error(`nube ${r.status}: ${(await r.json().catch(() => ({}))).error || 'no se pudo dar de alta el servidor local'}`);
     const { state: cloudState, invoices = [] } = await r.json();
-    const local = room.state;
-    if (local.vfLast && cloudState.vfLast && local.vfLast.huella !== cloudState.vfLast.huella) {
-      throw new Error('la nube y este servidor ya tienen facturas distintas; contacta con soporte antes de seguir');
-    }
-    if (!(local.vfLast && cloudState.vfLast)) {
+    await room.exclusive(async () => {
+      const local = room.state;
+      if (local.vfLast && cloudState.vfLast && local.vfLast.huella !== cloudState.vfLast.huella) {
+        throw new Error('la nube y este servidor ya tienen facturas distintas; contacta con soporte antes de seguir');
+      }
+      if (local.vfLast && cloudState.vfLast) return;
       // Una copia de cada lado tal como estaba, por si hay que recuperar algo a mano.
       await storage.put('__alta', { at: Date.now(), local, nube: cloudState });
       const seed = seedOf(perfil) || {};
-      const merged = joinStates(local, cloudState, (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2));
-      fillState(merged, perfil, isDemo);
-      room.state = merged;
+      const rank = (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2);
+      const merged = await room.caja.adopt(sales, cloudState, (mine, cloud) => { const state = joinStates(mine, cloud, rank); fillState(state, perfil, isDemo); return state; });
       const entries = { state: merged };
       for (const inv of invoices) entries[`inv:${inv.numSerie}`] = inv;
       await storage.put(entries);
       for (const o of merged.orders) printed.add(o.id); // lo que ya estaba en cocina no se reimprime
       await storage.put('__printed', [...printed].slice(-500));
       room.broadcast();
-      log(`Alta en la nube: ${merged.orders.length} pedidos abiertos y ${invoices.length} facturas importadas.`);
-    }
+      log(`Alta en la nube: ${merged.orders.length} pedidos abiertos, ${merged.libro.cobros} cobros y ${invoices.length} facturas.`);
+    });
     await storage.put('__adopted', Date.now());
     status.version++;
   }
+
+  // Sube los días y los cortes que la nube no tiene, de poco en poco para no retrasar los
+  // pedidos QR. Va antes que el estado, que lleva los totales con los que la web se compara.
+  const LEDGER_CHARS = 4e5;
+  async function pushLedger(hub) {
+    if ((!ledger.compare && !ledger.pending.size) || Date.now() < ledger.waitUntil) return;
+    const sent = [];
+    try {
+      if (ledger.compare) {
+        const r = await hub('POST', 'libro', { indice: room.caja.indexOf() });
+        ledger.old = r.status === 404; // la web publicada es anterior a los cortes de caja
+        if (ledger.old) { ledger.waitUntil = Date.now() + 10 * 60000; return; }
+        if (!r.ok) throw new Error(`nube ${r.status}`);
+        for (const key of (await r.json()).faltan || []) ledger.pending.add(key);
+        ledger.compare = false;
+      }
+      const values = {};
+      for (let size = 0, keys = [...ledger.pending].sort().reverse(); keys.length && size < LEDGER_CHARS && sent.length < 60;) {
+        const key = keys.shift(), value = await storage.get(key);
+        ledger.pending.delete(key); // si cambia mientras se sube, vuelve a quedar pendiente
+        if (value) { values[key] = value; sent.push(key); size += JSON.stringify(value).length; }
+      }
+      if (!sent.length) return;
+      const r = await hub('PUT', 'libro', { claves: values });
+      if (!r.ok) throw new Error(`nube ${r.status}`);
+      ledger.error = '';
+      await checkLedger((await r.json()).libro);
+    } catch (error) {
+      for (const key of sent) ledger.pending.add(key);
+      Object.assign(ledger, { error: error.message, waitUntil: Date.now() + 60000 });
+    }
+  }
+  // La nube responde con sus totales: si con todo subido no coinciden, se compara día a día.
+  async function checkLedger(theirs) {
+    if (!theirs) return;
+    const mine = room.caja.totals(), same = ['cobros', 'total', 'cortes'].every(k => mine[k] === theirs[k]);
+    if (JSON.stringify(status.ledger) !== JSON.stringify(theirs)) { status.ledger = theirs; await storage.put('__nube', theirs); }
+    if (!same && !ledger.pending.size && Date.now() > ledger.compareAt) Object.assign(ledger, { compare: true, compareAt: Date.now() + 3600000 });
+  }
+  // Lo que ve la pantalla de ventas en el local: si la web ya lo tiene todo.
+  room.caja.cloud = () => {
+    if (!config.cloudUrl || !config.hubSecret) return { nube: false };
+    const mine = room.caja.totals(), theirs = status.ledger;
+    return { nube: true, conectada: status.cloud.online, visto: status.cloud.lastSyncAt, webAntigua: ledger.old, error: ledger.error, ...(theirs && !ledger.old ? { faltan: mine.cobros - theirs.cobros, importe: (mine.total - theirs.total) / 100, cortes: mine.cortes - theirs.cortes } : {}) };
+  };
 
   let syncing = false;
   async function syncOnce() {
@@ -305,18 +378,21 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       const auth = cloud.username ? 'Basic ' + Buffer.from(`${safeDecode(cloud.username)}:${safeDecode(cloud.password)}`).toString('base64') : '';
       cloud.username = ''; cloud.password = '';
       const base = cloud.toString().replace(/\/$/, ''), q = `shop=${encodeURIComponent(config.shop)}`, headers = { 'x-kouzina-hub': config.hubSecret, 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) };
-      if (!(await storage.get('__adopted'))) await adoptCloud(base, q, headers);
-      const inboxRes = await cloudFetch(`${base}/api/hub/inbox?${q}`, { headers, signal: AbortSignal.timeout(8000) });
+      const hub = (method, route, body, more = '') => cloudFetch(`${base}/api/hub/${route}?${q}${more}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(route === 'inbox' ? 8000 : route === 'libro' ? 30000 : 15000) });
+      if (!(await storage.get('__adopted'))) await adoptCloud(hub);
+      const inboxRes = await hub('GET', 'inbox');
       if (!inboxRes.ok) throw new Error(`nube ${inboxRes.status}`);
       const { items = [] } = await inboxRes.json();
       const ack = [];
       for (const item of items) { const { res } = await applyAction(item.action); ack.push(item.id); if (!res.ok) log(`Acción de la nube rechazada (${item.action?.type})`); }
       status.cloud.pulled += items.length;
+      await pushLedger(hub);
       if (ack.length || status.pushedVersion !== status.version) {
         const version = status.version;
-        const put = await cloudFetch(`${base}/api/hub/snapshot?${q}`, { method: 'PUT', headers, body: JSON.stringify({ state: room.state, ack, hub: { version: VERSION, at: Date.now() } }), signal: AbortSignal.timeout(15000) });
-        if (!put.ok) throw new Error(`nube ${put.status}`);
+        const saved = await hub('PUT', 'snapshot', { state: room.state, ack, hub: { version: VERSION, at: Date.now() } });
+        if (!saved.ok) throw new Error(`nube ${saved.status}`);
         status.pushedVersion = version;
+        await checkLedger((await saved.json().catch(() => ({}))).libro);
       }
       Object.assign(status.cloud, { online: true, lastSyncAt: Date.now(), lastError: '' });
       // Vuelve internet: reanudar la remisión a la AEAT si hay cola.
@@ -338,6 +414,8 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     fillState(room.state, perfil, isDemo);
     await storage.put('state', room.state);
     await room.link?.load?.();
+    await room.caja.load();
+    ledger.compare = true;
     for (const o of room.state.orders || []) printed.add(o.id); // no se reimprime lo que ya estaba en cocina
     await storage.put('__printed', [...printed].slice(-500));
     delete config.anterior;

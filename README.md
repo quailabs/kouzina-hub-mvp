@@ -12,7 +12,8 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Modificadores simples, carrito y confirmación explícita del pedido.
 - Ventana de 45 segundos para cancelar pedidos nuevos.
 - Comandero de cocina con estados Nuevo / En preparación / Listo.
-- Caja en la misma pantalla: registro de efectivo o tarjeta cobrada en el TPV externo.
+- Caja en la misma pantalla: registro de efectivo o tarjeta cobrada en el TPV externo, entradas y salidas de dinero y corte de caja con recuento y tique.
+- Informes de ventas y de cortes de caja, con las mismas cifras en la web y en el ordenador del local. Ver [docs/CAJA.md](docs/CAJA.md).
 - Llamada al equipo desde la carta del cliente.
 - Edición Owner con disponibilidad de carta, inventario, caducidades y control de botellas.
 - Captura asistida de facturas/etiquetas con OCR visual mediante Cloudflare Workers AI (VLM con extracción de texto estructurada).
