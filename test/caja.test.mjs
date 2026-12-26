@@ -281,6 +281,8 @@ assert.equal(typeof workDay(undefined), 'string', 'un cobro sin hora no rompe na
   assert.deepEqual(joinSessions(a, b), { n:5, desde:40, fondo:80, movs:[{ id:'y', at:45 }, { id:'x', at:60 }], dias:['2026-12-25', '2026-12-26'], ultimo:{ clave:'corte:b', at:50 } });
   const fresh = { n:1, desde:99, fondo:null, movs:[], dias:[], ultimo:null }; assert.deepEqual(joinSessions(fresh, b), b); assert.deepEqual(joinSessions(a, null), a);
 }
+// ── Los avisos de «cuadra» y «falta» no toman el color de la marca: con una marca roja, todo parecería un error ──
+for (const [rule] of fs.readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8').matchAll(/\.is-(?:ok|warn|alert|review)\{[^}]*\}/g)) assert.doesNotMatch(rule, /--brand/, rule);
 clock = null;
 fs.rmSync(tmp, { recursive:true, force:true });
 console.log('Caja: cortes, libro de ventas e informes correctos.');
