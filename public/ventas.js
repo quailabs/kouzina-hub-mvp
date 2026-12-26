@@ -149,15 +149,18 @@
   const gapClass = n => (n === null || n === undefined ? '' : n === 0 ? 'is-ok' : n < 0 ? 'is-alert' : 'is-review');
   const gapPill = n => `<span class="management-status ${gapClass(n)}">${gapText(n)}</span>`;
 
-  // ¿Tienen lo mismo la web y el ordenador del local?
-  function syncNote(c) {
-    if (!c || c.tipo === 'web' || (c.tipo === 'local' && !c.nube)) return '';
+  // ¿Tienen lo mismo la web y el ordenador del local? En Informes se dice también si no están enlazados.
+  const LINK = 'Configuración › Hardware e impresoras › Conexión con la nube y AEAT';
+  function syncNote(c, unlinked = false) {
+    if (!c) return '';
+    if (c.tipo === 'web') return unlinked ? note(`<strong>Aquí salen los cobros hechos en la web.</strong> Si también cobras en el ordenador del local, enlázalo para verlos juntos. Se hace en ese ordenador: ${LINK}.`) : '';
+    if (c.tipo === 'local' && !c.nube) return unlinked ? note(`<strong>El ordenador del local no está enlazado con la web.</strong> Estas ventas y cortes solo se ven en el local. Se enlaza en ese ordenador: ${LINK}.`) : '';
     const missing = [c.faltan || c.importe ? `${plural(Math.abs(c.faltan), 'cobro', 'cobros')} (${money(Math.abs(c.importe))})` : '', c.cortes ? plural(Math.abs(c.cortes), 'corte de caja', 'cortes de caja') : ''].filter(Boolean).join(' y ');
     if (c.tipo === 'local') {
-      if (c.webAntigua) return note('<strong>La web todavía no guarda ventas ni cortes.</strong> Hay que publicar en ella la versión nueva. En este ordenador está todo.', true);
+      if (c.webAntigua) return note('<strong>La web todavía no guarda ventas ni cortes.</strong> Hay que publicar en ella la versión nueva. En el ordenador del local está todo.', true);
       if (missing) return note(`<strong>Falta por subir a la web:</strong> ${missing}. ${c.conectada ? 'Se está subiendo solo.' : 'Se subirá solo cuando vuelva internet.'}`, !c.conectada);
       if (!c.conectada) return note('<strong>Sin conexión con la web.</strong> Aquí está todo y se subirá solo cuando vuelva internet.');
-      return note(`✓ La web tiene lo mismo que este ordenador. Comprobado ${ago(c.visto)}.`, 'is-ok');
+      return note(`✓ La web tiene lo mismo que el ordenador del local. Comprobado ${ago(c.visto)}.`, 'is-ok');
     }
     if (c.sinCaja) return note('El ordenador del local lleva una versión sin cortes de caja. Actualízalo para ver aquí la caja y los cortes.', true);
     if (missing) return note(`<strong>Todavía no ha llegado del local:</strong> ${missing}. Último aviso del local: ${ago(c.visto)}. Llega solo en cuanto el local tenga internet.`, true);
@@ -380,7 +383,7 @@
   function paintClosings() {
     const el = $('#cajaCortes'); if (!el) return;
     const rows = closings();
-    paint($('#cajaCopia'), syncNote(box?.copia));
+    paint($('#cajaCopia'), syncNote(box?.copia, true));
     paint(el, `<h2>Cortes hechos</h2>${!box ? '<div class="empty-state">Leyendo los cortes…</div>' : !rows.length ? '<div class="empty-state"><strong>Todavía no hay ningún corte</strong>Haz el primero al cerrar el día: cuenta el efectivo y Kouzina te dice si cuadra.</div>' : `
       <div class="management-table-wrap"><table class="management-table caja-table"><thead><tr><th>N.º</th><th>Hecho</th><th class="is-wide">Por</th><th class="is-wide is-num">Cobros</th><th class="is-num">Total</th><th class="is-wide is-num">Efectivo</th><th class="is-wide is-num">Tarjeta</th><th>Efectivo contado</th><th></th></tr></thead><tbody>${rows.map(c => `<tr><td>${c.n}</td><td class="is-date">${shortDay(madrid(c.hasta).day)}<small>${hour(c.hasta)}</small></td><td class="is-wide">${esc(c.por || '')}</td><td class="is-wide is-num">${c.cobros}</td><td class="is-num"><strong>${money(c.total)}</strong></td><td class="is-wide is-num">${money(c.efectivo)}</td><td class="is-wide is-num">${money(c.tarjeta)}</td><td>${gapPill(c.descuadre)}</td><td class="row-actions"><button type="button" class="btn btn-small" data-action="caja-ver" data-clave="${esc(c.clave)}" aria-label="Ver el corte n.º ${c.n}">Ver</button></td></tr>`).join('')}</tbody></table></div>
       ${more ? '<button type="button" class="btn btn-small caja-more" data-action="caja-anteriores">Ver cortes anteriores</button>' : ''}`}`);
@@ -446,7 +449,7 @@
     range = range || preset('hoy');
     if ($('#ventasDatos', main)) return; // ya está: la pone al día refresh() cuando cambia algo
     main.innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Edición Owner · Informes</div><h1 class="page-title">Ventas</h1><p class="page-subtitle">Todo lo cobrado, en la web y en el local. Cada día va de 4:00 a 4:00, para que la noche cuente entera.</p></div><div class="head-actions"><button type="button" class="btn" data-action="caja-csv-ventas">Descargar para Excel</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Edición Owner · Informes</div><h1 class="page-title">Ventas</h1><p class="page-subtitle">Todo lo cobrado. Cada día va de 4:00 a 4:00, para que la noche cuente entera.</p></div><div class="head-actions"><button type="button" class="btn" data-action="caja-csv-ventas">Descargar para Excel</button></div></div>
       <div id="ventasFiltros" class="viz-filters"></div><div id="ventasCopia"></div><div id="ventasDatos"></div>`;
     paintFilters(); paintSales();
   }
@@ -464,7 +467,7 @@
   function paintSales() {
     const el = $('#ventasDatos'); if (!el) return;
     el.classList.remove('is-loading');
-    paint($('#ventasCopia'), syncNote(report?.copia)); // aparte: cambia cada minuto y no debe repintar las gráficas
+    paint($('#ventasCopia'), syncNote(report?.copia, true)); // aparte: cambia cada minuto y no debe repintar las gráficas
     paint(el, `${reportError ? note(`<strong>${esc(reportError)}</strong>${report ? ` Lo que ves es de las ${hour(report.at)}.` : ''}`, true) : ''}${report ? salesMarkup(report) : reportError ? '' : '<div class="empty-state">Sumando las ventas…</div>'}`);
   }
   function delta(r) {

@@ -41,6 +41,7 @@ Por día, hora, forma de pago, origen (sala, carta QR o recogida), producto, cat
 
 - El local sube cada cobro y cada corte en unos segundos. Sin internet lo guarda y lo sube al volver.
 - Los dos lados comparan sus totales. La web dice «Cuadra con el ordenador del local» o cuántos cobros y euros faltan por llegar, y avisa si el local lleva más de 10 minutos sin dar señales.
+- Para eso el ordenador del local tiene que estar enlazado con la web ([cómo se enlaza](../bridge/README.md#enlazar-con-la-nube)): arriba a la derecha pone «Servidor local · nube ✓». Sin enlazar, cada lado enseña solo sus cobros, y lo dice en Informes.
 - Un restaurante sin Kouzina Local hace la caja y los cortes en la web.
 - Las ventas y los cortes solo se copian si la web publicada es la 2.2 o posterior. Con una anterior, el local avisa y lo guarda todo; al publicarla sube lo que falte.
 
