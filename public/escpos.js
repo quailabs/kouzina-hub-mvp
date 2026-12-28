@@ -228,6 +228,30 @@
       total:null
     };
   }
+  // Aviso a cocina de que algo que ya salió impreso no se prepara (lo canceló el cliente o el equipo).
+  function cancelTicketBytes(voided, { tables } = {}) {
+    const takeaway = !voided.tableId || voided.tableId === 'Para recoger';
+    return {
+      header:'ANULADO',
+      subheader:[takeaway ? '' : areaOf(tables, voided.tableId), stamp(voided.at), `Comanda ${voided.comandas.map(c => String(c.id).slice(-6).toUpperCase()).join(', ')}`, voided.por === 'cliente' ? 'Lo ha cancelado el cliente' : ''].filter(Boolean),
+      title:takeaway ? 'LLEVAR' : voided.tableId,
+      note:'NO PREPARAR',
+      bigLines:true,
+      lines:voided.comandas.flatMap(c => c.items.map(i => `${i.qty}x ${i.name}`)),
+      total:null
+    };
+  }
+  // De lo anulado, lo que ya había salido impreso y todavía no se ha avisado. «printed» guarda
+  // las comandas impresas; se marca aquí, así que cada aviso sale una sola vez.
+  function takeCancelled(voids, printed) {
+    const out = [];
+    for (const v of [...(voids || [])].reverse()) {
+      const comandas = (v.comandas || []).filter(c => printed.has(c.id) && !printed.has(`anulada:${c.id}`));
+      for (const c of comandas) printed.add(`anulada:${c.id}`);
+      if (comandas.length) out.push({ ...v, comandas });
+    }
+    return out;
+  }
   function accountReceiptBytes(tableId, orders, total, tradeName) {
     return {
       header: tradeName || 'Kouzina Hub',
@@ -343,5 +367,5 @@
     return order.status === 'preparing' || (order.status === 'new' && order.source === 'qr');
   }
 
-  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, rowLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, accountReceiptBytes, invoiceTicket, saleReceipt, cashTicket, orderNeedsKitchenTicket, money };
+  return { CODEPAGES, foldAscii, encodeText, selectCodepage, buildTicketBytes, qrBytes, logoBytes, tableLines, rowLines, vatLines, footerLines, DEFAULT_SALE_FOOTER, DEFAULT_ACCOUNT_FOOTER, drawerKickBytes, kitchenTicketBytes, cancelTicketBytes, takeCancelled, accountReceiptBytes, invoiceTicket, saleReceipt, cashTicket, orderNeedsKitchenTicket, money };
 });

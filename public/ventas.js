@@ -51,15 +51,16 @@
     return `${date(from, { day:'numeric', month:'short' })} – ${date(to, { day:'numeric', month:'short', ...year })}`;
   }
 
-  // ── Importes escritos a mano: «12,50», «1.234,50» o «12.50». null = vacío, NaN = no vale ──
-  function parseMoney(value) {
+  // ── Números escritos a mano: «12,50», «1.234,50», «12.50» o «12,50 €». null = vacío, NaN = no vale ──
+  function parseNumber(value, decimals = 6) {
     let t = String(value ?? '').replace(/[\s€]/g, '');
     if (!t) return null;
     if (t.includes(',') && t.includes('.')) t = t.lastIndexOf(',') > t.lastIndexOf('.') ? t.replace(/\./g, '').replace(',', '.') : t.replace(/,/g, '');
     else if (t.includes(',')) t = t.replace(',', '.');
-    else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
-    return /^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t) ? Number(t) : NaN;
+    else if (/^[1-9]\d{0,2}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+    return /^(\d+\.?\d*|\.\d+)$/.test(t) && (t.split('.')[1] || '').length <= decimals ? Number(t) : NaN;
   }
+  const parseMoney = value => parseNumber(value, 2);
   const plain = n => Number(n || 0).toFixed(2).replace('.', ',');
 
   // ── Servidor ──
@@ -511,7 +512,7 @@
     const list = payments.cobros, voids = payments.anulados, limit = open.day ? list.length : 15;
     return `<section class="panel management-section"><h2>Cobros del día</h2>${list.slice(0, limit).map(p => paidRow(p, r.desde)).join('')}
       ${list.length > 15 ? `<button type="button" class="btn btn-small caja-more" data-action="caja-dia-todos">${open.day ? 'Ver menos' : `Ver los ${list.length}`}</button>` : ''}
-      ${voids.length ? `<h3 class="caja-sub">Pedidos cancelados</h3>${voids.map(v => `<div class="detail-row is-off"><span>${hour(v.at)} · <b>${esc(v.tableId)}</b><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong>${money(v.total)}</strong></div>`).join('')}` : ''}</section>`;
+      ${voids.length ? `<h3 class="caja-sub">Pedidos cancelados</h3>${voids.map(v => `<div class="detail-row is-off"><span>${hour(v.at)} · <b>${esc(v.tableId)}</b>${v.por === 'cliente' ? ' · por el cliente' : ''}<small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong>${money(v.total)}</strong></div>`).join('')}` : ''}</section>`;
   }
   const closingsPanel = r => (r.cortes.length ? `<section class="panel"><h2>Cortes de caja</h2>${r.cortes.slice(0, open.cuts ? undefined : 7).map(c => `<div class="detail-row"><span>N.º ${c.n} · ${stamp(c.hasta)}${c.por ? ` · ${esc(c.por)}` : ''} ${gapPill(c.descuadre)} <button type="button" class="btn btn-small" data-action="caja-ver" data-clave="${esc(c.clave)}">Ver</button></span><strong>${money(c.total)}</strong></div>`).join('')}
     ${r.cortes.length > 7 ? `<button type="button" class="btn btn-small caja-more" data-action="caja-cortes-todos">${open.cuts ? 'Ver menos' : `Ver los ${r.cortes.length}`}</button>` : ''}</section>` : '');
@@ -608,5 +609,5 @@
     setInterval(() => { if (document.visibilityState === 'visible') refresh(true); }, 60000);
   }
   const findPaid = id => payments?.cobros.find(p => p.id === id) || null;
-  window.KouzinaVentas = { init, handle, refresh, boxBlock, renderSales, renderClosings, findPaid, workDay, dayStart };
+  window.KouzinaVentas = { init, handle, refresh, boxBlock, renderSales, renderClosings, findPaid, workDay, dayStart, parseNumber, parseMoney };
 })();

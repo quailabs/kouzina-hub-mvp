@@ -18,7 +18,7 @@ const MAX_MOVES = 500;
 const MAX_KEYS = 100;               // un Durable Object admite 128 claves por escritura
 const PAGE_CHARS = 1.5e6;
 const LATE_MS = 7 * 86400000;       // un cobro sin conexión conserva su hora hasta una semana
-const LEDGER_ACTIONS = new Set(['order.pay', 'order.pay.partial', 'table.account.close', 'table.cancel', 'invoice.fromPaid', 'cash.close']);
+const LEDGER_ACTIONS = new Set(['order.pay', 'order.pay.partial', 'table.account.close', 'table.cancel', 'order.cancel', 'invoice.fromPaid', 'cash.close']);
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers:{ 'content-type':'application/json; charset=utf-8', 'cache-control':'no-store' } });
 const cents = n => Math.round((Number(n) || 0) * 100);
@@ -242,7 +242,7 @@ export class Caja {
   }
 
   // --- Dentro de una acción ------------------------------------------------------
-  begin() { this.newPaid = []; this.newVoids = []; this.closing = null; }
+  begin() { this.newPaid = []; this.newVoids = []; this.closing = null; this.undo = null; }
   // Todo lo que hay que leer se lee antes: desde que la acción se aplica hasta que se guarda
   // no se espera a nada, y ningún otro cambio se puede colar en medio.
   async prepare(action, now) {
@@ -362,7 +362,7 @@ export class Caja {
     return { ...(closing ? { [closing.key]:closing.value } : {}), ...entries, ...extra, libro:this.book, ...(closing ? { cortes:this.closings } : {}) };
   }
   // No se ha podido guardar (disco lleno): el libro vuelve a como estaba.
-  rollback() { Object.assign(this, this.undo); }
+  rollback() { if (this.undo) Object.assign(this, this.undo); }
 
   // --- Consultas -------------------------------------------------------------------
   report() { const { state } = this.room; return salesReport({ menu:state.menu, rate:state.fiscal?.defaultVatRate ?? 10 }); }

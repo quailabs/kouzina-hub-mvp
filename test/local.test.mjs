@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { createLocalServer, createDiskStorage } from '../bridge/kouzina-local.mjs';
+import { createLocalServer, createDiskStorage, lanForPhones, routeAddress } from '../bridge/kouzina-local.mjs';
 import { RestaurantRoom } from '../src/worker.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'kz-local-'));
@@ -182,6 +182,42 @@ local2.server.close();
   const r4 = await fetch(`http://127.0.0.1:${local4.server.address().port}/api/loyalty/stamp?shop=el-rincon`, { method: 'POST', body: '{}' });
   assert.equal(r4.status, 502); assert.match((await r4.json()).error, /usuario y contraseña/);
   local4.server.close();
+}
+
+// 9) Impresora apagada: las pantallas dicen qué no ha salido, y se vuelve a imprimir una sola vez
+{
+  let on = true; const out = [];
+  const printNetwork = async (_host, _port, data) => { if (on) return out.push(data.toString('latin1')); throw Object.assign(new Error('apagada'), { sent: true }); };
+  const shop = await createLocalServer({ config: { shop: 'el-rincon', token: 'token-de-prueba-123', port: 0 }, dataDir: path.join(tmp, 'local5', 'el-rincon'), printNetwork, log: () => {} });
+  await new Promise(r => shop.server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${shop.server.address().port}`, post = async (p, body) => { const r = await fetch(url + p, { method: 'POST', body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const send = async action => { const r = await post('/api/action?shop=el-rincon', action); assert.equal(r.status, 200, JSON.stringify(r.body)); };
+  const pending = async () => (await (await fetch(`${url}/api/hub/info`)).json()).printer.pendientes.map(p => p.what);
+  shop.saveHardware([{ id: 'cash', enabled: true, connection: 'network', address: '127.0.0.1', port: '9100', codepage: 'cp858', width: 48, drawer: true }]);
+  const screen = new WebSocket(`${url.replace('http', 'ws')}/api/realtime?shop=el-rincon`), seen = []; screen.addEventListener('message', e => { const m = JSON.parse(e.data); if (m.type === 'impresora') seen.push(m); }); await until(() => screen.readyState === 1);
+  await send({ type: 'settings.update', patch: { instantPaymentAll: false } });
+  const order = (id, tableId, source = 'staff') => ({ type: 'order.create', order: { id, tableId, source, status: 'preparing', total: 3, items: [{ itemId: 'x', name: 'Churros', qty: 3, lineTotal: 3 }] } });
+
+  // Encendida: comanda del cliente y, si la cancela, el aviso a cocina
+  await send(order('i-1', 'M1', 'qr')); assert.ok(await until(() => out.length === 1)); await send({ type: 'order.cancel', id: 'i-1' });
+  assert.ok(await until(() => out.length === 2)); assert.match(out[1], /ANULADO[\s\S]*M1[\s\S]*NO PREPARAR[\s\S]*3x Churros/); assert.deepEqual(await pending(), []);
+
+  on = false; await send(order('i-2', 'M2'));
+  assert.ok(await until(() => seen.length === 1)); assert.match(seen[0].aviso, /Sin imprimir: comanda de M2/); assert.equal(seen[0].printer.pendientes.length, 1);
+  await send({ type: 'order.pay', id: 'i-2', method: 'Efectivo' }); assert.ok(await until(() => seen.length === 3)); assert.match(seen[1].aviso, /cajón/);
+  assert.deepEqual(await pending(), ['comanda de M2 (quizá a medias)', 'tique de M2 (quizá a medias)'], 'el cajón no se guarda para luego');
+  let r = await post('/api/hub/print-again', {}); assert.equal(r.status, 502); assert.equal(r.body.printer.pendientes.length, 2, 'si sigue apagada no se pierde nada');
+  on = true; const printedBefore = out.length; await Promise.all([post('/api/hub/print-again', {}), post('/api/hub/print-again', {})]);
+  assert.equal(out.length, printedBefore + 2, 'dos aparatos a la vez no lo sacan repetido'); assert.match(out.at(-2), /MARCHAR YA/); assert.deepEqual(await pending(), []); assert.deepEqual(seen.at(-1).printer.pendientes, []);
+  on = false; await send(order('i-3', 'M3')); assert.ok(await until(async () => (await pending()).length === 1)); r = await post('/api/hub/print-again', { descartar: true }); assert.equal(r.status, 200); assert.deepEqual(await pending(), []);
+  screen.close(); shop.server.closeAllConnections(); shop.server.close();
+}
+// ── 10. La dirección para los móviles: con varias redes, la del router va la primera ──
+{
+  const all = ['172.17.0.1', '192.168.123.250', '192.168.1.26'];
+  assert.deepEqual(await lanForPhones(all, '192.168.1.26'), ['192.168.1.26', '172.17.0.1', '192.168.123.250']);
+  assert.deepEqual(await lanForPhones(all, ''), all, 'sin router se quedan como están');
+  const main = await routeAddress(); assert.ok(main === '' || Object.values(os.networkInterfaces()).flat().some(i => i.address === main), main);
 }
 printer.close();
 fs.rmSync(tmp, { recursive: true, force: true });

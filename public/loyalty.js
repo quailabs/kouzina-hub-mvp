@@ -40,7 +40,6 @@
   // Enlace público para los clientes: no pasa por el login del equipo ni por la contraseña de staging.
   const publicCardUrl = () => { const u = new URL('/tarjeta', ctx.base()); u.searchParams.set('shop', ctx.shop); return u.toString(); };
   const fmt = at => new Date(at).toLocaleString('es-ES', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' }).replace(',', ' ·');
-  const qrImg = (text, size = 220) => `https://api.qrserver.com/v1/create-qr-code/?size=${size}x${size}&margin=6&data=${encodeURIComponent(text)}`;
   const cupSvg = (color) => `<svg viewBox="0 0 40 40" aria-hidden="true"><path d="M9 15h18v9a8 8 0 0 1-8 8h-2a8 8 0 0 1-8-8z" fill="${color}"/><path d="M27 17h2.5a4 4 0 0 1 0 8H26" fill="none" stroke="${color}" stroke-width="2.6"/><path d="M14 6c-1.6 2 1.6 3.2 0 5.5M19.5 5c-1.6 2 1.6 3.2 0 5.5" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round"/><path d="M7 34h24" stroke="${color}" stroke-width="2.4" stroke-linecap="round"/></svg>`;
 
   // ───────────── tarjeta larga (HTML) ─────────────
@@ -58,7 +57,7 @@
       <header class="loy-card-head">${emblemSrc(cfg) ? `<img class="loy-card-emblem" src="${esc(emblemSrc(cfg))}" alt="">` : ''}<div><small>${esc(cfg.programName)}</small><strong>${esc(cfg.businessName || brand()?.businessName || ctx.shop)}</strong></div><div class="loy-count"><small>${esc(cfg.stampLabel)}</small><strong>${card.stamps} / ${n}</strong></div></header>
       <div class="loy-stamps" style="--cols:${n > 12 ? 4 : n > 6 ? 2 : 2}">${stamps}</div>
       ${full ? `<div class="loy-reward">🎉 Tienes ${card.rewardsAvailable > 1 ? card.rewardsAvailable + ' premios' : 'premio'}: <strong>${esc(cfg.reward)}</strong>. Enséñala al pagar.</div>` : `<div class="loy-reward is-muted">Con ${n} ${esc(cfg.stampLabel.toLowerCase())}: <strong>${esc(cfg.reward)}</strong></div>`}
-      <footer class="loy-card-foot"><div><small>Cliente</small><strong>${esc(card.name || 'Cliente')}</strong></div>${preview ? '<div class="loy-qr loy-qr-fake">QR</div>' : `<div class="loy-qr"><img src="${qrImg(card.serial, 180)}" alt="Código ${esc(card.serial)}"><span>${esc(card.serial)}</span></div>`}</footer>
+      <footer class="loy-card-foot"><div><small>Cliente</small><strong>${esc(card.name || 'Cliente')}</strong></div>${preview ? '<div class="loy-qr loy-qr-fake">QR</div>' : `<div class="loy-qr"><img src="${window.KouzinaQr.src(card.serial)}" alt="Código ${esc(card.serial)}"><span>${esc(card.serial)}</span></div>`}</footer>
     </article>`;
   }
 
@@ -357,7 +356,7 @@
       else if (a === 'loy-members') { members = (await call('members')).members; L.renderMarketing(main); }
       else if (a === 'loy-qr') {
         const u = publicCardUrl();
-        ctx.showModal(`<div class="modal-head"><div><h2>QR · Tarjeta de fidelidad</h2><p>Ponlo en la barra, en las mesas o en el tique.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qrImg(u.toString(), 360)}" alt="QR para apuntarse"></div><div><p class="panel-intro"><strong>¡Pide tu tarjeta de ${esc(cfgOf().stampsRequired)} sellos!</strong> Escanea y guárdala en tu móvil. No hace falta dar ningún dato.</p><div class="qr-url">${esc(u.toString())}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(u.toString())}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
+        ctx.showModal(`<div class="modal-head"><div><h2>QR · Tarjeta de fidelidad</h2><p>Ponlo en la barra, en las mesas o en el tique.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${window.KouzinaQr.src(u)}" alt="QR para apuntarse"></div><div><p class="panel-intro"><strong>¡Pide tu tarjeta de ${esc(cfgOf().stampsRequired)} sellos!</strong> Escanea y guárdala en tu móvil. No hace falta dar ningún dato.</p><div class="qr-url">${esc(u.toString())}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(u.toString())}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
       }
     } catch (e) { ctx.toast(e.message, true); btn.disabled = false; }
     return true;

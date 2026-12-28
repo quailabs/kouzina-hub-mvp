@@ -34,7 +34,7 @@
     loading = false;
     if (was !== enabled() || before !== JSON.stringify(data) || (error && ctx.currentView() === 'reservas')) ctx.repaint(was !== enabled());
   }
-  async function loadConfig() { try { config = await call('/config'); } catch (e) { config = { error:e.message }; } if (ctx.currentView() === 'reservas-config') renderConfig($('#main')); }
+  async function loadConfig() { try { config = await call('/config'); } catch (e) { config = { error:e.message }; } renderConfig($('#main')); }
 
   // ── Fechas ──
   const today = () => data?.today || new Intl.DateTimeFormat('en-CA', { timeZone:'Europe/Madrid' }).format(new Date());
@@ -160,7 +160,14 @@
 
   // ── Configuración ──
   function keepDraft() { if ($('#lkUrl')) draft = Object.fromEntries(['lkUrl', 'lkKey', 'lkEmail', 'lkPass', 'lkApp', 'lkPin'].map(id => [id, $(`#${id}`)?.value ?? ''])); }
+  // Se llama también cuando llega una respuesta del servidor: para entonces la persona puede estar en
+  // otra pantalla, y al pintar se borran las pestañas de Configuración.
   function renderConfig(main) {
+    if (ctx.currentView() !== 'reservas-config') return;
+    paintConfig(main);
+    ctx.subnav();
+  }
+  function paintConfig(main) {
     if (!config) { config = { loading:true }; loadConfig(); }
     const c = config, d = draft || {};
     const head = '<div class="page-head"><div><div class="page-kicker">Configuración</div><h1 class="page-title">Reservas e inventario</h1><p class="page-subtitle">Conecta Kouzina con tu proyecto de Lovable: las reservas aparecen en el Salón y cada venta descuenta el stock de allí.</p></div></div>';
@@ -217,7 +224,7 @@
     else if (a === 'res-seat-now' && r) { if (await act({ op:'seat', id:r.id, tableId:btn.dataset.tableId }, `${r.customer_name}, mesa ${btn.dataset.tableId}`)) { ctx.closeModal(); ctx.openTable(btn.dataset.tableId); } }
     else if (a === 'res-table') ctx.openTable(btn.dataset.tableId);
     else if (a === 'res-pin') { localStorage.setItem(pinKey(), ($('#resPin')?.value || '').replace(/\D/g, '')); await load(); if (needPin) ctx.toast('Ese PIN no es correcto', true); config = null; ctx.repaint(true); }
-    else if (a === 'res-dismiss') { try { const out = await call('/retry', { discard:true }); if (config) config = out; await load(); ctx.repaint(); if (ctx.currentView() === 'reservas-config') renderConfig($('#main')); } catch (e) { ctx.toast(e.message, true); } }
+    else if (a === 'res-dismiss') { try { const out = await call('/retry', { discard:true }); if (config) config = out; await load(); ctx.repaint(); renderConfig($('#main')); } catch (e) { ctx.toast(e.message, true); } }
     else if (a === 'res-config-reload') { config = null; renderConfig($('#main')); }
     else if (a === 'res-connect') await configCall('/config', { url:$('#lkUrl').value, key:$('#lkKey').value, email:$('#lkEmail').value, password:$('#lkPass').value, appUrl:$('#lkApp').value, ...($('#lkPin').value ? { pin:$('#lkPin').value } : {}) }, 'Conectado con Lovable');
     else if (a === 'res-disconnect') { if (Date.now() - armed > 4000) { armed = Date.now(); btn.textContent = 'Pulsa otra vez para desconectar'; } else { armed = 0; await configCall('/config', { clear:true }, 'Desconectado. Las reservas siguen en Lovable.'); } }
