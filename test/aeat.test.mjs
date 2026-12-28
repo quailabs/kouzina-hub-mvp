@@ -81,4 +81,18 @@ const room2 = new RestaurantRoom({ ...ctx, storage:{ ...ctx.storage } }, {}); aw
 room2.state.vfQueue = ['X']; const r = await room2.submitPending();
 assert.match(r.error, /Certificado/);
 
+// 5) Y no lo repite sin parar: cada aviso repinta todas las pantallas del local y dejaban de responder
+const rings = async (target, minutes) => { let n = 0; const end = Date.now() + minutes * 60000, real = Date.now; try { while (alarmAt !== null && alarmAt <= end && n < 50) { const at = alarmAt; alarmAt = null; Date.now = () => Math.max(at, real()); n++; await target.alarm(); } } finally { Date.now = real; } return n; };
+let told = 0; const room3 = new RestaurantRoom(ctx, {}); await room3.ready;
+room3.broadcast = () => { told++; }; room3.state.vfQueue = ['X']; room3.state.vfFlow = { waitSeconds:60, nextAt:0, lastSentAt:0, lastError:'', paused:false, attempts:0 }; alarmAt = null;
+await room3.scheduleSubmission(); assert.ok(alarmAt <= Date.now() + 50, 'lo mira enseguida, para poder explicarlo');
+assert.equal(await rings(room3, 0), 1); assert.match(room3.state.vfFlow.lastError, /Certificado/); assert.ok(alarmAt > Date.now() + 9 * 60000);
+assert.equal(await rings(room3, 60), 6, 'una vez cada diez minutos'); assert.equal(told, 1, 'solo avisa la primera vez');
+// En cuanto se pone el certificado, se envía sin esperar.
+room3.env = env; room3.state.vfFlow.nextAt = 0; await room3.scheduleSubmission(); assert.ok(alarmAt <= Date.now() + 50);
+
+// 6) Con más de 1000 registros en cola y sin internet, también espera entre intentos
+reply = new Error('connect ETIMEDOUT'); room3.state.vfQueue = Array.from({ length:1200 }, () => n1); room3.state.vfFlow.attempts = 0;
+const before = sent.length; assert.equal(await rings(room3, 0), 1); assert.equal(sent.length, before + 1); assert.ok(alarmAt > Date.now() + 50000);
+
 console.log('aeat: todas las pruebas OK');

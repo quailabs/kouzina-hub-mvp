@@ -1,0 +1,86 @@
+// Carta impresa de Los Portales (diciembre de 2026). Precios con IVA.
+// Los alérgenos son los que lleva la carta impresa. Los productos sin línea «!» no los
+// tenían y salen en la app como «por verificar» hasta que el restaurante los revise.
+
+# ☀️ Desayunos
+Ibérico | 4,00 | Café y tostada de jamón, tomate y AOVE
+! Gluten, frutos secos
++ Café solo | 0,00
++ Café cortado | 0,00
++ Café con leche | 0,00
++ Leche deslactosada | 0,00
++ Bebida de soja | 0,00
++ Bebida de almendra | 0,00
++ Pan sin gluten | 1,00
+Americano | 3,50 | Café, tostada de mantequilla y mermelada y zumo de naranja
+! Gluten, lácteos
++ Café solo | 0,00
++ Café cortado | 0,00
++ Café con leche | 0,00
++ Leche deslactosada | 0,00
++ Bebida de soja | 0,00
++ Bebida de almendra | 0,00
++ Pan sin gluten | 1,00
+Ración de frutas con yogurt | 4,00 | Frutas frescas de temporada con yogurt y miel natural
+! Lácteos
+
+# 🍞 Tostas
+Tostada de mantequilla y mermelada | 1,30
+! Gluten, lácteos, frutos secos
++ Pan sin gluten | 1,00
+Tostada de Iberitos (paté) | 1,50
+! Gluten, frutos secos
++ Pan sin gluten | 1,00
+Tostada de tomate rallado y AOVE | 1,50
+! Gluten, frutos secos
++ Pan sin gluten | 1,00
+Tostada Parisina | 1,80 | Tomate rallado, AOVE, jamón york y queso mozzarella
+! Gluten, lácteos, frutos secos
++ Pan sin gluten | 1,00
+Tostada de jamón serrano | 1,90 | Tomate rallado, AOVE y jamón serrano
+! Gluten, frutos secos
++ Pan sin gluten | 1,00
+Tostada de bacon y queso | 1,90 | Tomate rallado, AOVE, bacon y queso mozzarella
+! Gluten, lácteos, frutos secos
++ Pan sin gluten | 1,00
+Huevo frito (unidad) | 0,80
+! Huevo
+
+# ☕ Bebidas
+Café solo | 1,40
+Café cortado | 1,40
+! Lácteos
++ Leche deslactosada | 0,00
++ Bebida de soja | 0,00
++ Bebida de almendra | 0,00
+Café con leche | 1,40
+! Lácteos
++ Leche deslactosada | 0,00
++ Bebida de soja | 0,00
++ Bebida de almendra | 0,00
+Infusión de manzanilla | 1,40
+Té verde | 1,40
+Infusión de frutos rojos | 1,40
+Té de Pakistán | 1,40
+Zumo de naranja natural | 2,00
+Cola Cao en leche | 2,20
+
+# 🍰 Por la tarde
+Taza de chocolate caliente | 2,20
+! Lácteos
+Bizcocho casero | 3,50
+! Gluten, huevo, frutos secos
+Churro (pieza) | 0,30
+! Gluten
+Crepa de chocolate | 4,00
+! Gluten, huevo, lácteos, frutos secos
+Crepa de fresa | 4,00
+! Gluten, huevo, lácteos, frutos secos
+Crepa de durazno | 4,00
+! Gluten, huevo, lácteos, frutos secos
+Dona | 1,50
+! Gluten, huevo, lácteos
+Napolitana | 1,50
+! Gluten, huevo, lácteos
+Flan de la casa | 2,00
+! Lácteos

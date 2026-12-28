@@ -214,7 +214,7 @@ assert.equal(typeof workDay(undefined), 'string', 'un cobro sin hora no rompe na
   // El mismo cobro enviado dos veces, porque la primera respuesta se perdió, cuenta una vez. Otro cobro de esa cuenta no entra.
   const again = { id:await t.order('M4', { tostada:1 }), method:CASH, op:'cobro-1' }; await t.act('order.pay', again);
   assert.equal((await t.act('order.pay', { ...again, offline:true, at:Date.now() })).repetido, true);
-  assert.match(await t.fail('order.pay', { ...again, op:'cobro-2', offline:true, at:Date.now() }), /not found/);
+  assert.match(await t.fail('order.pay', { ...again, op:'cobro-2', offline:true, at:Date.now() }), /ya no está abierta/);
   assert.deepEqual([(await t.caja()).ventas.cobros, t.room.state.libro.cobros], [1, 4]);
 }
 

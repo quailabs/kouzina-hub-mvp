@@ -104,7 +104,7 @@ function control(f, v) {
   if (f.tipo === 'clave') return `<input type="password" autocomplete="new-password" ${id} placeholder="${v ? 'Guardada. Escribe otra para cambiarla' : ''}">`;
   if (f.tipo === 'maquinas') return `<div class="checks" ${id}>${all.maquinas.map(m => `<label><input type="checkbox" id="maq-${m.id}" value="${m.id}" ${(v || []).includes(m.id) ? 'checked' : ''}>${esc(m.nombre)}</label>`).join('')}</div>`;
   if (f.tipo === 'mesas') return `<div ${id}>${(v || []).map((z, i) => zoneRow(z, i)).join('')}<div class="row"><button class="link" data-do="zone-add">Añadir zona</button><small>${now.mesas} mesas en total</small></div></div>`;
-  if (f.tipo === 'carta') { const items = now.carta.split('\n').filter(l => l && !/^[#+*]/.test(l)).length; return `<div class="row" ${id}><span>${items} productos en ${(now.carta.match(/^#/gm) || []).length} categorías</span><button class="btn" data-do="menu">Ver y cambiar la carta</button></div>`; }
+  if (f.tipo === 'carta') { const items = now.carta.split('\n').filter(l => l && !/^[#+*!]/.test(l)).length; return `<div class="row" ${id}><span>${items} productos en ${(now.carta.match(/^#/gm) || []).length} categorías</span><button class="btn" data-do="menu">Ver y cambiar la carta</button></div>`; }
   if (f.tipo === 'imagen') return `<div class="row" ${id}>${v ? `<img class="thumb" src="${imageUrl(now.nivel, now.id, f.clave)}" alt="${esc(f.nombre)}">` : ''}<label class="btn" style="font-weight:600">${v ? 'Cambiar imagen' : 'Elegir imagen'}<input type="file" accept="image/*" data-image="${f.clave}" hidden></label>${f.clave === 'marca.icono' && now.nivel === 'cliente' ? '<button class="link" data-do="initials">Hacer uno con las iniciales</button>' : ''}</div>`;
   return `<input type="text" ${id} value="${esc(v ?? '')}" placeholder="${esc(hint)}">`;
 }
@@ -250,7 +250,7 @@ function newDialog(kind) {
   { label:client ? 'Crear cliente' : 'Crear tipo', run:async data => { const { id } = await call(`nivel/${kind}`, 'POST', Object.fromEntries(data)); await refresh(); await openLevel(`${kind}/${id}`); } });
 }
 function menuDialog() {
-  dialog(`<h2>Carta de ${esc(now.titulo)}</h2><p>Una línea por producto: nombre | precio | descripción. «#» abre una categoría, «+» añade un extra al producto de arriba y «*» un plato del menú, con sus opciones separadas por «;».</p><textarea name="carta" aria-label="Carta" spellcheck="false">${esc(now.carta)}</textarea>`,
+  dialog(`<h2>Carta de ${esc(now.titulo)}</h2><p>Una línea por producto: nombre | precio | descripción. «#» abre una categoría, «+» añade un extra al producto de arriba y «*» un plato del menú, con sus opciones separadas por «;». «!» dice sus alérgenos, separados por comas, o «! ninguno».</p><textarea name="carta" aria-label="Carta" spellcheck="false">${esc(now.carta)}</textarea>`,
     { label:'Guardar la carta', run:async data => { now = await call(`carta/${levelPath()}`, 'PUT', String(data.get('carta'))); await refresh(); await repaint(); toast('Carta guardada.'); } });
 }
 

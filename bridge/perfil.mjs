@@ -39,14 +39,42 @@ export function seedOf(perfil) {
   };
 }
 
+const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+// La carta de muestra se cambia plato a plato: se van los que nadie ha tocado y entra la del
+// cliente. Lo que el local haya añadido o cambiado se queda y gana al plato con ese nombre.
+// Marcarlo como agotado no cuenta como tocarlo; ponerle foto, receta o alérgenos, sí.
+function swapSampleMenu(state, perfil, demoMenu) {
+  const face = ({ id, available, instantPayment, ...rest }) => JSON.stringify([id, ...Object.entries(rest).filter(([k, v]) => v !== '' && v != null && (k === 'allergens' || !Array.isArray(v) || v.length)).sort(([a], [z]) => (a < z ? -1 : 1))]);
+  const samples = [...demoMenu, ...perfil.cartaMuestra], linked = new Set([...(state.recipes || []), ...(state.inventory || [])].map(x => x.menuItemId).filter(Boolean));
+  const known = new Set(samples.flatMap(c => c.items.map(face)));
+  for (const item of perfil.carta.flatMap(c => c.items)) known.delete(face(item)); // un plato igual en las dos es del cliente
+  const isSample = item => !linked.has(item.id) && known.has(face(item));
+  if (!state.menu?.some(c => c.items?.some(isSample))) return false;
+  const sampleNames = new Set(samples.map(c => plain(c.name)));
+  let kept = state.menu.map(c => ({ ...c, items:(c.items || []).filter(i => !isSample(i)) })).filter(c => c.items.length || !sampleNames.has(plain(c.name)));
+  const mine = kept.flatMap(c => c.items), names = new Set(mine.map(i => plain(i.name)));
+  const taken = { items:new Set(mine.map(i => i.id)), cats:new Set(kept.map(c => c.id)) };
+  const free = (id, used) => { let out = id; for (let n = 2; used.has(out); n++) out = `${id}-${n}`; used.add(out); return out; };
+  const fresh = perfil.carta.map(c => {
+    const items = c.items.filter(i => !names.has(plain(i.name))).map(i => ({ ...structuredClone(i), id:free(i.id, taken.items) })), own = kept.find(x => plain(x.name) === plain(c.name));
+    if (!own) return { ...c, id:free(c.id, taken.cats), items };
+    kept = kept.filter(x => x !== own);
+    return { ...own, items:[...items, ...own.items] };
+  }).filter(c => c.items.length);
+  state.menu = [...fresh, ...kept];
+  return true;
+}
+
 // En un local que ya funciona solo se pone el nombre, se rellena lo que esté vacío y se
-// cambia lo que siga siendo de la demostración (El Rincón) por lo del cliente.
+// cambia lo que siga siendo de la demostración (El Rincón) o de muestra por lo del cliente.
 //   isDemo(clave, valor) → si la carta, las mesas o el inventario siguen sin tocar (src/demo.js)
-export function fillState(state, perfil, isDemo) {
+export function fillState(state, perfil, isDemo, demoMenu = []) {
   if (!perfil) return false;
   const before = JSON.stringify([state.settings, state.fiscal]), seed = seedOf(perfil);
   const demo = ['menu', 'tables', 'inventory'].filter(key => seed[key] && isDemo(key, state[key]) && !(key === 'tables' && state.orders?.length)); // con cuentas abiertas, las mesas esperan
   for (const key of demo) state[key] = structuredClone(seed[key]);
+  const swapped = Boolean(perfil.carta && perfil.cartaMuestra) && swapSampleMenu(state, perfil, demoMenu);
   state.settings = { ...state.settings, venueName:perfil.nombre };
   const given = fiscalOf(perfil), f = { ...state.fiscal };
   for (const key of ['tradeName', 'legalName', 'nif', 'address']) if (!filled(f[key]) && filled(given[key])) f[key] = given[key];
@@ -56,7 +84,7 @@ export function fillState(state, perfil, isDemo) {
     if (given.mode && !f.mode) f.mode = given.mode;
   }
   state.fiscal = f;
-  return demo.length > 0 || JSON.stringify([state.settings, state.fiscal]) !== before;
+  return demo.length > 0 || swapped || JSON.stringify([state.settings, state.fiscal]) !== before;
 }
 
 // Logo y pies del tique del cliente mientras nadie ponga otros en Hardware e impresoras.
@@ -77,7 +105,6 @@ export function forgetTicketBrand(root) {
   if (Array.isArray(list)) fs.writeFileSync(file, JSON.stringify(list.map(s => Object.fromEntries(Object.entries(s || {}).filter(([key]) => !TICKET[key]))), null, 2));
 }
 
-const plain = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 // ¿Esos datos son de este mismo restaurante? Por NIF o, si falta, por el nombre.
 export function sameRestaurant(state, perfil) {
   const f = state?.fiscal || {}, p = perfil.fiscal || {};

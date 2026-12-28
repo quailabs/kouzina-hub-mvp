@@ -16,6 +16,16 @@
   const currency = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
   const money = value => currency.format(Number(value || 0));
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]));
+  // Los campos con decimales son de texto: con type="number", un navegador en inglés convertía
+  // «12,50» en 1250. `numberText` los escribe con coma y `readNumber` los lee.
+  const { parseNumber, parseMoney } = window.KouzinaVentas;
+  const numberText = value => value === '' || value == null || Number.isNaN(Number(value)) ? '' : String(value).replace('.', ',');
+  class BadNumber extends Error {}
+  function readNumber(field, empty = 0) {
+    const n = parseNumber(field?.value);
+    if (Number.isNaN(n)) throw Object.assign(new BadNumber(`«${field.value}» no es un número. Escríbelo así: 12,50.`), { field });
+    return n ?? empty;
+  }
   const timeAgo = timestamp => {
     const mins = Math.max(0, Math.floor((Date.now() - Number(timestamp || Date.now())) / 60000));
     if (mins < 1) return 'Ahora';
@@ -59,7 +69,7 @@
   let state = loadLocalState();
   let view = customerMode ? 'order' : 'salon';
   let edition = 'team';
-  let activeCategory = state.menu[0]?.id || 'desayunos';
+  let activeCategory = null;
   let cart = [];
   let selectedMods = {};
   let packageSelections = {};
@@ -70,7 +80,6 @@
   let menuExpanded = false;
   let modalTable = null;
   let staffTableMode = false;
-  let cancelArmed = null; // mesa con 'Cancelar pedido' pendiente de confirmar
   let syncBusy = false;
   let offline = !navigator.onLine;
 
@@ -88,6 +97,12 @@
   function allItemsInstant(items) {
     return Array.isArray(items) && items.length > 0 && items.every(line => isInstantMenuItem(line.itemId));
   }
+
+  // La categoría elegida puede no estar (otra carta, una que se borró): entonces, la primera.
+  const currentCategory = (menu = state.menu) => menu.find(cat => cat.id === activeCategory) || menu[0] || null;
+  const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  // Al pedir no se ofrecen las categorías vacías.
+  const filledMenu = () => state.menu.filter(cat => cat.items.length);
 
   function loadLocalState() {
     try {
@@ -112,7 +127,8 @@
     el.className = `toast${warn ? ' is-warn' : ''}`;
     el.textContent = message;
     $('#toastRegion').append(el);
-    window.setTimeout(() => el.remove(), 3200);
+    if ($('#toastRegion').children.length > 3) $('#toastRegion').firstElementChild.remove(); // muchos seguidos tapaban media pantalla
+    window.setTimeout(() => el.remove(), warn ? 6000 : 3200);
   }
 
   function setConnection(online) {
@@ -206,6 +222,7 @@
   function tableTotal(tableId) { return getOrdersForTable(tableId).reduce((sum, order) => sum + Number(order.remainingTotal ?? order.total ?? 0), 0); }
 
   function render() {
+    stale = false;
     renderVenue();
     if (loyaltyMode) window.KouzinaLoyalty?.renderCustomer($('#main'));
     else if (customerMode) renderCustomerOrder();
@@ -229,12 +246,38 @@
     if (!customerMode) { window.KouzinaVentas?.refresh(); setTimeout(autoPrintKitchen, 0); }
   }
 
+  // Lo que llega de otro aparato, o al volver a la ventana, repinta la pantalla. Si se está
+  // rellenando un formulario se espera a que termine: antes se borraba lo escrito.
+  const FORM_VIEWS = ['inventory', 'management', 'purchasing', 'fiscal', 'ai', 'reservas', 'order'];
+  const OWN_VIEWS = ['hardware', 'marketing', 'reservas-config']; // guardan el formulario entero: solo se repintan al entrar o al guardar
+  let stale = false;
+  const edited = field => ['checkbox', 'radio'].includes(field.type) ? field.checked !== field.defaultChecked
+    : field.tagName === 'SELECT' ? field.selectedIndex !== Math.max(0, [...field.options].map(option => option.defaultSelected).lastIndexOf(true))
+    : field.type !== 'file' && field.value !== field.defaultValue;
+  const isEdited = root => $$('input, select, textarea', root).some(edited);
+  const filling = () => FORM_VIEWS.includes(view) && (isEdited($('#main')) || Boolean(document.activeElement?.matches('#main input:not([type=checkbox]):not([type=radio]), #main select, #main textarea')));
+  async function renderRemote() {
+    await pressing;
+    if (OWN_VIEWS.includes(view)) { setTimeout(autoPrintKitchen, 0); return; }
+    if (!filling()) { render(); return; }
+    stale = true;
+    window.KouzinaVentas?.refresh(); setTimeout(autoPrintKitchen, 0);
+  }
+  document.addEventListener('focusout', () => setTimeout(() => { if (stale && !filling()) render(); }, 0));
+  // Si la pantalla cambia entre que el dedo (o el ratón) baja y sube, el toque se pierde: se
+  // espera a que suba, un segundo como mucho.
+  let pressing = null, lift = () => {}, pressedOn = null;
+  document.addEventListener('pointerdown', event => { pressedOn = event.target; pressing ||= new Promise(done => { lift = done; setTimeout(done, 1000); }); }, true);
+  for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => setTimeout(() => { pressing = null; lift(); }, 30), true);
+
   // Cobros de hoy, tal como los guarda el servidor: todas las tablets ven lo mismo. El día
   // empieza a las 4:00, así que lo cobrado de madrugada sigue siendo de la misma noche.
   function paidToday(tableId = null) {
     const start = window.KouzinaVentas.dayStart();
     return (state.paid || []).filter(p => Number(p.paidAt || 0) >= start && (!tableId || p.tableId === tableId));
   }
+  // Lo que piden los clientes desde su móvil: se ve en el Salón y en Cocina. Al tocarlo, se quita.
+  const callChips = () => state.calls.length ? `<div class="call-list">${state.calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} ${esc(call.text || 'pide ayuda')} <span>×</span></button>`).join('')}</div>` : '';
   function renderSalon() {
     const occupied = state.tables.filter(table => tableStatus(table.id) !== 'free').length;
     const pending = state.orders.filter(order => order.status === 'new').length;
@@ -253,6 +296,7 @@
         <div class="summary-card"><div><span>Cobrado hoy</span><strong>${money(todayPaid)}</strong></div><div class="summary-icon">€</div></div>
       </div>
       ${previousShopNote()}
+      ${callChips()}
       ${window.KouzinaReservas?.salonNote() || ''}
       ${areas.map(area => {
         const tables = state.tables.filter(table => (table.area || 'Sala') === area).sort((a,b) => (a.sort ?? 0) - (b.sort ?? 0));
@@ -271,19 +315,73 @@
     `;
   }
 
+  // Lo que ha pedido este cliente se guarda en su móvil: su código de recogida y el estado del
+  // pedido siguen ahí aunque el local trabaje a la vez, se recargue la página o se cierre.
+  const CANCEL_MS = 45000; // como en src/worker.js
+  const mineKey = `kouzina:${shop}:mis-pedidos`;
+  const readMine = () => { try { return JSON.parse(localStorage.getItem(mineKey)) || []; } catch (_) { return []; } };
+  const saveMine = list => { try { localStorage.setItem(mineKey, JSON.stringify(list)); } catch (_) {} };
+  let shownOrder = null, countdown = 0;
+  function myOrders() {
+    const waiting = new Set(getQueue().filter(a => a.type === 'order.create').map(a => a.order.id)), saved = readMine();
+    const open = saved.map(o => ({ ...o, live:state.orders.find(x => x.id === o.id), waiting:waiting.has(o.id) })).filter(o => o.live || o.waiting);
+    if (open.length < saved.length) saveMine(saved.filter(o => open.some(x => x.id === o.id))); // cobrados o cancelados
+    return open;
+  }
+  function myOrderStatus(o) {
+    if (o.waiting) return ['Pendiente de enviar', 'Está guardado en este móvil y se enviará solo en cuanto vuelva la conexión.'];
+    if (o.live.status !== 'ready') return ['En cocina', 'Tu pedido ya está en cocina. Aquí verás cuándo está listo.'];
+    if (o.live.instant) return ['Recibido', 'El equipo ya tiene tu pedido. Se paga en caja.'];
+    return ['Listo', o.code ? 'Ya puedes recogerlo con tu código.' : 'Tu pedido ya ha salido de cocina.'];
+  }
+  function renderMyOrder(o) {
+    clearInterval(countdown);
+    const paid = state.paid.some(p => p.id === shownOrder.id || p.orderIds?.includes(shownOrder.id));
+    const [status, text] = o ? myOrderStatus(o) : paid ? ['Cobrado', 'Tu pedido ya está cobrado. ¡Hasta pronto!'] : ['Cerrado', 'Este pedido ya no está activo. Si no lo esperabas, pregunta al equipo.'];
+    const secondsLeft = () => Math.ceil((shownOrder.at + CANCEL_MS - Date.now()) / 1000);
+    const canCancel = o && (o.waiting || (secondsLeft() > 0 && !o.live.splitPaidCount && (o.live.instant || !o.live.items.some(i => i.done))));
+    $('#main').innerHTML = `<div class="customer-header"><div><div class="page-kicker">Tu pedido · ${esc(status)}</div><h1 class="page-title">¡Gracias!</h1><p class="page-subtitle">${esc(text)}</p></div><div class="customer-table-label">${esc(shownOrder.table === 'Para recoger' ? shownOrder.table : `Mesa ${shownOrder.table}`)}</div></div>
+      <div class="panel" style="margin-top:16px">${shownOrder.code ? `<div class="detail-row"><span>Tu código de recogida</span><strong style="font-size:24px;letter-spacing:.12em">${esc(shownOrder.code)}</strong></div><p class="panel-intro">Cuando llegues al local, introduce este código en el tótem de recogida.</p>` : ''}
+        <div class="detail-row"><span>Referencia</span><strong>${esc(shownOrder.id.slice(-6).toUpperCase())}</strong></div>
+        ${shownOrder.cart.map(line => `<div class="cart-line"><div><strong>${esc(line.qty)} × ${esc(line.name)}</strong>${line.modifiers.length ? `<small>${esc(line.modifiers.join(', '))}</small>` : ''}</div><strong>${money(line.total * line.qty)}</strong></div>`).join('')}
+        <div class="cart-total"><span>Total</span><span>${money(shownOrder.total)}</span></div>
+        ${canCancel && !o.waiting ? `<div class="detail-row"><span>Tiempo para cambiarlo</span><strong id="cancelCountdown">${secondsLeft()} s</strong></div>` : ''}
+        <div class="modal-actions">${canCancel ? `<button class="btn" data-action="cancel-order" data-id="${esc(shownOrder.id)}">Cancelar o cambiar</button>` : o ? '<button class="btn" data-action="call-waiter">🔔 Llamar al equipo</button>' : ''}<button class="btn btn-primary" data-action="new-order">Ver la carta</button></div></div>`;
+    if (canCancel && !o.waiting) countdown = setInterval(() => {
+      const box = $('#cancelCountdown'), left = secondsLeft();
+      if (box && left > 0) { box.textContent = `${left} s`; return; }
+      clearInterval(countdown); if (box) render();
+    }, 500);
+  }
+  async function cancelMyOrder(id) {
+    const mine = myOrders().find(o => o.id === id);
+    if (!mine) { render(); return; }
+    if (mine.waiting) { setQueue(getQueue().filter(a => a.order?.id !== id)); state.orders = state.orders.filter(o => o.id !== id); saveLocalState(); }
+    else {
+      const result = offline ? { offline:true } : await commit({ type:'order.cancel', id });
+      if (result.offline) { toast('No hay conexión: avisa al equipo para cancelarlo.', true); return; }
+      if (result.error) { toast(`${result.serverError || 'No se ha podido cancelar'}. Avisa al equipo.`, true); return; }
+    }
+    saveMine(readMine().filter(o => o.id !== id));
+    cart = mine.cart; shownOrder = null; render();
+    toast('Pedido cancelado. Lo tienes en la cesta por si quieres cambiarlo.');
+  }
+
   function renderCustomerOrder() {
+    const mine = myOrders();
+    if (shownOrder) { renderMyOrder(mine.find(o => o.id === shownOrder.id)); return; }
     const currentTable = activeTable ? state.tables.find(table => table.id === activeTable) : null;
     const title = currentTable ? `Mesa ${currentTable.id}` : 'Pedido para recoger';
-    const categories = state.menu;
-    const category = categories.find(cat => cat.id === activeCategory) || categories[0];
+    const categories = filledMenu(), category = currentCategory(categories);
     if (!category) { $('#main').innerHTML = '<div class="empty-state">Todavía no hay productos en la carta.</div>'; return; }
     const visibleItems = category.items || [];
     $('#main').innerHTML = `
       <section class="customer-header"><div><div class="page-kicker">${staffTableMode ? 'Nuevo pedido · Equipo' : 'Carta digital · '+esc(venueName())}</div><h1 class="page-title">${staffTableMode ? 'Mesa '+esc(activeTable) : '¿Qué te apetece?'}</h1><p class="page-subtitle">${staffTableMode ? 'Selecciona los productos y confirma para enviarlos directamente a cocina.' : 'Elige una categoría, personaliza tu plato y confirma el pedido cuando esté listo.'}</p></div><div class="customer-table-label">${esc(title)}</div></section>
-      <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${categories.length} categorías</span></div>
+      ${mine.map(o => `<button type="button" class="res-strip" data-action="my-order" data-id="${esc(o.id)}">🧾 <span><strong>Tu pedido${o.code ? ` · código ${esc(o.code)}` : ''}</strong><br>${esc(myOrderStatus(o)[0])} · ${money(o.total)}</span><span>Ver →</span></button>`).join('')}
+      <div class="menu-section-head"><h2>Explora la carta</h2><span class="mod-label">${counted(categories.length, 'categoría', 'categorías')}</span></div>
       <div class="category-grid">${categories.map(cat => `<button type="button" class="category-tile ${cat.id === category.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.filter(item => item.available !== false).length} opciones</span></span></button>`).join('')}</div>
       ${staffTableMode ? '' : renderReelsLauncher()}
-      <section><div class="menu-section-head"><h2>${esc(category.name)}</h2><span class="mod-label">${visibleItems.length} productos</span></div>
+      <section><div class="menu-section-head"><h2>${esc(category.name)}</h2><span class="mod-label">${counted(visibleItems.length, 'producto', 'productos')}</span></div>
         <div class="menu-grid">${visibleItems.map(item => renderMenuItem(item, true)).join('') || '<div class="empty-state">No hay productos en esta categoría.</div>'}</div>
       </section>
       ${staffTableMode ? '<div class="inline-note">El QR de captura sigue disponible para los clientes.</div>' : '<div class="inline-note">🔔 <span>¿Necesitas ayuda? Usa <strong>Llamar al equipo</strong>. Tu pedido no se enviará hasta que pulses confirmar.</span><button class="btn btn-small" data-action="call-waiter">Llamar al equipo</button></div>'}
@@ -303,20 +401,20 @@
   function openRecipeEditor(menuItemId) {
     const menuItem=findMenuItem(menuItemId); if(!menuItem) return;
     const recipe=state.recipes?.find(r=>r.menuItemId===menuItemId)||{id:`recipe-${menuItemId}`,menuItemId,name:menuItem.name,servings:1,preparationTime:0,instructions:'',ingredients:[],allergenVerified:false};
-    const rows=()=>recipe.ingredients.map((line,index)=>`<div class="form-row recipe-line"><select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}" ${line.inventoryId===i.id?'selected':''}>${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" value="${Number(line.quantity)||''}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g" ${line.unit==='g'?'selected':''}>g</option><option value="ml" ${line.unit==='ml'?'selected':''}>ml</option><option value="unidad" ${line.unit==='unidad'?'selected':''}>unidad</option><option value="kg" ${line.unit==='kg'?'selected':''}>kg</option><option value="l" ${line.unit==='l'?'selected':''}>L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button></div>`).join('');
+    const rows=()=>recipe.ingredients.map((line,index)=>`<div class="form-row recipe-line"><select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}" ${line.inventoryId===i.id?'selected':''}>${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input inputmode="decimal" autocomplete="off" data-recipe-quantity="${index}" value="${numberText(line.quantity||'')}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g" ${line.unit==='g'?'selected':''}>g</option><option value="ml" ${line.unit==='ml'?'selected':''}>ml</option><option value="unidad" ${line.unit==='unidad'?'selected':''}>unidad</option><option value="kg" ${line.unit==='kg'?'selected':''}>kg</option><option value="l" ${line.unit==='l'?'selected':''}>L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button></div>`).join('');
     showModal(`<div class="modal-head"><div><h2>Receta · ${esc(menuItem.name)}</h2><p>Define ingredientes y gramaje para una receta estándar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label>Raciones por receta</label><input id="recipeServings" type="number" min="1" value="${recipe.servings||1}"></div><div class="form-field"><label>Preparación (min)</label><input id="recipePrep" type="number" min="0" value="${recipe.preparationTime||0}"></div></div><div class="form-field"><label>Ingredientes y gramajes</label><div id="recipeLines">${rows()||'<div class="inline-note">Añade ingredientes desde el inventario.</div>'}</div><button class="btn btn-small" type="button" data-action="recipe-add-line">＋ Añadir ingrediente</button></div><div class="form-field"><label>Elaboración</label><textarea id="recipeInstructions" rows="3" placeholder="Pasos de preparación…">${esc(recipe.instructions||'')}</textarea></div><div class="inline-note" id="recipeAllergenPreview">Alérgenos vinculados: ${recipeAllergens(recipe).join(', ')||'pendiente de ingredientes'}</div><label class="check-row"><input id="recipeVerified" type="checkbox" ${recipe.allergenVerified?'checked':''}> He verificado receta, sustituciones y posible contaminación cruzada.</label><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="recipe-save" data-menu-id="${esc(menuItemId)}" data-recipe-id="${esc(recipe.id)}">Guardar receta</button></div></div>`);
   }
   function readRecipeLines() {
     return [...document.querySelectorAll('[data-recipe-ingredient]')].map(select=>{
       const index=Number(select.dataset.recipeIngredient);
-      return {inventoryId:select.value,quantity:Number(document.querySelector(`[data-recipe-quantity="${index}"]`)?.value||0),unit:document.querySelector(`[data-recipe-unit="${index}"]`)?.value||'g'};
+      return {inventoryId:select.value,quantity:readNumber(document.querySelector(`[data-recipe-quantity="${index}"]`)),unit:document.querySelector(`[data-recipe-unit="${index}"]`)?.value||'g'};
     }).filter(line=>line.inventoryId&&line.quantity>0);
   }
   function recipeActions(button) {
     if(button.dataset.action==='recipe-add-line'){
       const wrap=$('#recipeLines'); const index=wrap.querySelectorAll('.recipe-line').length;
       const div=document.createElement('div'); div.className='form-row recipe-line';
-      div.innerHTML=`<select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input type="number" min="0" step="0.01" data-recipe-quantity="${index}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g">g</option><option value="ml">ml</option><option value="unidad">unidad</option><option value="kg">kg</option><option value="l">L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button>`;
+      div.innerHTML=`<select data-recipe-ingredient="${index}"><option value="">Selecciona ingrediente</option>${state.inventory.map(i=>`<option value="${esc(i.id)}">${esc(i.name)} (${esc(i.unit||'unidades')})</option>`).join('')}</select><input inputmode="decimal" autocomplete="off" data-recipe-quantity="${index}" placeholder="Cantidad"><select data-recipe-unit="${index}"><option value="g">g</option><option value="ml">ml</option><option value="unidad">unidad</option><option value="kg">kg</option><option value="l">L</option></select><button type="button" class="btn btn-small" data-action="recipe-remove-line" data-index="${index}">Eliminar</button>`;
       wrap.append(div); return true;
     }
     if(button.dataset.action==='recipe-remove-line'){button.closest('.recipe-line')?.remove();return true;}
@@ -331,19 +429,24 @@
     return false;
   }
 
+  // Lo marcado en el producto y, si su receta está verificada, lo que llevan sus ingredientes.
   function menuAllergenInfo(menuItemId) {
+    const own=findMenuItem(menuItemId)?.allergens, recipe=recipeAllergenInfo(menuItemId);
+    if(!Array.isArray(own)) return recipe;
+    return {status:'verified',labels:allergenLabels([...own,...recipe.labels.map(x=>x.id)])};
+  }
+  function recipeAllergenInfo(menuItemId) {
     const recipe=(state.recipes||[]).find(r=>r.menuItemId===menuItemId);
     if(!recipe) return {status:'missing',labels:[]};
     const linked=(recipe.ingredients||[]).map(line=>state.inventory.find(i=>i.id===line.inventoryId)).filter(Boolean);
     if(!linked.length||!recipe.allergenVerified||linked.some(i=>i.allergenVerified!==true)) return {status:'pending',labels:[]};
-    const labels=[...new Set(linked.flatMap(i=>allergenLabels(i.allergens||[])))];
-    return {status:'verified',labels};
+    return {status:'verified',labels:allergenLabels(linked.flatMap(i=>i.allergens||[]))};
   }
 
   function renderAllergenBadges(info) {
     if(info.status!=='verified') return '<span class="allergen-status is-pending">Alérgenos por verificar</span>';
     if(!info.labels.length) return '<span class="allergen-status is-clear">Sin alérgenos declarados</span>';
-    return '<div class="allergen-badges" aria-label="Alérgenos del plato">'+info.labels.map(label=>'<span class="allergen-badge">'+esc(label)+'</span>').join('')+'</div>';
+    return '<div class="allergen-badges" aria-label="Alérgenos del plato">'+info.labels.map(({short,label})=>`<span class="allergen-badge" title="${esc(label)}">${esc(short)}</span>`).join('')+'</div>';
   }
 
   function renderMenuItem(item, customer = false) {
@@ -367,7 +470,7 @@
     const box = button.closest('[data-special-item]'); const itemId = button.dataset.item; const item = findMenuItem(itemId);
     if (!box || !item) return;
     const name = box.querySelector('.special-name').value.trim();
-    const price = Math.round(Math.max(0, Number(String(box.querySelector('.special-price').value).replace(',', '.')) || 0) * 100) / 100;
+    const price = readNumber(box.querySelector('.special-price'));
     if (!name) { toast('Escribe qué lleva el extra', true); box.querySelector('.special-name').focus(); return; }
     if (box.querySelector('.special-keep').checked) {
       const mods = [...(item.modifiers || []).filter(m => m.name.toLowerCase() !== name.toLowerCase()), { name, price }];
@@ -379,7 +482,7 @@
   function openExtrasEditor(itemId) {
     const item = findMenuItem(itemId); if (!item) return;
     const rows = (item.modifiers || []).length ? item.modifiers : [{ name:'', price:0 }];
-    const row = m => `<div class="extras-row"><input class="extras-name" maxlength="60" value="${esc(m.name || '')}" placeholder="Ej.: Doble huevo" data-id="${esc(m.id || '')}"><input class="extras-price" inputmode="decimal" value="${Number(m.price) ? String(m.price).replace('.', ',') : ''}" placeholder="0,00 €"><button type="button" class="btn btn-small" data-action="extras-row-remove" title="Quitar">✕</button></div>`;
+    const row = m => `<div class="extras-row"><input class="extras-name" maxlength="60" value="${esc(m.name || '')}" placeholder="Ej.: Doble huevo" data-id="${esc(m.id || '')}"><input class="extras-price" inputmode="decimal" value="${numberText(m.price || '')}" placeholder="0,00 €"><button type="button" class="btn btn-small" data-action="extras-row-remove" title="Quitar">✕</button></div>`;
     showModal(`<div class="modal-head"><div><h2>Extras · ${esc(item.name)}</h2><p>Lo que se puede añadir a este plato, con su precio. Aparecen al tomar nota y en la carta QR. Precio 0 para cambios sin coste («sin cebolla»).</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <div id="extrasRows" data-item="${esc(itemId)}">${rows.map(row).join('')}</div>
       <div class="modal-actions" style="justify-content:space-between"><button class="btn" data-action="extras-row-add">＋ Otro extra</button><button class="btn btn-primary" data-action="extras-save">Guardar extras</button></div>`);
@@ -392,7 +495,7 @@
     if (a === 'extras-row-remove') { button.closest('.extras-row')?.remove(); return true; }
     if (a === 'extras-save') {
       const box = $('#extrasRows'); if (!box) return true;
-      const modifiers = [...box.querySelectorAll('.extras-row')].map(r => ({ id:r.querySelector('.extras-name').dataset.id || '', name:r.querySelector('.extras-name').value.trim(), price:Number(r.querySelector('.extras-price').value.replace(',', '.')) || 0 })).filter(m => m.name);
+      const modifiers = [...box.querySelectorAll('.extras-row')].map(r => ({ id:r.querySelector('.extras-name').dataset.id || '', name:r.querySelector('.extras-name').value.trim(), price:readNumber(r.querySelector('.extras-price')) })).filter(m => m.name);
       const r = await commit({ type:'menu.modifiers.set', id:box.dataset.item, modifiers });
       if (r?.error) { toast(`No se pudieron guardar: ${r.serverError || 'error'}`, true); return true; }
       closeModal(); toast('Extras guardados'); return true;
@@ -402,21 +505,22 @@
   }
 
   function renderMenuAdmin() {
-    const items = state.menu.flatMap(cat => cat.items.map(item => ({ ...item, categoryName:cat.name })));
+    const category = currentCategory();
+    const empty = (title, text) => `<div class="empty-state"><strong>${title}</strong>${text}<p><button class="btn btn-primary" data-action="menu-item-new">＋ Nuevo producto</button></p></div>`;
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Carta del restaurante</div><h1 class="page-title">La carta, clara y al día</h1><p class="page-subtitle">Los clientes ven exactamente lo que está disponible. Marca un producto como agotado sin editar toda la carta.</p></div><div class="head-actions"><button class="btn btn-primary" data-action="menu-item-new">＋ Nuevo producto</button><button class="btn" data-action="show-qr-general">▦ Abrir QR de carta</button></div></div>
-      <div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${activeCategory === cat.id ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('')}</div>
-      <div class="panel"><div class="menu-section-head"><h2>${esc((state.menu.find(cat => cat.id === activeCategory) || state.menu[0]).name)}</h2><span class="mod-label">Disponibilidad en directo</span></div>
+      ${category ? `<div class="category-grid">${state.menu.map(cat => `<button type="button" class="category-tile ${cat === category ? 'is-active' : ''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon || '🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${counted(cat.items.length, 'producto', 'productos')}</span></span></button>`).join('')}</div>
+      <div class="panel"><div class="menu-section-head"><h2>${esc(category.name)}</h2><button type="button" class="btn btn-small" data-action="menu-category-edit" data-id="${esc(category.id)}">✎ Editar categoría</button></div>
         ${state.settings?.instantPaymentAll ? '<div class="inline-note">⚡ <span><strong>Pago inmediato activado para toda la carta</strong> (desde Control básico). Los interruptores de abajo no hacen falta mientras esté activo.</span></div>' : ''}
-        ${(state.menu.find(cat => cat.id === activeCategory)?.items || []).map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="menu-item-edit" data-menu-id="${esc(item.id)}">✎ Editar</button><button class="btn btn-small" data-action="menu-extras" data-menu-id="${esc(item.id)}">＋ Extras${(item.modifiers || []).length ? ` (${item.modifiers.length})` : ''}</button><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('')}
-      </div>
+        ${category.items.map(item => `<div class="admin-menu-row"><div class="admin-menu-main"><strong>${esc(item.name)} <span style="font-weight:600;color:var(--muted)">· ${money(item.price)}</span></strong><span>${item.available === false ? 'Oculto temporalmente en la carta QR' : 'Visible para los clientes'}${item.instantPayment ? ' · ⚡ Pago inmediato' : ''}${mediaStatusLabel(item)}</span>${renderAllergenBadges(menuAllergenInfo(item.id))}</div><div class="row-actions"><button class="btn btn-small" data-action="menu-item-edit" data-menu-id="${esc(item.id)}">✎ Editar</button><button class="btn btn-small" data-action="menu-extras" data-menu-id="${esc(item.id)}">＋ Extras${(item.modifiers || []).length ? ` (${item.modifiers.length})` : ''}</button><button class="btn btn-small" data-action="media-edit" data-menu-id="${esc(item.id)}">🎬 Foto y vídeo</button><button class="btn btn-small" data-action="package-edit" data-menu-id="${esc(item.id)}">Configurar menú</button><button class="btn btn-small" data-action="recipe-edit" data-menu-id="${esc(item.id)}">${state.recipes?.some(r=>r.menuItemId===item.id)?'Editar receta':'Configurar receta'}</button><button class="stock-toggle ${item.instantPayment ? 'is-on' : ''}" data-menu-instant-toggle="${esc(item.id)}">${item.instantPayment ? '⚡ Pago inmediato: quitar' : 'Marcar pago inmediato'}</button><button class="stock-toggle ${item.available === false ? 'is-off' : ''}" data-menu-toggle="${esc(item.id)}">${item.available === false ? 'Volver a mostrar' : 'Marcar agotado'}</button></div></div>`).join('') || empty(`«${esc(category.name)}» está vacía`, 'Mientras no tenga productos, los clientes no la ven.')}
+      </div>` : empty('La carta está vacía', 'Añade el primer producto: su categoría se crea con él.')}
     `;
   }
 
   function renderOwner() {
     const alerts = state.inventory.filter(item => item.expiry && daysUntil(item.expiry) <= 3).length;
     $('#main').innerHTML = `
-      <div class="page-head"><div><div class="page-kicker">Edición Owner</div><h1 class="page-title">Control sencillo del negocio</h1><p class="page-subtitle">Carta digital, inventario, caducidades y control de botellas, sin comandero ni cobro integrado.</p></div><div class="head-actions"><button class="btn btn-primary" data-view="inventory">Abrir inventario e Insights IA</button></div></div>
+      <div class="page-head"><div><div class="page-kicker">Edición Owner</div><h1 class="page-title">Control sencillo del negocio</h1><p class="page-subtitle">Carta, inventario, caducidades y control de botellas.</p></div><div class="head-actions"><button class="btn btn-primary" data-view="inventory">Abrir inventario e Insights IA</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Referencias de inventario</span><strong>${state.inventory.length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Caducidad próxima</span><strong>${alerts}</strong></div><div class="summary-icon">◷</div></div><div class="summary-card"><div><span>Botellas controladas</span><strong>${state.inventory.filter(i=>i.kind==='bottle').length}</strong></div><div class="summary-icon">♜</div></div><div class="summary-card"><div><span>Insights</span><strong>IA opcional</strong></div><div class="summary-icon">✦</div></div></div>
       <div class="owner-layout">
       <section class="panel"><h2>⚡ Pago inmediato</h2><p class="panel-intro">Cuando un pedido es de pago inmediato, salta directo a "Listos para cobrar" sin pasar por cocina: pensado para barra, bebidas o un turno sin servicio de cocina.</p>
@@ -450,7 +554,32 @@
     updateHubPill();
     return hub;
   }
+  // Avisos fijos en la cabecera, porque un mensaje que se va solo se pierde en pleno servicio:
+  // sin conexión (en el teléfono no cabe el indicador) y lo que la impresora no ha sacado.
+  let shownNotices = '';
+  function renderNotices() {
+    const failed = hub?.printer?.pendientes || [], notices = [];
+    if (offline) notices.push(`<div class="top-notice is-phone"><span><strong>Sin conexión${hub ? ' con el ordenador del local' : ''}.</strong> Puedes seguir apuntando: se guarda en este teléfono y se envía al volver.</span></div>`);
+    if (failed.length) notices.push(`<div class="top-notice"><span><strong>No salió por la impresora:</strong> ${esc(failed.slice(-4).map(f => f.what).join(', '))}${failed.length > 4 ? ` y ${failed.length - 4} más` : ''}. Mira que esté encendida, con papel y conectada.</span><button class="btn btn-small" data-action="print-again">🖶 Volver a imprimir</button><button class="btn btn-small" data-action="print-discard">Descartar</button></div>`);
+    const html = customerMode ? '' : notices.join('');
+    if (html === shownNotices) return;
+    shownNotices = html;
+    $('#topNotices').innerHTML = html;
+    $('#topbar').classList.toggle('has-notices', Boolean(html));
+  }
+  async function answerPrinterNotice(discard) {
+    if (!discard) toast('Imprimiendo…');
+    try {
+      const r = await fetch('/api/hub/print-again', { method:'POST', headers:{ 'content-type':'application/json' }, body:JSON.stringify({ descartar:discard }) });
+      const j = await r.json();
+      if (j.printer) hub.printer = j.printer;
+      renderNotices();
+      if (!r.ok) toast('La impresora sigue sin responder.', true);
+      else if (discard) toast('Aviso descartado.');
+    } catch (_) { toast('No hay conexión con el servidor del local.', true); }
+  }
   function updateHubPill() {
+    renderNotices();
     const pill = $('#connectionPill');
     if (!pill || !hub) return;
     pill.title = hub.cloud?.online ? 'Servidor del local conectado a la nube' : 'Servidor del local funcionando sin internet; se sincroniza al volver';
@@ -608,7 +737,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const input = document.createElement('input');
       input.type = 'file'; input.accept = accept; input.hidden = true; input.dataset.filePicker = '';
       document.body.appendChild(input);
-      input.addEventListener('change', () => { resolve(input.files?.[0] || null); input.remove(); }, { once:true });
+      for (const type of ['change', 'cancel']) input.addEventListener(type, () => { resolve(input.files?.[0] || null); input.remove(); }, { once:true });
       input.click();
     });
   }
@@ -673,9 +802,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   const kitchenTicketBytes = order => window.KouzinaEscpos.kitchenTicketBytes(order, { tables:state.tables });
   const invoiceTicket = invoice => saleReceipt({ ...receiptContext(), invoice });
   // Cuenta provisional (antes de cobrar): mismo diseño que el tique de caja.
-  const accountReceiptBytes = (tableId, orders, total) => {
+  const accountReceiptBytes = (tableId, orders, total, discountPercent = 0) => {
     const items = orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:i.name, qty:i.qty, lineTotal:i.lineTotal })));
-    const ticket = saleReceipt({ ...receiptContext(), sale:{ tableId, items, total, paidAt:Date.now(), method:'pendiente' } });
+    const ticket = saleReceipt({ ...receiptContext(), sale:{ tableId, items, total, discountPercent, paidAt:Date.now(), method:'pendiente' } });
     ticket.preLines = ticket.preLines.filter(l => !/^Pago:/.test(l)); ticket.preLines[0] = 'Cuenta provisional';
     ticket.footer = window.KouzinaEscpos.footerLines(getHardwareConfig().find(item => item.id === 'cash')?.footerAccount, window.KouzinaEscpos.DEFAULT_ACCOUNT_FOOTER);
     return ticket;
@@ -791,7 +920,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const paper = a4 ? 'A4' : Number(width) === 32 ? '58mm' : '80mm';
     const cols = a4 ? 48 : Number(width) || 32;
     const lines = list => [].concat(list || []).filter(x => x !== '' && x != null).map(x => `<div>${esc(x)}</div>`).join('');
-    const qr = ticket.qr ? `<div class="c qr"><div>QR tributario:</div><img src="https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=4&data=${encodeURIComponent(ticket.qr)}" alt="${esc(ticket.qr)}"></div>` : '';
+    const qr = ticket.qr ? `<div class="c qr"><div>QR tributario:</div><img src="${window.KouzinaQr.src(ticket.qr)}" alt="${esc(ticket.qr)}"></div>` : '';
     const money = window.KouzinaEscpos.money;
     const table = (ticket.table ? (rows => `<div class="b">${esc(rows[0])}</div>${lines(rows.slice(1))}`)(tableLines(ticket.table, cols)) : '')
       + window.KouzinaEscpos.rowLines(ticket.rows, cols).map(([row, bold]) => (/^-+$/.test(row) ? '<div class="hr"></div>' : `<div${bold ? ' class="b"' : ''}>${esc(row)}</div>`)).join('');
@@ -801,7 +930,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       body{font:${a4 ? '12pt' : '7pt'}/1.35 ui-monospace,Menlo,Consolas,monospace;color:#000;margin:0;${a4 ? 'max-width:120mm' : ''}}
       .c{text-align:center}div{white-space:pre-wrap}.b{font-weight:700}.h{font-weight:700;font-size:1.25em}.hr{border-top:1px dashed #000;margin:6px 0}.t{font-weight:700;font-size:1.15em;margin-top:4px}
       .big{font-size:1.9em;font-weight:700;text-align:right}.title{font-size:2.6em;font-weight:700;text-decoration:underline}.note{font-size:1.8em;font-weight:700;text-decoration:underline}.bl div{font-size:1.6em;margin:6px 0}
-      .logo{display:block;margin:0 auto 6px;max-width:60%}.qr img{width:30mm;height:30mm;margin:4px auto;display:block}.pre{margin:6px 0 4px}
+      .logo{display:block;margin:0 auto 6px;max-width:60%}.qr img{width:36mm;height:36mm;margin:0 auto;display:block}.pre{margin:6px 0 4px}
     </style></head><body>
       ${ticket.logo && logo ? `<img class="logo" src="${logoDataUrl(logo)}" alt="">` : ''}
       <div class="c h">${esc(ticket.header || '')}</div><div class="c">${lines(ticket.subheader)}</div>
@@ -824,9 +953,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         try { frame.contentWindow.focus(); frame.contentWindow.print(); done(true); }
         catch (_) { toast('No se pudo abrir el diálogo de imprimir.', true); done(false); }
       };
-      // Espera a que cargue el QR (si lo hay); sin internet se imprime igual, con el texto del QR.
-      const img = doc.querySelector('img');
-      if (img && !img.complete) { img.onload = img.onerror = go; setTimeout(go, 3000); } else setTimeout(go, 50);
+      // El logo y el QR van dentro del tique, pero tardan un instante en dibujarse.
+      const drawn = Promise.all([...doc.images].map(img => img.decode().catch(() => {})));
+      Promise.race([drawn, new Promise(r => setTimeout(r, 3000))]).then(() => setTimeout(go, 50));
     });
   }
 
@@ -918,9 +1047,15 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if ((hub && !kitchenBrowser) || !device.autoPrintKitchen || autoPrintBusy) return; // con servidor del local imprime el servidor
     const printed = getPrintedOrders();
     const pending = (state.orders || []).filter(order => orderNeedsKitchenTicket(order) && !printed.has(order.id) && Number(order.createdAt || 0) >= Number(device.autoPrintSince || 0));
-    if (!pending.length) return;
+    const cancelled = window.KouzinaEscpos.takeCancelled(state.voids, printed);
+    if (!pending.length && !cancelled.length) return;
     autoPrintBusy = true;
     try {
+      markPrinted(printed);
+      for (const gone of cancelled) {
+        const ok = await sendToStation('kitchen', window.KouzinaEscpos.cancelTicketBytes(gone, { tables:state.tables }), { interactive:false, silent:true });
+        if (!ok) toast(`Avisa a cocina: el pedido de ${gone.tableId} está anulado y no se ha podido imprimir.`, true);
+      }
       for (const order of pending.reverse()) {
         printed.add(order.id); markPrinted(printed); // nunca dos veces, aunque falle
         const ok = await sendToStation('kitchen', kitchenTicketBytes(order), { interactive:false, silent:true });
@@ -1026,12 +1161,12 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="page-head"><div><div class="page-kicker">Edición Owner · Finanzas y operaciones</div><h1 class="page-title">Gastos y reposición</h1><p class="page-subtitle">Gastos, salidas de caja, pagos a proveedores y previsión de reposición.</p></div><div class="head-actions"><button class="btn" data-view="inventory">Inventario + IA</button></div></div>
       <div class="summary-strip"><div class="summary-card"><div><span>Gastos del mes</span><strong>${money(monthTotal)}</strong></div><div class="summary-icon">€</div></div><div class="summary-card"><div><span>Salidas en efectivo</span><strong>${money(cashOut)}</strong></div><div class="summary-icon">↘</div></div><div class="summary-card"><div><span>Proveedores / destinatarios</span><strong>${Object.keys(supplierTotals).length}</strong></div><div class="summary-icon">▤</div></div><div class="summary-card"><div><span>Alertas de reposición</span><strong>${alerts.length}</strong></div><div class="summary-icon">◷</div></div></div>
       <section class="panel management-section"><div class="management-head"><div><h2>Registrar una salida de caja o gasto</h2><p class="panel-intro">Compras, ingredientes, publicidad, patrocinios y pagos sin factura. Lo pagado en efectivo se descuenta de la caja abierta.</p></div></div>
-        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="15.00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
+        <div class="form-row"><div class="form-field"><label>Concepto</label><input id="expenseConcept" placeholder="Ej. Compra de pan / patrocinio local"></div><div class="form-field"><label>Importe (€)</label><input id="expenseAmount" inputmode="decimal" autocomplete="off" placeholder="15,00"></div><div class="form-field"><label>Fecha</label><input id="expenseDate" type="date" value="${today}"></div><div class="form-field"><label>Categoría</label><select id="expenseCategory"><option>Ingredientes</option><option>Bebidas</option><option>Publicidad y patrocinio</option><option>Transporte</option><option>Suministros</option><option>Otros</option></select></div><div class="form-field"><label>Proveedor / destinatario</label><input id="expenseSupplier" placeholder="Panadería, Coca-Cola, asociación"></div><div class="form-field"><label>Forma de pago</label><select id="expenseMethod"><option value="cash">Efectivo · sale de caja</option><option value="card">Tarjeta</option><option value="transfer">Transferencia</option><option value="other">Otro</option></select></div><div class="form-field"><label>Justificante</label><select id="expenseReceipt"><option value="invoice">Factura</option><option value="receipt">Ticket / recibo</option><option value="note">Nota / comprobante simple</option><option value="none">Sin justificante</option></select></div><div class="form-field"><label>Referencia / nota</label><input id="expenseNote" placeholder="N.º factura, motivo o autorización"></div></div>
         <div class="head-actions"><button class="btn btn-primary" data-action="expense-create">Registrar gasto y salida</button></div></section>
       <div class="management-grid"><section class="panel"><div class="management-head"><div><h2>Gastos por proveedor</h2><p class="panel-intro">Acumulado según los movimientos registrados.</p></div></div>${Object.entries(supplierTotals).length?Object.entries(supplierTotals).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`<div class="demo-line"><span>${esc(n)}</span><strong>${money(v)}</strong></div>`).join(''):'<div class="empty-state">Todavía no hay gastos registrados.</div>'}</section>
       <section class="panel"><div class="management-head"><div><h2>Últimos movimientos</h2><p class="panel-intro">Incluye facturas, tickets, notas y gastos sin justificante.</p></div></div>${expenses.length?expenses.slice(0,12).map(e=>`<div class="supplier-demo"><div><strong>${esc(e.concept)}</strong><small>${esc(e.supplier||e.category)} · ${esc(e.date||'')}</small><small>${esc(e.receiptLabel||'Sin justificante')} · ${esc(e.note||'')}</small></div><div class="supplier-meta"><strong>${money(e.amount)}</strong><small>${e.method==='cash'?'Caja':e.method==='card'?'Tarjeta':e.method==='transfer'?'Transferencia':'Otro'}</small></div></div>`).join(''):'<div class="empty-state">No hay movimientos todavía.</div>'}</section></div>
       <section class="panel management-section"><div class="management-head"><div><h2>Alertas inteligentes de reposición</h2><p class="panel-intro">Define consumo semanal, plazo de entrega y días de seguridad por ingrediente.</p></div></div>
-      ${coverage.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Consumo semanal</th><th>Entrega (días)</th><th>Seguridad</th><th>Cobertura</th><th>Reponer</th></tr></thead><tbody>${coverage.map(item=>`<tr><td><strong>${esc(item.name)}</strong><input style="width:130px" placeholder="Proveedor habitual" data-stock-field="supplier" data-id="${esc(item.id)}" value="${esc(item.supplier||'')}"></td><td>${Number(item.quantity||0)} ${esc(item.unit||'uds.')}</td><td><input style="width:76px" type="number" min="0" step="0.1" data-stock-field="avgWeeklyUse" data-id="${esc(item.id)}" value="${Number(item.avgWeeklyUse||0)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="deliveryDays" data-id="${esc(item.id)}" value="${Number(item.deliveryDays??7)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="alertDays" data-id="${esc(item.id)}" value="${Number(item.alertDays??2)}"></td><td><span class="management-status ${item.needs?'is-alert':'is-ok'}">${item.days==null?'Configura consumo':item.days.toFixed(1)+' días'}</span></td><td><strong>${item.needs?item.suggested+' '+esc(item.unit||'uds.'):'—'}</strong></td></tr>`).join('')}</tbody></table></div><div class="head-actions"><button class="btn btn-primary" data-action="save-replenishment">Guardar alertas y previsión</button></div>`:'<div class="empty-state">Añade ingredientes en Inventario + IA para configurar alertas.</div>'}
+      ${coverage.length?`<div class="management-table-wrap"><table class="management-table"><thead><tr><th>Ingrediente</th><th>Stock</th><th>Consumo semanal</th><th>Entrega (días)</th><th>Seguridad</th><th>Cobertura</th><th>Reponer</th></tr></thead><tbody>${coverage.map(item=>`<tr><td><strong>${esc(item.name)}</strong><input style="width:130px" placeholder="Proveedor habitual" data-stock-field="supplier" data-id="${esc(item.id)}" value="${esc(item.supplier||'')}"></td><td>${Number(item.quantity||0)} ${esc(item.unit||'uds.')}</td><td><input style="width:76px" inputmode="decimal" autocomplete="off" data-stock-field="avgWeeklyUse" data-id="${esc(item.id)}" value="${numberText(item.avgWeeklyUse||0)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="deliveryDays" data-id="${esc(item.id)}" value="${Number(item.deliveryDays??7)}"></td><td><input style="width:58px" type="number" min="0" data-stock-field="alertDays" data-id="${esc(item.id)}" value="${Number(item.alertDays??2)}"></td><td><span class="management-status ${item.needs?'is-alert':'is-ok'}">${item.days==null?'Configura consumo':item.days.toFixed(1)+' días'}</span></td><td><strong>${item.needs?item.suggested+' '+esc(item.unit||'uds.'):'—'}</strong></td></tr>`).join('')}</tbody></table></div><div class="head-actions"><button class="btn btn-primary" data-action="save-replenishment">Guardar alertas y previsión</button></div>`:'<div class="empty-state">Añade ingredientes en Inventario + IA para configurar alertas.</div>'}
       ${alerts.length?`<div class="inline-note"><strong>Necesitan revisión:</strong> ${alerts.map(i=>esc(i.name)+' ('+(i.days.toFixed(1)+' días')+')').join(' · ')}</div>`:'<div class="inline-note">No hay alertas de reposición con los parámetros configurados.</div>'}</section>
       <div class="inline-note"><strong>Nota:</strong> el registro interno de un gasto sin factura no sustituye la documentación fiscal exigible. Conserva el justificante disponible y consulta a tu gestoría sobre su tratamiento.</div>`;
     for (const [id,value] of typed) { const el=document.getElementById(id); if (el) el.value=value; }
@@ -1061,7 +1196,6 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
 
   function renderKitchen() {
-    const calls = state.calls || [];
     const orders = state.orders || [];
     const groups = [
       { id:'preparing', title:'En cocina', statuses:['new','preparing'] },
@@ -1069,7 +1203,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     ];
     $('#main').innerHTML = `
       <div class="page-head"><div><div class="page-kicker">Comandero y caja</div><h1 class="page-title">Cocina y caja</h1><p class="page-subtitle">Las comandas aparecen aquí cuando el cliente confirma su pedido. Marca cada plato al terminar.</p></div><div class="head-actions"><span class="connection-pill ${offline ? 'is-offline' : ''}"><i></i><span>${offline ? 'Sin conexión' : 'Sincronización activa'}</span></span>${moduleOn('marketing') ? '<button class="btn" data-action="loy-open-stamp">⭐ Fidelidad</button>' : ''}<button class="btn" data-action="pickup-kiosk">Tótem de recogida</button><button class="btn" data-action="caja-ir">€ Ir a la caja</button><button class="btn" data-action="refresh">↻ Actualizar</button></div></div>
-      ${calls.length ? `<div class="call-list">${calls.map(call => `<button class="call-chip" data-dismiss-call="${esc(call.id)}">🔔 ${esc(call.tableId || 'Recogida')} pide ayuda <span>×</span></button>`).join('')}</div>` : ''}
+      ${callChips()}
       <div class="kitchen-columns">${groups.map(group => {
         const items = orders.filter(order => group.statuses.includes(order.status));
         return `<section class="kitchen-column"><div class="column-head"><strong>${group.title}</strong><span class="count-badge">${items.length}</span></div>${items.length ? items.map(order => renderTicket(order)).join('') : '<div class="empty-state">Sin comandas</div>'}</section>`;
@@ -1084,29 +1218,29 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
 
   function renderTicket(order) {
-    const canCancel = order.status === 'new' && Date.now() < Number(order.cancelUntil || 0);
     const label = order.tableId || 'Para recoger';
     return `<article class="ticket"><div class="ticket-head"><div><div class="ticket-id">${esc(label)}</div><div class="ticket-time">${esc(order.id.slice(-6).toUpperCase())} · ${timeAgo(order.createdAt)}</div></div><span class="ticket-type">${order.instant ? '⚡ Pago inmediato' : order.source === 'qr' ? 'QR' : 'Equipo'}</span></div>
       <div class="ticket-items">${order.items.map((item,index) => `<label class="ticket-line ${item.done ? 'is-done' : ''}"><input type="checkbox" data-order-item="${esc(order.id)}" data-index="${index}" ${item.done ? 'checked' : ''}><span>${esc(item.qty)} × ${esc(item.name)}${courseDetailsMarkup(item)}</span></label>`).join('')}</div>
       <div class="ticket-foot"><span class="ticket-total">${money(order.remainingTotal ?? order.total)}</span><button class="btn btn-small" data-action="print-order" data-id="${esc(order.id)}">🖶 Imprimir</button>${order.status === 'preparing' ? '<span class="ticket-type">Marca los platos al terminar</span>' : `<button class="btn btn-primary btn-small" data-pay-order="${esc(order.id)}">Cobrar</button>`}</div>
       ${order.pickupCode ? `<div class="ticket-note">Recogida · código ${esc(order.pickupCode)}${order.pickupArrived ? ' · cliente en el local' : ''}</div>` : ''}
-      ${canCancel ? '<div class="ticket-note">El cliente puede corregir o cancelar durante los primeros 45 segundos.</div>' : ''}
     </article>`;
   }
 
   function cartTotal() { return cart.reduce((sum, item) => sum + item.total * item.qty, 0); }
-  // Alta, edición y baja de productos de la carta (también sin internet).
+  // Alta, edición y baja de productos y categorías sin conexión: las mismas reglas que src/worker.js.
+  const plainName = value => String(value || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
   function saveMenuItem(menu, action) {
     const name = String(action.name || '').trim().slice(0, 80);
     if (!name) return 'Invalid name';
-    const price = Math.round(Math.max(0, Math.min(100000, Number(action.price) || 0)) * 100) / 100;
+    if (action.price === '' || action.price == null || !Number.isFinite(Number(action.price))) return 'Invalid price';
+    const price = Math.round(Math.max(0, Math.min(100000, Number(action.price))) * 100) / 100;
     const description = String(action.description || '').trim().slice(0, 300);
-    let cat = menu.find(c => c.id === action.categoryId);
+    const catName = String(action.categoryName || '').trim().slice(0, 40);
+    let cat = menu.find(c => c.id === action.categoryId) || (catName ? menu.find(c => plainName(c.name) === plainName(catName)) : null);
     if (!cat) {
-      const catName = String(action.categoryName || '').trim().slice(0, 40);
       if (!catName) return 'Invalid category';
       if (menu.length >= 40) return 'Too many categories';
-      let cid = catName.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
+      let cid = plainName(catName).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
       for (let n = 2; menu.some(c => c.id === cid); n++) cid = `${cid.replace(/-\d+$/, '')}-${n}`;
       cat = { id:cid, name:catName, icon:'🍴', items:[] };
       menu.push(cat);
@@ -1122,11 +1256,18 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     } else if (from !== cat) { from.items = from.items.filter(i => i !== item); cat.items.push(item); }
     item.name = name; item.price = price; item.description = description;
     if ([0, 4, 5, 10, 21].includes(Number(action.vatRate)) && action.vatRate !== '' && action.vatRate != null) item.vatRate = Number(action.vatRate); else delete item.vatRate;
+    if (Array.isArray(action.allergens)) item.allergens = EU_ALLERGENS.map(([allergen]) => allergen).filter(allergen => action.allergens.includes(allergen));
+    else if (action.allergens === null) delete item.allergens;
     return null;
+  }
+  function saveCategory(menu, action) {
+    const cat = menu.find(c => c.id === action.id), name = String(action.name || '').trim().slice(0, 40), icon = String(action.icon || '').trim().slice(0, 12);
+    if (!cat || !name || menu.some(c => c !== cat && plainName(c.name) === plainName(name))) return;
+    cat.name = name; if (icon) cat.icon = icon;
   }
   function removeMenuItem(menu, id) {
     for (const c of menu) { const before = c.items.length; c.items = c.items.filter(i => i.id !== id); if (c.items.length !== before) return null; }
-    return 'Menu item not found';
+    return 'ese plato ya no está en la carta';
   }
   function findMenuItem(itemId) { for (const cat of state.menu) { const found = cat.items.find(item => item.id === itemId); if (found) return found; } return null; }
 
@@ -1146,19 +1287,19 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       commit({ type:'table.item.add', tableId:activeTable, orderId:newId, item:{ itemId:item.id, name:item.name, qty:1, modifiers:labels, courses, lineTotal:Math.round(baseTotal*100)/100 } }).then(result => {
         if (result.error) { toast(`No se pudo añadir: ${result.serverError || result.error.message || 'error del servidor'}`, true); return; }
         if (staffTableMode) renderTableOrderModal();
-        toast(`${item.name} añadido a la mesa ${activeTable}`);
+        toast(`Añadido a la mesa ${activeTable}: ${item.name}`);
       });
       return;
     }
     const existing=cart.find(line=>line.key===key);if(existing)existing.qty+=1;else cart.push({key,itemId:item.id,name:item.name,unit:Number(item.price),modifiers:labels,courses,modifierTotal:extra+chosen.reduce((sum,m)=>sum+Number(m.price||0),0),total:baseTotal,qty:1});
     if (staffTableMode) renderTableOrderModal(); else renderCustomerOrder();
     refreshReelsCart();
-    toast(`${item.name} añadido al pedido`);
+    toast(`Añadido al pedido: ${item.name}`);
   }
 
-  function openPackageEditor(itemId){const item=findMenuItem(itemId);if(!item)return;editingPackageId=itemId;const courses=item.courses?.length?item.courses:[{name:'Primer plato',required:true,options:[]},{name:'Segundo plato',required:true,options:[]},{name:'Postre',required:true,options:[]}];const fields=courses.map((c,i)=>`<section class="panel" style="padding:12px;margin:10px 0"><div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="${esc(c.name)}"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" ${c.required!==false?'checked':''}> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="4" data-course-options="${i}">${esc((c.options||[]).map(o=>o.name+' | '+(Number(o.supplement)||0)).join('\n'))}</textarea></div></section>`).join('');showModal(`<div class="modal-head"><div><h2>Configurar menú · ${esc(item.name)}</h2><p>Precio base más suplementos según la opción elegida.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Precio base (€)</label><input id="packageBasePrice" type="number" min="0" step="0.01" value="${Number(item.price)||0}"></div><div id="packageCourseFields">${fields}</div><button class="btn btn-small" data-action="package-add-course">＋ Añadir tiempo</button><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="package-save">Guardar menú</button></div>`,true);}
+  function openPackageEditor(itemId){const item=findMenuItem(itemId);if(!item)return;editingPackageId=itemId;const courses=item.courses?.length?item.courses:[{name:'Primer plato',required:true,options:[]},{name:'Segundo plato',required:true,options:[]},{name:'Postre',required:true,options:[]}];const fields=courses.map((c,i)=>`<section class="panel" style="padding:12px;margin:10px 0"><div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="${esc(c.name)}"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" ${c.required!==false?'checked':''}> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="4" data-course-options="${i}">${esc((c.options||[]).map(o=>o.name+' | '+numberText(o.supplement||0)).join('\n'))}</textarea></div></section>`).join('');showModal(`<div class="modal-head"><div><h2>Configurar menú · ${esc(item.name)}</h2><p>Precio base más suplementos según la opción elegida.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Precio base (€)</label><input id="packageBasePrice" inputmode="decimal" autocomplete="off" value="${numberText(item.price||0)}"></div><div id="packageCourseFields">${fields}</div><button class="btn btn-small" data-action="package-add-course">＋ Añadir tiempo</button><div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="package-save">Guardar menú</button></div>`,true);}
   function addPackageCourseField(){const wrap=$('#packageCourseFields'),i=wrap.querySelectorAll('[data-course-name]').length,section=document.createElement('section');section.className='panel';section.style.padding='12px';section.innerHTML=`<div class="form-field"><label>Nombre del tiempo</label><input data-course-name="${i}" value="Nuevo tiempo"></div><label class="checkbox-line"><input type="checkbox" data-course-required="${i}" checked> Obligatorio</label><div class="form-field"><label>Opciones (una por línea: nombre | suplemento €)</label><textarea rows="3" data-course-options="${i}"></textarea></div>`;wrap.append(section);}
-  async function savePackageEditor(){const courses=[...document.querySelectorAll('[data-course-name]')].map((input,i)=>{const name=input.value.trim(),raw=document.querySelector(`[data-course-options="${i}"]`)?.value||'',options=raw.split('\n').map(x=>x.trim()).filter(Boolean).map((line,j)=>{const p=line.split('|');return {id:`opt-${i}-${j}`,name:p[0].trim(),supplement:Math.max(0,Number((p[1]||'0').trim().replace(',','.'))||0),available:true};}).filter(o=>o.name);return {id:`course-${i}`,name,required:document.querySelector(`[data-course-required="${i}"]`)?.checked!==false,options};}).filter(c=>c.name);if(!courses.length||courses.some(c=>c.required&&!c.options.length)){toast('Cada tiempo obligatorio necesita opciones.',true);return;}const result=await commit({type:'menu.package.update',itemId:editingPackageId,price:Math.max(0,Number($('#packageBasePrice').value)||0),courses});closeModal();toast(result.offline?'Guardado localmente; pendiente de sincronizar.':'Menú configurado y guardado.');}
+  async function savePackageEditor(){const courses=[...document.querySelectorAll('[data-course-name]')].map((input,i)=>{const name=input.value.trim(),raw=document.querySelector(`[data-course-options="${i}"]`)?.value||'',options=raw.split('\n').map(x=>x.trim()).filter(Boolean).map((line,j)=>{const p=line.split('|');return {id:`opt-${i}-${j}`,name:p[0].trim(),supplement:readNumber({value:p[1],focus(){}}),available:true};}).filter(o=>o.name);return {id:`course-${i}`,name,required:document.querySelector(`[data-course-required="${i}"]`)?.checked!==false,options};}).filter(c=>c.name);if(!courses.length||courses.some(c=>c.required&&!c.options.length)){toast('Cada tiempo obligatorio necesita opciones.',true);return;}const result=await commit({type:'menu.package.update',itemId:editingPackageId,price:readNumber($('#packageBasePrice')),courses});closeModal();toast(result.offline?'Guardado localmente; pendiente de sincronizar.':'Menú configurado y guardado.');}
   // ── Carta en vídeo ────────────────────────────────────────────────────────
   // Foto y vídeo por producto (R2), editor en la vista Carta y visor vertical tipo reels
   // en la carta del cliente. El vídeo puede generarse con IA a partir de la foto.
@@ -1383,8 +1524,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const res = await fetch(`/api/backoffice?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' } });
       if (!res.ok) throw new Error(res.status);
       const data = await res.json(); const changed = JSON.stringify(data) !== JSON.stringify(backoffice); backoffice = data;
-      const typing = document.activeElement && $('#main')?.contains(document.activeElement) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-      if (changed && !typing && !$('#modalRoot')?.innerHTML && ['purchasing', 'inventory'].includes(view)) render();
+      if (changed && !$('#modalRoot')?.innerHTML && ['purchasing', 'inventory'].includes(view)) renderRemote();
     } catch (_) { /* sin conexión: la pantalla sigue con lo calculado en el dispositivo */ }
     backofficeLoading = false;
   }
@@ -1492,7 +1632,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       </section>
       <section class="panel management-section"><div class="management-head"><div><h2>Proveedores</h2><p class="panel-intro">El WhatsApp y el correo se usan para enviar pedidos y reclamaciones. Los días de pedido (L, M, X, J, V, S, D) y el pedido mínimo los usa Zina para avisarte.</p></div></div>
           <div class="management-table-wrap"><table class="management-table" style="min-width:760px"><thead><tr><th>Nombre</th><th>Contacto</th><th>WhatsApp</th><th>Correo</th><th>Días de pedido</th><th>Mínimo €</th></tr></thead><tbody>
-          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="contact" value="${esc(s.contact || '')}" placeholder="Ana" style="width:100px"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel" style="width:130px"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td><td><input data-sup="orderDays" value="${esc(s.orderDays || '')}" placeholder="L, X, V" style="width:80px"></td><td><input data-sup="minOrder" type="number" min="0" step="1" value="${s.minOrder || ''}" style="width:70px"></td></tr>`).join('')}
+          ${[...knownNames.map(n => supplierByName(n) || { name:n }), { name:'' }].map((s, i) => `<tr data-supplier-row="${i}"><td><input data-sup="name" value="${esc(s.name)}" placeholder="Nuevo proveedor"></td><td><input data-sup="contact" value="${esc(s.contact || '')}" placeholder="Ana" style="width:100px"></td><td><input data-sup="phone" value="${esc(s.phone || '')}" placeholder="34600111222" inputmode="tel" style="width:130px"></td><td><input data-sup="email" value="${esc(s.email || '')}" placeholder="pedidos@proveedor.es" inputmode="email"></td><td><input data-sup="orderDays" value="${esc(s.orderDays || '')}" placeholder="L, X, V" style="width:80px"></td><td><input data-sup="minOrder" inputmode="decimal" autocomplete="off" value="${numberText(s.minOrder || '')}" style="width:70px"></td></tr>`).join('')}
           </tbody></table></div><button class="btn btn-small btn-primary" data-action="buy-suppliers-save" style="margin-top:10px">Guardar proveedores</button>
       </section>
       <div class="management-grid">
@@ -1532,7 +1672,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         <div class="form-field"><label>Nº de albarán</label><input id="noteNumber" value="${esc(d.number)}" style="width:110px"></div><div class="form-field"><label>Fecha</label><input id="noteDate" type="date" value="${esc(d.date)}"></div></div>
       ${d.reading ? '<div class="inline-note">⏳ <span>Leyendo el albarán…</span></div>' : ''}
       <div class="management-table-wrap"><table class="management-table"><thead><tr><th>En el albarán</th><th>Producto del inventario</th><th>Cantidad</th><th>Unidad</th><th>€/ud. sin IVA</th><th></th></tr></thead><tbody id="noteLines">
-      ${d.lines.map((l, i) => `<tr data-note-line="${i}"><td><input data-nl="name" value="${esc(l.name)}" placeholder="Nombre en el albarán" style="width:140px"></td><td><select data-nl="inventoryId" style="max-width:160px">${opts(l.newItem ? '__new' : l.inventoryId)}</select></td><td><input data-nl="qty" type="number" step="0.01" min="0" value="${l.qty || ''}" style="width:70px"></td><td><input data-nl="unit" value="${esc(l.unit || '')}" style="width:60px"></td><td><input data-nl="unitPrice" type="number" step="0.0001" min="0" value="${l.unitPrice || ''}" style="width:80px"></td><td><button class="btn btn-small" data-action="buy-note-line-remove" data-i="${i}">✕</button></td></tr>`).join('')}
+      ${d.lines.map((l, i) => `<tr data-note-line="${i}"><td><input data-nl="name" value="${esc(l.name)}" placeholder="Nombre en el albarán" style="width:140px"></td><td><select data-nl="inventoryId" style="max-width:160px">${opts(l.newItem ? '__new' : l.inventoryId)}</select></td><td><input data-nl="qty" inputmode="decimal" autocomplete="off" value="${numberText(l.qty || '')}" style="width:70px"></td><td><input data-nl="unit" value="${esc(l.unit || '')}" style="width:60px"></td><td><input data-nl="unitPrice" inputmode="decimal" autocomplete="off" value="${numberText(l.unitPrice || '')}" style="width:80px"></td><td><button class="btn btn-small" data-action="buy-note-line-remove" data-i="${i}">✕</button></td></tr>`).join('')}
       </tbody></table></div>
       <button class="btn btn-small" data-action="buy-note-line-add">＋ Línea</button>
       <div class="inline-note"><span>Total calculado: <strong id="noteTotal">${money(total)}</strong>${d.declaredTotal ? ` · el albarán dice ${money(d.declaredTotal)}` : ''}</span></div>
@@ -1542,7 +1682,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   function syncNoteDraft() {
     const d = noteDraft; if (!d || !$('#noteSupplier')) return;
     d.supplier = $('#noteSupplier').value.trim(); d.number = $('#noteNumber').value.trim(); d.date = $('#noteDate').value;
-    d.lines = $$('[data-note-line]').map(row => { const sel = $('[data-nl="inventoryId"]', row).value; return { name:$('[data-nl="name"]', row).value.trim(), inventoryId: sel === '__new' ? '' : sel, newItem: sel === '__new', qty:Number($('[data-nl="qty"]', row).value) || 0, unit:$('[data-nl="unit"]', row).value.trim(), unitPrice:Number($('[data-nl="unitPrice"]', row).value) || 0 }; });
+    d.lines = $$('[data-note-line]').map(row => { const sel = $('[data-nl="inventoryId"]', row).value; return { name:$('[data-nl="name"]', row).value.trim(), inventoryId: sel === '__new' ? '' : sel, newItem: sel === '__new', qty:readNumber($('[data-nl="qty"]', row)), unit:$('[data-nl="unit"]', row).value.trim(), unitPrice:readNumber($('[data-nl="unitPrice"]', row)) }; });
   }
   const normName = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
   function guessInventory(name) {
@@ -1574,7 +1714,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const item = state.inventory.find(i => i.id === id); if (!item) return;
     const bottle = item.kind === 'bottle';
     showModal(`<div class="modal-head"><div><h2>Merma · ${esc(item.name)}</h2><p>Lo que se tira o no se vende. Se descuenta del stock y suma al coste de mermas.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="form-row"><div class="form-field"><label>Cantidad</label><input id="wasteQty" type="number" min="0" step="0.01" autofocus></div><div class="form-field"><label>Unidad</label><input id="wasteUnit" value="${esc(bottle ? 'ml' : item.unit || '')}" style="width:90px"></div>
+      <div class="form-row"><div class="form-field"><label>Cantidad</label><input id="wasteQty" inputmode="decimal" autocomplete="off" autofocus></div><div class="form-field"><label>Unidad</label><input id="wasteUnit" value="${esc(bottle ? 'ml' : item.unit || '')}" style="width:90px"></div>
       <div class="form-field"><label>Motivo</label><select id="wasteReason">${WASTE_REASONS.map(r => `<option>${r}</option>`).join('')}</select></div></div>
       <div class="form-field"><label>Nota (opcional)</label><input id="wasteNote" placeholder="Ej. cámara 2 sin frío"></div>
       <small class="mod-label">Stock actual: ${bottle ? `${Number(item.remainingMl || 0)} ml` : `${fmtQty(item.quantity)} ${esc(item.unit || '')}`}${unitCostOf(item) ? ` · ${money(unitCostOf(item))}/${esc(item.costUnit || item.unit || '')}` : ''}</small>
@@ -1583,7 +1723,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   function openCount() {
     showModal(`<div class="modal-head"><div><h2>Recuento de inventario</h2><p>Cuenta lo que hay de verdad. Deja en blanco lo que no cuentes. La diferencia con el stock teórico (compras − ventas − mermas) se guarda en euros.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Producto</th><th>Teórico</th><th>Contado</th><th>Diferencia</th></tr></thead><tbody>
-      ${state.inventory.map(i => { const bottle = i.kind === 'bottle'; const exp = bottle ? Number(i.remainingMl || 0) : Number(i.quantity || 0); return `<tr><td>${esc(i.name)}</td><td>${fmtQty(exp)} ${esc(bottle ? 'ml' : i.unit || '')}</td><td><input type="number" min="0" step="0.01" data-count-id="${esc(i.id)}" data-expected="${exp}" style="width:90px"></td><td data-count-diff="${esc(i.id)}">—</td></tr>`; }).join('')}
+      ${state.inventory.map(i => { const bottle = i.kind === 'bottle'; const exp = bottle ? Number(i.remainingMl || 0) : Number(i.quantity || 0); return `<tr><td>${esc(i.name)}</td><td>${fmtQty(exp)} ${esc(bottle ? 'ml' : i.unit || '')}</td><td><input inputmode="decimal" autocomplete="off" data-count-id="${esc(i.id)}" data-expected="${exp}" style="width:90px"></td><td data-count-diff="${esc(i.id)}">—</td></tr>`; }).join('')}
       </tbody></table></div>
       <div class="form-field"><label>Nota</label><input id="countNote" placeholder="Ej. cierre de mes"></div>
       <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-count-save">Guardar recuento</button></div>`, true);
@@ -1618,13 +1758,13 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const names = [...new Set([...(state.suppliers || []).map(s => s.name), ...state.inventory.map(i => i.supplier).filter(Boolean)])];
     showModal(`<div class="modal-head"><div><h2>Pedido a proveedor</h2><p>Revisa cantidades antes de guardarlo. Se guarda como borrador.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <div class="form-row"><div class="form-field"><label>Proveedor</label><input id="poSupplier" list="poSupplierList" value="${esc(draft.supplier || '')}"><datalist id="poSupplierList">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Entrega</label><input id="poDelivery" type="date"></div></div>
-      <div id="poLines">${lines.map((l, i) => `<div class="form-row po-line"><select data-po="inventoryId"><option value="">— Producto —</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === l.inventoryId ? 'selected' : ''}>${esc(inv.name)}</option>`).join('')}</select><input data-po="qty" type="number" min="0" step="0.1" value="${Number(l.qty) || ''}" placeholder="Cant." style="width:80px"><input data-po="unit" value="${esc(l.unit || 'unidades')}" style="width:90px"><input data-po="unitPrice" type="number" min="0" step="0.0001" value="${Number(l.unitPrice) || ''}" placeholder="€ pactado" style="width:100px"></div>`).join('')}</div>
+      <div id="poLines">${lines.map((l, i) => `<div class="form-row po-line"><select data-po="inventoryId"><option value="">— Producto —</option>${state.inventory.map(inv => `<option value="${esc(inv.id)}" ${inv.id === l.inventoryId ? 'selected' : ''}>${esc(inv.name)}</option>`).join('')}</select><input data-po="qty" inputmode="decimal" autocomplete="off" value="${numberText(l.qty || '')}" placeholder="Cant." style="width:80px"><input data-po="unit" value="${esc(l.unit || 'unidades')}" style="width:90px"><input data-po="unitPrice" inputmode="decimal" autocomplete="off" value="${numberText(l.unitPrice || '')}" placeholder="€ pactado" style="width:100px"></div>`).join('')}</div>
       <button class="btn btn-small" data-action="buy-line-add">＋ Línea</button>
       <div class="form-field"><label>Nota para el proveedor</label><input id="poNote" value="${esc(draft.note || '')}" placeholder="Ej. entregar antes de las 10:00"></div>
       <div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="buy-order-save">Guardar pedido</button></div>`, true);
   }
   function readOrderLines() {
-    return $$('#poLines .po-line').map(row => { const id = $('[data-po="inventoryId"]', row).value; const inv = state.inventory.find(i => i.id === id); return { inventoryId:id, name:inv?.name || '', qty:Number($('[data-po="qty"]', row).value) || 0, unit:$('[data-po="unit"]', row).value.trim() || inv?.unit || 'unidades', unitPrice:Number($('[data-po="unitPrice"]', row).value) || 0 }; }).filter(l => l.name && l.qty > 0);
+    return $$('#poLines .po-line').map(row => { const id = $('[data-po="inventoryId"]', row).value; const inv = state.inventory.find(i => i.id === id); return { inventoryId:id, name:inv?.name || '', qty:readNumber($('[data-po="qty"]', row)), unit:$('[data-po="unit"]', row).value.trim() || inv?.unit || 'unidades', unitPrice:readNumber($('[data-po="unitPrice"]', row)) }; }).filter(l => l.name && l.qty > 0);
   }
 
   function receiveIssues(row) {
@@ -1643,7 +1783,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="form-row"><label class="upload-card" style="min-height:70px">📷 <strong>${r.fromPhoto ? 'Repetir foto del albarán' : 'Foto del albarán'}</strong><small>Se lee con IA · revisa el resultado</small><input type="file" accept="image/*" capture="environment" data-albaran-upload hidden></label><div class="form-field"><label>Nº de albarán</label><input id="rcvNumber" value="${esc(r.noteNumber)}"></div></div>
       ${r.reading ? '<div class="inline-note">⏳ <span>Leyendo el albarán…</span></div>' : ''}
       <div class="management-table-wrap"><table class="management-table"><thead><tr><th>Producto</th><th>Pedido</th><th>Recibido</th><th>€ pactado</th><th>€ albarán</th><th>Diferencias</th></tr></thead><tbody>
-      ${r.rows.map((row, i) => `<tr class="${row.issues.length ? 'buy-row-bad' : ''}"><td><strong>${esc(row.name)}</strong>${row.noteName && row.noteName !== row.name ? `<br><small class="mod-label">Albarán: ${esc(row.noteName)}</small>` : ''}</td><td>${row.orderedQty} ${esc(row.unit)}</td><td><input type="number" step="0.01" min="0" data-rcv="receivedQty" data-i="${i}" value="${row.receivedQty}" style="width:80px"></td><td>${row.agreedPrice ? money(row.agreedPrice) : '—'}</td><td><input type="number" step="0.0001" min="0" data-rcv="notePrice" data-i="${i}" value="${row.notePrice || ''}" style="width:90px"></td><td>${row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓'}</td></tr>`).join('')}
+      ${r.rows.map((row, i) => `<tr class="${row.issues.length ? 'buy-row-bad' : ''}"><td><strong>${esc(row.name)}</strong>${row.noteName && row.noteName !== row.name ? `<br><small class="mod-label">Albarán: ${esc(row.noteName)}</small>` : ''}</td><td>${row.orderedQty} ${esc(row.unit)}</td><td><input inputmode="decimal" autocomplete="off" data-rcv="receivedQty" data-i="${i}" value="${numberText(row.receivedQty)}" style="width:80px"></td><td>${row.agreedPrice ? money(row.agreedPrice) : '—'}</td><td><input inputmode="decimal" autocomplete="off" data-rcv="notePrice" data-i="${i}" value="${numberText(row.notePrice || '')}" style="width:90px"></td><td>${row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓'}</td></tr>`).join('')}
       </tbody></table></div>
       ${r.extras.length ? `<div class="inline-note is-warn"><span><strong>En el albarán pero no en el pedido:</strong> ${esc(r.extras.map(e => `${e.name}${e.quantity ? ' (' + e.quantity + ')' : ''}`).join(', '))}</span></div>` : ''}
       <div id="rcvSummary">${receiveSummary()}</div>
@@ -1710,14 +1850,14 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     if (a === 'buy-waste') { openWaste(button.dataset.id); return true; }
     if (a === 'buy-waste-save') {
-      const qty = Number($('#wasteQty').value) || 0; if (!qty) { toast('Indica la cantidad.', true); return true; }
+      const qty = readNumber($('#wasteQty')); if (!qty) { toast('Indica la cantidad.', true); return true; }
       const res = await commit({ type:'inventory.waste', id:`mer-${Date.now()}`, inventoryId:button.dataset.id, qty, unit:$('#wasteUnit').value.trim(), reason:$('#wasteReason').value, note:$('#wasteNote').value.trim() });
       if (!res?.error) { closeModal(); toast('Merma registrada'); loadBackoffice(true); } else toast(res.serverError || 'No se pudo guardar', true);
       return true;
     }
     if (a === 'buy-count') { openCount(); return true; }
     if (a === 'buy-count-save') {
-      const counts = $$('[data-count-id]').filter(i => i.value !== '').map(i => ({ id:i.dataset.countId, qty:Number(i.value) }));
+      const counts = $$('[data-count-id]').filter(i => i.value.trim()).map(i => ({ id:i.dataset.countId, qty:readNumber(i) }));
       if (!counts.length) { toast('No has contado nada.', true); return true; }
       const res = await commit({ type:'inventory.count', id:`cnt-${Date.now()}`, counts, note:$('#countNote').value.trim() });
       if (!res?.error) { closeModal(); const c = state.stockCounts?.[0]; toast(c ? `Recuento guardado · diferencia ${money(c.diffValue)}` : 'Recuento guardado'); loadBackoffice(true); } else toast(res.serverError || 'No se pudo guardar', true);
@@ -1757,7 +1897,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       return true;
     }
     if (a === 'buy-suppliers-save') {
-      const suppliers = $$('[data-supplier-row]').map(row => ({ ...(supplierByName($('[data-sup="name"]', row).value.trim()) || {}), ...Object.fromEntries(['name', 'contact', 'phone', 'email', 'orderDays', 'minOrder'].map(k => [k, $(`[data-sup="${k}"]`, row).value.trim()])) })).filter(s => s.name);
+      const suppliers = $$('[data-supplier-row]').map(row => ({ ...(supplierByName($('[data-sup="name"]', row).value.trim()) || {}), ...Object.fromEntries(['name', 'contact', 'phone', 'email', 'orderDays'].map(k => [k, $(`[data-sup="${k}"]`, row).value.trim()])), minOrder:readNumber($('[data-sup="minOrder"]', row)) })).filter(s => s.name);
       await commit({ type:'suppliers.update', suppliers }); toast('Proveedores guardados'); return true;
     }
     if (a === 'buy-phones-save') { await commit({ type:'settings.update', patch:{ assistantPhones:$('#assistantPhones').value.split(/[,;\s]+/).filter(Boolean) } }); toast('Números guardados'); return true; }
@@ -1780,11 +1920,13 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (notePhoto) { readNotePhoto(notePhoto.files?.[0]); return; }
     if (event.target.id === 'aiProvider') { const p = aiConfig?.providers?.[event.target.value]; if (p) { $('#aiModel').value = aiConfig.provider === event.target.value ? aiConfig.model : p.defaultModel; $('#aiKey').placeholder = aiConfig.provider === event.target.value && aiConfig.keySet ? 'Déjala en blanco para mantener la actual' : p.keyHint; const link = $('#aiKeyUrl'); if (link) { link.href = p.keyUrl; link.textContent = p.keyUrl; } } return; }
     const nl = event.target.closest('[data-nl]');
-    if (nl && noteDraft) { syncNoteDraft(); const t = $('#noteTotal'); if (t) t.textContent = money(noteDraft.lines.reduce((s, l) => s + l.qty * l.unitPrice, 0)); if (nl.dataset.nl === 'inventoryId') { const inv = state.inventory.find(i => i.id === nl.value); const row = nl.closest('tr'); if (inv && !$('[data-nl="unit"]', row).value) $('[data-nl="unit"]', row).value = inv.unit || ''; } return; }
+    if (nl && noteDraft) { try { syncNoteDraft(); } catch (e) { if (!(e instanceof BadNumber)) throw e; toast(e.message, true); return; } const t = $('#noteTotal'); if (t) t.textContent = money(noteDraft.lines.reduce((s, l) => s + l.qty * l.unitPrice, 0)); if (nl.dataset.nl === 'inventoryId') { const inv = state.inventory.find(i => i.id === nl.value); const row = nl.closest('tr'); if (inv && !$('[data-nl="unit"]', row).value) $('[data-nl="unit"]', row).value = inv.unit || ''; } return; }
     const rcv = event.target.closest('[data-rcv]');
     if (rcv && receiving) {
       // Actualización en el sitio: re-renderizar el modal aquí se come el clic del botón que provocó el blur.
-      const row = receiving.rows[Number(rcv.dataset.i)]; row[rcv.dataset.rcv] = Number(rcv.value) || 0; if (rcv.dataset.rcv === 'receivedQty') row.missing = false;
+      const row = receiving.rows[Number(rcv.dataset.i)], typed = parseNumber(rcv.value);
+      if (Number.isNaN(typed)) { toast(`«${rcv.value}» no es un número. Escríbelo así: 12,50.`, true); rcv.value = numberText(row[rcv.dataset.rcv]); return; }
+      row[rcv.dataset.rcv] = typed ?? 0; if (rcv.dataset.rcv === 'receivedQty') row.missing = false;
       row.issues = receiveIssues(row);
       const tr = rcv.closest('tr'); tr.classList.toggle('buy-row-bad', row.issues.length > 0);
       tr.lastElementChild.innerHTML = row.issues.length ? `<span class="buy-bad-text">${esc(row.issues.join('; '))}</span>` : '✓';
@@ -1798,8 +1940,9 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   document.addEventListener('input', event => {
     const c = event.target.closest('[data-count-id]'); if (!c) return;
     const cell = $(`[data-count-diff="${c.dataset.countId}"]`); if (!cell) return;
-    if (c.value === '') { cell.textContent = '—'; return; }
-    const diff = Math.round((Number(c.value) - Number(c.dataset.expected)) * 1000) / 1000;
+    const counted = parseNumber(c.value);
+    if (counted === null || Number.isNaN(counted)) { cell.textContent = '—'; return; }
+    const diff = Math.round((counted - Number(c.dataset.expected)) * 1000) / 1000;
     const item = state.inventory.find(i => i.id === c.dataset.countId);
     const value = item && item.kind !== 'bottle' ? (convertQty(diff, item.unit, item.costUnit || item.unit) ?? 0) * unitCostOf(item) : 0;
     cell.innerHTML = `<span class="${diff < 0 ? 'buy-bad-text' : ''}">${diff > 0 ? '+' : ''}${fmtQty(diff)}${value ? ' · ' + money(value) : ''}</span>`;
@@ -1812,6 +1955,11 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     $('#modalRoot').innerHTML = `<div class="modal-backdrop" data-action="backdrop-close"><div class="modal ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true">${content}</div></div>`;
   }
   function closeModal() { tableModalOpen = false; $('#modalRoot').innerHTML = ''; }
+  // Con la X, con «Cerrar» o tocando fuera: la mesa queda guardada y se vuelve al salón.
+  function leaveTable() {
+    closeModal();
+    if (staffTableMode) { staffTableMode = false; activeTable = null; cart = []; setView('salon'); }
+  }
   // Otro dispositivo cambió algo: la ventana de la mesa abierta se pone al día sin
   // perder el punto donde estaba (así se puede trabajar en el móvil y en la caja a la vez).
   function refreshOpenTableModal() {
@@ -1831,9 +1979,15 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       <div class="cart-total"><span>Total</span><span>${money(cartTotal())}</span></div><div class="modal-actions"><button class="btn" data-action="close-modal">Seguir mirando</button><button class="btn btn-primary" data-action="confirm-order" ${cart.length ? '' : 'disabled'}>Confirmar pedido</button></div>`, false);
   }
 
+  // Los clientes piden desde su móvil. Con la web enlazada, el QR lleva a la web. Sin ella, a este
+  // ordenador por el wifi del local: 127.0.0.1 solo existe dentro del propio ordenador.
+  const onThisComputer = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+  function customerBase() {
+    if (hub?.cloudUrl) return hub.cloudUrl;
+    return hub && onThisComputer && hub.lan?.length ? `http://${hub.lan[0]}:${hub.port || 9101}` : location.origin;
+  }
   function qrUrl(tableId = null) {
-    // Los clientes piden desde su móvil por internet: en el servidor del local el QR apunta a la nube.
-    const url = new URL('/', hub?.cloudUrl || location.origin);
+    const url = new URL('/', customerBase());
     url.searchParams.set('shop', shop);
     url.searchParams.set('pedido', '1');
     if (tableId) url.searchParams.set('mesa', tableId);
@@ -1844,8 +1998,10 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   function openQr(tableId = null) {
     const link = qrUrl(tableId);
     const label = tableId ? `Mesa ${tableId}` : 'Carta y pedido para recoger';
-    const qr = `https://api.qrserver.com/v1/create-qr-code/?size=360x360&margin=8&data=${encodeURIComponent(link)}`;
-    showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${qr}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">Este QR abre la carta con la mesa ya seleccionada. Puedes copiar el enlace o imprimir esta ficha.</p><div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
+    const reach = !hub || hub.cloudUrl ? '' : onThisComputer && !hub.lan?.length
+      ? 'Este ordenador no está conectado a ninguna red, así que el QR todavía no se puede abrir desde un móvil.'
+      : 'Este ordenador no está enlazado con la web: el QR solo abre la carta a quien esté conectado al wifi del local, y hay que volver a imprimirlo si el ordenador cambia de dirección. Se enlaza en Owner › Configuración › Hardware e impresoras.';
+    showModal(`<div class="modal-head"><div><h2>QR · ${esc(label)}</h2><p>Escanéalo con la cámara del móvil para abrir la carta.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="qr-layout"><div class="qr-image-wrap"><img src="${window.KouzinaQr.src(link)}" alt="Código QR para ${esc(label)}"></div><div><p class="panel-intro">${tableId ? 'Este QR abre la carta con la mesa ya seleccionada.' : 'Este QR abre la carta para pedir y recoger.'} Puedes copiar el enlace o imprimir esta ficha.</p>${reach ? `<div class="inline-note">⚠️ <span>${esc(reach)}</span></div>` : ''}<div class="qr-url">${esc(link)}</div><div class="modal-actions"><button class="btn" data-action="copy-qr" data-url="${esc(link)}">Copiar enlace</button><button class="btn btn-primary" data-action="print-qr">Imprimir QR</button></div></div></div>`, true);
   }
 
   // Factura completa (F1): el cliente da su NIF (o documento extranjero),
@@ -1885,25 +2041,53 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (!customer.address.trim()) return { error:'Falta la dirección del cliente.' };
     return { customer };
   }
+  // Dos toques para lo que no tiene vuelta atrás. El segundo no vale si llega casi a la vez: un
+  // doble toque sin querer borraba la mesa entera.
+  function tappedTwice(button, question) {
+    const armedAt = Number(button.dataset.armed || 0), label = button.textContent;
+    if (armedAt) return Date.now() - armedAt > 700;
+    button.dataset.armed = Date.now(); button.textContent = question; button.classList.add('is-armed');
+    setTimeout(() => { delete button.dataset.armed; button.textContent = label; button.classList.remove('is-armed'); }, 5000);
+    return false;
+  }
+  const discounted = (gross, percent) => Math.round(gross * (1 - percent / 100) * 100) / 100;
+  function readDiscount() {
+    const field = $('#tableDiscount'), percent = readNumber(field);
+    if (percent > 100) throw Object.assign(new BadNumber('El descuento no puede pasar del 100 %.'), { field });
+    return percent;
+  }
+  // Lo que se está cobrando y su total. `data-gross` es lo que ha visto quien cobra.
+  function fillAccount(tableId) {
+    const orders = getOrdersForTable(tableId), box = $('#accountLines');
+    box.dataset.gross = tableTotal(tableId);
+    box.innerHTML = orders.map(o=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(o.id.slice(-6).toUpperCase())}</strong><span>${orderStatusLabel(o)}</span></div>${(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)}${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')}${o.splitPaidCount?`<div class="detail-row"><span>Falta por pagar</span><strong>${money(o.remainingTotal)}</strong></div>`:''}</section>`).join('');
+    showDue();
+  }
+  function showDue() {
+    const gross = Number($('#accountLines').dataset.gross); let percent = NaN;
+    try { percent = readDiscount(); } catch (_) {}
+    $('#tableDue').textContent = Number.isNaN(percent) ? '—' : money(discounted(gross, percent));
+    $('#tableBefore').textContent = percent > 0 ? `Sin descuento: ${money(gross)}` : '';
+  }
   function openTableAccount(tableId) {
     const orders = getOrdersForTable(tableId);
     if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
-    const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
-    showModal(`<div class="modal-head"><div><h2>Cobrar · Mesa ${esc(tableId)}</h2><p>${orders.length} comandas incluidas</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+    showModal(`<div class="modal-head"><div><h2>Cobrar · Mesa ${esc(tableId)}</h2><p>${counted(orders.length, 'comanda', 'comandas')}</p></div><button class="icon-close" data-action="close-modal">×</button></div>
       <div class="modal-actions" style="justify-content:flex-start;margin-top:0"><button class="btn" data-action="back-to-table" data-table="${esc(tableId)}">← Volver a la mesa</button></div>
-      ${orders.map(o=>`<section class="panel" style="margin:10px 0;padding:12px"><div class="detail-row"><strong>Comanda ${esc(o.id.slice(-6).toUpperCase())}</strong><span>${o.instant?'⚡ Pago inmediato':o.status==='ready'?'Lista':o.status==='preparing'?'En cocina':'Pendiente'}</span></div>${(o.items||[]).map(i=>`<div class="ticket-line"><span>${esc(i.qty)} × ${esc(i.name)}${i.modifiers?.length?`<small class="ticket-mods">${esc(i.modifiers.join(', '))}</small>`:''}</span><strong>${money(i.lineTotal||0)}</strong></div>`).join('')}<div class="detail-row"><span>Subtotal</span><strong>${money(o.remainingTotal ?? o.total)}</strong></div></section>`).join('')}
-      <div class="cart-total"><span>Total antes de descuento</span><strong>${money(gross)}</strong></div>
-      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" type="number" min="0" max="100" step="1" value="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Factura con datos del cliente</label></div></div>
+      <div id="accountLines"></div>
+      <div class="form-row"><div class="form-field"><label for="tableDiscount">Descuento (%)</label><input id="tableDiscount" inputmode="decimal" autocomplete="off" placeholder="0"></div><div class="form-field"><label>Factura</label><label class="checkbox-line"><input id="tableInvoice" type="checkbox"> Factura con datos del cliente</label></div></div>
       ${customerInvoiceFields()}
       <details class="panel" style="margin:10px 0;padding:12px"><summary><strong>Ya cobrado hoy en esta mesa · ${money(paidToday(tableId).reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></summary>${tableHistoryMarkup(tableId)}</details>
-      <div class="modal-actions"><button class="btn" data-action="print-account" data-table="${esc(tableId)}">🖶 Imprimir cuenta</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar al cliente · cortesía 100%</button></div>`, true);
+      <div class="cart-total is-due"><span>Total a cobrar<small id="tableBefore"></small></span><strong id="tableDue"></strong></div>
+      <div class="modal-actions"><button class="btn" data-action="print-account" data-table="${esc(tableId)}">🖶 Imprimir cuenta</button><button class="btn" data-action="table-account-close" data-table="${esc(tableId)}" data-kind="courtesy">Invitar · cortesía 100 %</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Efectivo">Cobrar · efectivo</button><button class="btn btn-primary" data-action="table-account-close" data-table="${esc(tableId)}" data-method="Tarjeta · TPV externo">Cobrar · tarjeta</button></div>`, true);
+    fillAccount(tableId);
+    $('#tableDiscount').addEventListener('input', showDue);
     wireCustomerInvoice();
   }
 
   function openTable(tableId) {
     const table=state.tables.find(item=>item.id===tableId); if(!table)return;
-    activeTable=tableId; staffTableMode=true; cart=[]; selectedMods={};
-    activeCategory=state.menu[0]?.id||activeCategory;
+    activeTable=tableId; staffTableMode=true; cart=[]; selectedMods={}; activeCategory=null;
     renderTableOrderModal();
   }
 
@@ -1939,63 +2123,83 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     const hour = t => new Date(Number(t)).toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
     const rows = [
       ...today.map(p => ({ at:p.paidAt, html:`<div class="ticket-line"><span><strong>${hour(p.paidAt)} · ${esc(p.method || 'Cobro')}${p.partial ? ` · parte ${esc(p.part)}/${esc(p.parts)}` : ''}${p.discountPercent ? ` · dto. ${esc(p.discountPercent)}%` : ''}</strong>${paidInvoiceButton(p)}${p.items?.length && (!p.partial || p.last) ? `<small class="ticket-mods">${esc(p.items.map(i => `${i.qty}× ${i.name}`).join(', '))}</small>` : ''}</span><strong>${money(p.total)}</strong></div>` })),
-      ...voids.map(v => ({ at:v.at, html:`<div class="ticket-line"><span><strong>${hour(v.at)} · Pedido cancelado</strong><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong style="text-decoration:line-through;color:var(--muted)">${money(v.total)}</strong></div>` }))
+      ...voids.map(v => ({ at:v.at, html:`<div class="ticket-line"><span><strong>${hour(v.at)} · Pedido cancelado${v.por === 'cliente' ? ' por el cliente' : ''}</strong><small class="ticket-mods">${esc((v.items || []).map(i => `${i.qty}× ${i.name}`).join(', '))}</small></span><strong style="text-decoration:line-through;color:var(--muted)">${money(v.total)}</strong></div>` }))
     ].sort((a, b) => b.at - a.at);
     return rows.map(r => r.html).join('') + `<div class="cart-total"><span>Cobrado hoy en esta mesa</span><strong>${money(today.reduce((sum, p) => sum + Number(p.total || 0), 0))}</strong></div>`;
   }
   const lineKeyOf = l => JSON.stringify([l.itemId, l.modifiers || [], (l.courses || []).map(c => c.optionId)]);
   function renderTableOrderModal() {
     const table=state.tables.find(item=>item.id===activeTable); if(!table)return;
-    const category=state.menu.find(cat=>cat.id===activeCategory)||state.menu[0];
+    const menu=filledMenu(), category=currentCategory(menu);
     const existing=getOrdersForTable(activeTable);
     const total=tableTotal(activeTable);
-    const categoryTabs=state.menu.map(cat=>`<button type="button" class="category-tile ${cat.id===category?.id?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${cat.items.length} productos</span></span></button>`).join('');
+    const categoryTabs=menu.map(cat=>`<button type="button" class="category-tile ${cat===category?'is-active':''}" data-category="${esc(cat.id)}"><span class="category-icon">${esc(cat.icon||'🍴')}</span><span><span class="category-name">${esc(cat.name)}</span><span class="category-meta">${counted(cat.items.length,'producto','productos')}</span></span></button>`).join('');
     const products=category?category.items.map(item=>renderMenuItem(item,true)).join(''):'<div class="empty-state">No hay productos en la carta.</div>';
     const lines=existing.flatMap(order=>(order.items||[]).map((item,index)=>({order,item,index})));
     const account=lines.length?lines.map(({order,item,index})=>`<div class="ticket-line"><span><strong>${esc(item.qty)} × ${esc(item.name)}</strong><small class="ticket-mods">${esc([orderStatusLabel(order),...(item.modifiers||[])].join(' · '))}</small></span><span style="display:flex;gap:8px;align-items:center"><strong>${money(item.lineTotal||0)}</strong>${order.splitPaidCount?'':`<span class="qty-stepper"><button type="button" class="btn btn-small" data-action="table-item-remove" data-order="${esc(order.id)}" data-index="${index}" data-key="${esc(lineKeyOf(item))}" aria-label="Quitar uno de ${esc(item.name)}">−</button><button type="button" class="btn btn-small" data-action="table-item-more" data-order="${esc(order.id)}" data-index="${index}" aria-label="Añadir otro ${esc(item.name)}">+</button></span>`}</span></div>`).join(''):'<div class="empty-state">La mesa está vacía. Toca productos de la carta y se guardan solos.</div>';
     const pendingKitchen=existing.filter(order=>order.status==='new').length;
-    const confirmCancel=cancelArmed===activeTable;
     showModal(`<div class="modal-head"><div><h2>Mesa ${esc(table.id)} · ${money(total)}</h2><p>${esc(table.area||'Sala')} · todo se guarda al momento; ciérrala y vuelve cuando quieras</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="modal-actions" style="justify-content:flex-start;margin-top:0">${lines.length?`<button class="btn btn-primary" data-action="table-account" data-table="${esc(activeTable)}">Cobrar ${money(total)}</button>`:''}${pendingKitchen?`<button class="btn" data-action="send-kitchen" data-table="${esc(activeTable)}">Enviar a cocina (${pendingKitchen})</button>`:''}${lines.length?`<button class="btn ${confirmCancel?'btn-danger':''}" data-action="table-cancel" data-table="${esc(activeTable)}" style="${confirmCancel?'background:#b42318;color:#fff;border-color:#b42318':''}">${confirmCancel?'¿Seguro? Toca otra vez para borrar todo':'Cancelar pedido'}</button>`:''}</div>
+      <div class="modal-actions" style="justify-content:flex-start;margin-top:0">${lines.length?`<button class="btn btn-primary" data-action="table-account" data-table="${esc(activeTable)}">Cobrar ${money(total)}</button>`:''}${pendingKitchen?`<button class="btn" data-action="send-kitchen" data-table="${esc(activeTable)}">Enviar a cocina (${pendingKitchen})</button>`:''}${lines.length?`<button class="btn" data-action="table-cancel" data-table="${esc(activeTable)}">Cancelar pedido</button>`:''}</div>
       ${window.KouzinaReservas?.tableNote(activeTable) || ''}
       <section class="panel" style="margin-top:12px;padding:14px"><div class="detail-row"><h3>Cuenta de la mesa</h3><strong>${money(total)}</strong></div>${account}</section>
       <div class="menu-section-head"><h3>Añadir productos</h3><span class="mod-label">Toca un producto y queda guardado en la mesa</span></div>
       <div class="category-grid">${categoryTabs}</div>
-      ${category?`<div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${category.items.length} productos</span></div>`:''}
+      ${category?`<div class="menu-section-head"><h3>${esc(category.name)}</h3><span class="mod-label">${counted(category.items.length,'producto','productos')}</span></div>`:''}
       <div class="menu-grid">${products}</div>
       <details class="panel" style="margin-top:16px;padding:14px"><summary><strong>Historial de hoy de esta mesa</strong></summary>${tableHistoryMarkup(activeTable)}</details>
-      <div class="modal-actions"><button class="btn" data-action="close-modal">Cerrar (se queda guardado)</button></div>`,true);
+      <div class="modal-actions"><button class="btn" data-action="show-qr" data-table="${esc(activeTable)}">▦ QR de la mesa</button>${lines.length?'':`<button class="btn" data-action="delete-table" data-table="${esc(activeTable)}">Eliminar mesa</button>`}<button class="btn" data-action="close-modal">Cerrar (se queda guardado)</button></div>`,true);
     tableModalOpen = true;
   }
   function openMenuItemEditor(itemId = null) {
     const item = itemId ? findMenuItem(itemId) : null;
-    const currentCat = item ? state.menu.find(c => c.items.includes(item))?.id : (activeCategory || state.menu[0]?.id);
-    const vat = item?.vatRate;
+    const currentCat = item ? state.menu.find(c => c.items.includes(item))?.id : currentCategory()?.id;
+    const vat = item?.vatRate, own = item?.allergens, fromRecipe = item ? recipeAllergenInfo(item.id).labels : [];
     showModal(`<div class="modal-head"><div><h2>${item ? 'Editar producto' : 'Nuevo producto'}</h2><p>Se guarda en la carta, en el comandero y en la carta QR.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
-      <div class="form-field"><label for="miName">Nombre</label><input id="miName" maxlength="80" value="${esc(item?.name || '')}" placeholder="Ej. Café con leche"></div>
-      <div class="form-row"><div class="form-field"><label for="miPrice">Precio (IVA incluido)</label><input id="miPrice" inputmode="decimal" value="${item ? String(item.price).replace('.', ',') : ''}" placeholder="1,80"></div>
+      <div id="menuItemForm"><div class="form-field"><label for="miName">Nombre</label><input id="miName" maxlength="80" value="${esc(item?.name || '')}" placeholder="Ej. Café con leche" autocomplete="off"></div>
+      <div class="form-row"><div class="form-field"><label for="miPrice">Precio (IVA incluido)</label><input id="miPrice" inputmode="decimal" value="${numberText(item?.price)}" placeholder="1,80" autocomplete="off"></div>
       <div class="form-field"><label for="miVat">IVA</label><select id="miVat"><option value="">El de Facturación (${state.fiscal?.defaultVatRate ?? 10} %)</option>${[0,4,5,10,21].map(r => `<option value="${r}" ${vat === r ? 'selected' : ''}>${r} %</option>`).join('')}</select></div></div>
       <div class="form-row"><div class="form-field"><label for="miCat">Categoría</label><select id="miCat">${state.menu.map(c => `<option value="${esc(c.id)}" ${c.id === currentCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}<option value="__new">＋ Nueva categoría…</option></select></div>
-      <div class="form-field" id="miNewCatField" hidden><label for="miNewCat">Nombre de la categoría</label><input id="miNewCat" maxlength="40" placeholder="Ej. Bebidas"></div></div>
+      <div class="form-field" id="miNewCatField" ${state.menu.length ? 'hidden' : ''}><label for="miNewCat">Nombre de la categoría</label><input id="miNewCat" maxlength="40" placeholder="Ej. Bebidas"></div></div>
       <div class="form-field"><label for="miDesc">Descripción (opcional)</label><input id="miDesc" maxlength="300" value="${esc(item?.description || '')}"></div>
-      <div class="modal-actions">${item ? `<button type="button" class="btn" data-action="menu-item-remove" data-menu-id="${esc(item.id)}">Eliminar</button>` : ''}<button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="menu-item-save" data-menu-id="${esc(item?.id || '')}">${item ? 'Guardar' : 'Añadir a la carta'}</button></div>`);
-    $('#miCat')?.addEventListener('change', e => { $('#miNewCatField').hidden = e.target.value !== '__new'; });
+      <fieldset class="pick" id="miAllergens"><legend>Alérgenos</legend>${EU_ALLERGENS.map(([id, label, , short]) => `<label title="${esc(label)}"><input type="checkbox" value="${id}" ${own?.includes(id) ? 'checked' : ''}><span>${short}</span></label>`).join('')}<label><input type="checkbox" value="" ${own && !own.length ? 'checked' : ''}><span>Ninguno</span></label>
+      <small>${fromRecipe.length ? `Por su receta ya salen: ${esc(fromRecipe.map(x => x.short).join(', '))}.` : 'Si no marcas nada, en la carta sale «Alérgenos por verificar».'}</small></fieldset></div>
+      <div class="modal-actions">${item ? `<button type="button" class="btn" data-action="menu-item-remove" data-menu-id="${esc(item.id)}">Eliminar</button><button type="button" class="btn" data-action="close-modal">Cancelar</button>` : '<button type="button" class="btn" data-action="menu-item-save" data-again="1">Guardar y añadir otro</button>'}<button class="btn btn-primary" type="button" data-action="menu-item-save" data-menu-id="${esc(item?.id || '')}">${item ? 'Guardar' : 'Añadir a la carta'}</button></div>`);
+    $('#miCat').addEventListener('change', e => { $('#miNewCatField').hidden = e.target.value !== '__new'; if (e.target.value === '__new') $('#miNewCat').focus(); });
+    $('#miAllergens').addEventListener('change', e => { for (const box of $$('input', e.currentTarget)) if (e.target.checked && !box.value !== !e.target.value) box.checked = false; });
+    $('#menuItemForm').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input:not([type=checkbox])')) $('#modalRoot .btn-primary').click(); });
+    if (!item) $('#miName').focus();
   }
-  async function saveMenuItemFromModal(itemId) {
-    const name = $('#miName')?.value.trim();
-    const price = Number(String($('#miPrice')?.value || '').replace(',', '.'));
-    if (!name) { toast('Escribe el nombre del producto.', true); return; }
-    if (!Number.isFinite(price) || price < 0) { toast('Revisa el precio (por ejemplo 1,80).', true); return; }
-    const cat = $('#miCat')?.value;
-    const slug = name.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto';
-    const id = itemId || `${slug}-${Math.random().toString(36).slice(2, 6)}`;
-    const action = { type:'menu.item.save', id, name, price, vatRate:$('#miVat')?.value, description:$('#miDesc')?.value || '', categoryId:cat === '__new' ? '' : cat, categoryName:cat === '__new' ? $('#miNewCat')?.value : '' };
-    if (cat === '__new' && !action.categoryName?.trim()) { toast('Escribe el nombre de la nueva categoría.', true); return; }
-    const r = await commit(action);
+  async function saveMenuItemFromModal(itemId, again = false) {
+    const name = $('#miName').value.trim(), price = parseMoney($('#miPrice').value), cat = $('#miCat').value, newCat = cat === '__new' ? $('#miNewCat').value.trim() : '';
+    const missing = !name ? ['#miName', 'Escribe el nombre del producto.']
+      : price === null ? ['#miPrice', 'Falta el precio. Si no se cobra, pon 0.']
+      : Number.isNaN(price) ? ['#miPrice', 'Revisa el precio (por ejemplo 1,80).']
+      : cat === '__new' && !newCat ? ['#miNewCat', 'Escribe el nombre de la nueva categoría.'] : null;
+    if (missing) { toast(missing[1], true); $(missing[0]).focus(); return; }
+    const id = itemId || `${plainName(name).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'producto'}-${Math.random().toString(36).slice(2, 6)}`;
+    const picked = $$('#miAllergens input:checked').map(box => box.value);
+    const r = await commit({ type:'menu.item.save', id, name, price, vatRate:$('#miVat').value, description:$('#miDesc').value, categoryId:newCat ? '' : cat, categoryName:newCat, allergens:picked.length ? picked.filter(Boolean) : null });
     if (r?.error) { toast(`No se pudo guardar: ${r.serverError || 'error del servidor'}`, true); return; }
-    const saved = state.menu.find(c => c.items.some(i => i.id === id));
-    if (saved) activeCategory = saved.id;
-    closeModal(); render(); toast(itemId ? 'Producto actualizado' : 'Producto añadido a la carta');
+    activeCategory = state.menu.find(c => c.items.some(i => i.id === id))?.id || activeCategory;
+    closeModal(); render(); toast(itemId ? 'Producto actualizado' : `Añadido a la carta: ${name}`);
+    if (again) openMenuItemEditor();
+  }
+  const CATEGORY_ICONS = ['🍴','☀️','🍞','🥐','🥪','🥗','🍲','🍽️','🍳','🥩','🐟','🍕','🍔','☕','🥤','🍺','🍷','🍰','🍦','🧒'];
+  function openCategoryEditor(id) {
+    const cat = state.menu.find(c => c.id === id); if (!cat) return;
+    const icon = cat.icon || '🍴';
+    showModal(`<div class="modal-head"><div><h2>Editar categoría</h2><p>Así se ve en el comandero y en la carta de los clientes.</p></div><button class="icon-close" data-action="close-modal">×</button></div>
+      <div class="form-field"><label for="catName">Nombre</label><input id="catName" maxlength="40" value="${esc(cat.name)}" autocomplete="off"></div>
+      <fieldset class="pick is-icons" id="catIcon"><legend>Icono</legend>${[...new Set([icon, ...CATEGORY_ICONS])].map(x => `<label><input type="radio" name="catIcon" value="${esc(x)}" ${x === icon ? 'checked' : ''}><span>${esc(x)}</span></label>`).join('')}
+      ${cat.items.length ? '<small>Para eliminarla, antes mueve o elimina sus productos.</small>' : ''}</fieldset>
+      <div class="modal-actions">${cat.items.length ? '' : `<button type="button" class="btn" data-action="menu-category-remove" data-id="${esc(id)}">Eliminar</button>`}<button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="menu-category-save" data-id="${esc(id)}">Guardar</button></div>`);
+  }
+  async function saveCategoryFromModal(id, remove) {
+    const name = $('#catName').value.trim();
+    if (!remove && !name) { toast('Escribe el nombre de la categoría.', true); return; }
+    const r = await commit(remove ? { type:'menu.category.remove', id } : { type:'menu.category.save', id, name, icon:$('#catIcon input:checked')?.value });
+    if (r.error) { toast(`No se pudo guardar: ${r.serverError || 'error del servidor'}`, true); return; }
+    closeModal(); toast(remove ? 'Categoría eliminada' : 'Categoría guardada');
   }
   function openAddTable(area = 'Sala') {
     showModal(`<div class="modal-head"><div><h2>Nueva mesa</h2><p>Añade una ventana al plano del salón.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-row"><div class="form-field"><label for="newTableId">Código de mesa</label><input id="newTableId" name="id" placeholder="Ej. B7" maxlength="8" required></div><div class="form-field"><label for="newTableArea">Zona</label><select id="newTableArea" name="area"><option ${area === 'Sala' ? 'selected' : ''}>Sala</option><option ${area === 'Terraza' ? 'selected' : ''}>Terraza</option><option ${area === 'Barra' ? 'selected' : ''}>Barra</option></select></div></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" type="button" data-action="save-new-table">Añadir mesa</button></div>`);
@@ -2026,7 +2230,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         break;
       }
       case 'order.cancel':
-        state.orders = state.orders.filter(order => order.id !== action.id || order.status !== 'new' || Date.now() >= Number(order.cancelUntil || 0));
+        state.orders = state.orders.filter(order => order.id !== action.id);
         break;
       case 'table.item.add': {
         const instant = isInstantMenuItem(action.item.itemId);
@@ -2101,6 +2305,8 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       }
       case 'menu.item.save': saveMenuItem(state.menu, action); break;
       case 'menu.item.remove': removeMenuItem(state.menu, action.id); state.recipes = (state.recipes || []).filter(r => r.menuItemId !== action.id); break;
+      case 'menu.category.save': saveCategory(state.menu, action); break;
+      case 'menu.category.remove': state.menu = state.menu.filter(c => c.id !== action.id || c.items.length); break;
       case 'menu.toggle': {
         const item = findMenuItem(action.id);
         if (item) item.available = item.available === false ? true : false;
@@ -2164,6 +2370,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
         return (setConnection(true), { offline:false, error, serverError:failure.error || '' });
       }
       const payload = await response.json();
+      await pressing;
       if (payload.state) state = normalizeRemoteState(payload.state);
       else applyAction(action);
       saveLocalState();
@@ -2195,7 +2402,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   }
 
   async function loadRemoteState() {
-    if (!navigator.onLine) { setConnection(false); render(); return; }
+    if (!navigator.onLine) { setConnection(false); renderRemote(); return; }
     const known = offline;
     try {
       const response = await fetch(`/api/state?shop=${encodeURIComponent(shop)}`, { headers:{ accept:'application/json' }, signal:AbortSignal.timeout?.(15000) });
@@ -2204,12 +2411,12 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       state = normalizeRemoteState(remote.state || remote);
       saveLocalState();
       setConnection(true);
-      render();
+      await renderRemote();
       await syncQueue();
       connectRealtime();
     } catch (_) {
       setConnection(false);
-      if (!known) render();
+      if (!known) renderRemote();
     }
   }
   // Sin conexión se vuelve a probar solo. El navegador no avisa cuando lo que vuelve es el
@@ -2244,7 +2451,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (refused.length > unpaid.length) toast('Una acción pendiente ya no se puede aplicar.', true);
     saveLocalState();
     syncBusy = false;
-    render();
+    renderRemote();
     if (!remaining.length && refused.length < queue.length) toast('Pedidos y cobros pendientes sincronizados');
   }
 
@@ -2256,13 +2463,15 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       try {
         const message = JSON.parse(event.data);
         if (message.type === 'reservas' && !customerMode) window.KouzinaReservas?.load();
+        if (message.type === 'impresora' && hub && !customerMode) {
+          const known = hub.printer?.pendientes?.length;
+          hub.printer = message.printer; renderNotices();
+          if (message.aviso && !known) toast(message.aviso, true); // con la franja ya puesta, basta con ella
+        }
         if (message.type === 'state' && message.state) {
           state = normalizeRemoteState(message.state);
           saveLocalState();
-          // En Hardware y Marketing no se repinta: borraría lo que se está escribiendo o el archivo elegido.
-          if (view === 'hardware' || view === 'marketing' || view === 'reservas-config') { setTimeout(autoPrintKitchen, 0); return; }
-          render();
-          refreshOpenTableModal();
+          renderRemote().then(refreshOpenTableModal);
         }
       } catch (_) {}
     });
@@ -2276,30 +2485,29 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       id:crypto.randomUUID ? crypto.randomUUID() : `o-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
       tableId:activeTable || 'Para recoger', source:staffTableMode ? 'staff' : 'qr', status:staffTableMode ? 'new' : 'preparing',
       pickupCode:activeTable ? null : String(Math.floor(1000 + Math.random() * 9000)), pickupArrived:false,
-      createdAt:Date.now(), cancelUntil:Date.now()+45000,
+      createdAt:Date.now(), cancelUntil:Date.now()+CANCEL_MS,
       items:cart.map(item => ({ itemId:item.itemId, name:item.name, qty:item.qty, modifiers:item.modifiers, courses:item.courses||[], lineTotal:item.total*item.qty, done:false })),
       total:cartTotal()
     };
-    const wasStaffOrder=staffTableMode, tableId=activeTable, wasInstant=allItemsInstant(order.items);
+    const wasStaffOrder=staffTableMode, wasInstant=allItemsInstant(order.items);
     const result = await commit({ type:'order.create', order });
-    cart = []; selectedMods = {};
+    if (result.error) { toast(`No se ha podido enviar: ${result.serverError || 'error del servidor'}. Tu pedido sigue aquí.`, true); return; }
+    const lines = cart; cart = []; selectedMods = {};
     if (wasStaffOrder) { toast(result.offline ? 'Pedido guardado en este dispositivo.' : (wasInstant ? 'Pago inmediato: listo para cobrar, no pasa por cocina.' : 'Pedido guardado en la mesa. Puedes enviarlo a cocina o cobrarlo.')); renderTableOrderModal(); return; }
     closeModal();
-    toast(result.offline ? 'Pedido guardado. Se enviará al recuperar conexión.' : (wasInstant ? 'Pago inmediato: tu pedido ya está listo, pasa por caja a cobrarlo.' : 'Pedido enviado directamente a cocina'));
-    $('#main').innerHTML = `<div class="customer-header"><div><div class="page-kicker">Pedido confirmado</div><h1 class="page-title">¡Gracias!</h1><p class="page-subtitle">${result.offline ? 'Tu pedido está guardado en este dispositivo y se enviará al recuperar la conexión.' : (wasInstant ? 'Tu pedido es de pago inmediato: pasa por caja a cobrarlo, no necesita cocina.' : 'Tu pedido ya está en cocina. Puedes avisar al equipo si necesitas algo.')}</p></div><div class="customer-table-label">${esc(order.tableId)}</div></div><div class="panel" style="margin-top:16px">${order.pickupCode ? `<div class="detail-row"><span>Tu código de recogida</span><strong style="font-size:24px;letter-spacing:.12em">${esc(order.pickupCode)}</strong></div><p class="panel-intro">Cuando llegues al local, introduce este código en el tótem de recogida.</p>` : ''}<div class="detail-row"><span>Referencia</span><strong>${esc(order.id.slice(-6).toUpperCase())}</strong></div><div class="detail-row"><span>Tiempo para corregir</span><strong id="cancelCountdown">45 s</strong></div><div class="cart-total"><span>Total</span><span>${money(order.total)}</span></div><div class="modal-actions"><button class="btn" data-action="cancel-order" data-id="${esc(order.id)}">Cancelar pedido</button><button class="btn btn-primary" data-action="new-order">Seguir consultando</button></div></div>`;
-    startCancelCountdown(order.id);
+    shownOrder = { id:order.id, at:Date.now(), table:order.tableId, code:order.pickupCode, total:order.total, cart:lines };
+    saveMine([...readMine(), shownOrder]);
+    render(); window.scrollTo(0, 0);
   }
 
-  function startCancelCountdown(orderId) {
-    const deadline = Date.now() + 45000;
-    const timer = window.setInterval(() => {
-      const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-      const target = $('#cancelCountdown');
-      if (target) target.textContent = `${seconds} s`;
-      if (!seconds || !target) window.clearInterval(timer);
-    }, 1000);
+  // La comanda se pudo cobrar o cambiar en otro aparato mientras esta ventana estaba abierta.
+  function orderToPay(id) {
+    const order = state.orders.find(o => o.id === id);
+    if (!order) { closeModal(); toast('Esa comanda ya se ha cobrado o cancelado en otro aparato.', true); return null; }
+    const pending = Number(order.remainingTotal ?? order.total);
+    if (Math.abs(pending - Number($('#payPending')?.dataset.pending)) > 0.004) { payOrder(id); toast(`La cuenta ha cambiado en otro aparato: quedan ${money(pending)}. Revísala antes de cobrar.`, true); return null; }
+    return order;
   }
-
   let modalOrderId = null;
   async function payOrder(orderId) {
     modalOrderId = orderId;
@@ -2308,7 +2516,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     // Si ya se cobró una parte, se sigue dividiendo entre los mismos: si no, la segunda persona pagaría todo lo que queda.
     const already = Number(order.splitPaidCount || 0), pending = Number(order.remainingTotal ?? order.total);
     const parts = Math.max(already + 1, Number(state.paid.find(p => p.id === orderId && p.partial)?.parts) || 2);
-    showModal(`<div class="modal-head"><div><h2>Cerrar cuenta</h2><p>${esc(order.tableId)} · ${esc(order.id.slice(-6).toUpperCase())}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="cart-total"><span>Pendiente</span><span>${money(pending)}</span></div><p class="panel-intro" style="margin-top:9px">Puedes cobrar el total o dividirlo en partes iguales. Los pagos parciales quedan registrados por separado; la cuenta solo se cierra al completar el importe.</p><div class="form-row"><div class="form-field"><label>Dividir entre</label><select id="splitCount">${[2,3,4,5,6].filter(n => n > already).map(n => `<option value="${n}"${n === parts ? ' selected' : ''}>${n} personas</option>`).join('')}</select></div><div class="form-field"><label>Importe por persona</label><input id="splitAmount" readonly value="${money(pending/Math.max(1,parts-already))}"></div></div><div class="modal-actions"><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar todo · efectivo</button><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar todo · tarjeta</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar parte · efectivo</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar parte · tarjeta</button></div>`);
+    showModal(`<div class="modal-head"><div><h2>Cerrar cuenta</h2><p>${esc(order.tableId)} · ${esc(order.id.slice(-6).toUpperCase())}</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="cart-total"><span>Pendiente</span><span id="payPending" data-pending="${pending}">${money(pending)}</span></div><p class="panel-intro" style="margin-top:9px">Puedes cobrar el total o dividirlo en partes iguales. Los pagos parciales quedan registrados por separado; la cuenta solo se cierra al completar el importe.</p><div class="form-row"><div class="form-field"><label>Dividir entre</label><select id="splitCount">${[2,3,4,5,6].filter(n => n > already).map(n => `<option value="${n}"${n === parts ? ' selected' : ''}>${n} personas</option>`).join('')}</select></div><div class="form-field"><label>Importe por persona</label><input id="splitAmount" readonly value="${money(pending/Math.max(1,parts-already))}"></div></div><div class="modal-actions"><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar todo · efectivo</button><button class="btn" data-action="pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar todo · tarjeta</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Efectivo">Cobrar parte · efectivo</button><button class="btn btn-primary" data-action="split-pay" data-id="${esc(orderId)}" data-method="Tarjeta · TPV externo">Cobrar parte · tarjeta</button></div>`);
   }
 
   async function createTable(formData) {
@@ -2323,7 +2531,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
 
   async function handleAction(button) {
     const action = button.dataset.action;
-    if (action === 'close-modal') { closeModal(); if(staffTableMode){staffTableMode=false;activeTable=null;cart=[];view='salon';updateHeader();render();} }
+    if (action === 'close-modal') leaveTable();
     else if (action === 'save-hardware') saveHardwareConfig();
     else if (action === 'save-fiscal') await saveFiscal();
     else if (action === 'print-invoice') { const inv=(state.invoices||[]).find(i=>i.numSerie===button.dataset.invoice); if(inv) await printInvoice(inv); }
@@ -2384,6 +2592,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       }
       await printEscPos(button.dataset.station, { logo:true, header:venueName(), subheader:'Prueba de impresión', lines:['Si lees esto en papel,', 'la impresora ya está conectada.', 'Tildes: áéíóú ñ Ñ ¿? ¡! · 12,50 €'], total:null, footer:new Date().toLocaleString('es-ES') });
     }
+    else if (action === 'print-again' || action === 'print-discard') await answerPrinterNotice(action === 'print-discard');
     else if (action === 'print-order') {
       const order = state.orders.find(item => item.id === button.dataset.id);
       if (!order) { toast('No se encontró la comanda.', true); return; }
@@ -2393,13 +2602,16 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       const tableId = button.dataset.table;
       const orders = getOrdersForTable(tableId);
       if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
-      const total = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
-      await printEscPos('cash', accountReceiptBytes(tableId, orders, total));
+      const discount = readDiscount();
+      fillAccount(tableId);
+      await printEscPos('cash', accountReceiptBytes(tableId, orders, discounted(tableTotal(tableId), discount), discount));
     }
     else if (action === 'add-table') openAddTable(button.dataset.area || 'Sala');
     else if (action === 'menu-item-new') openMenuItemEditor();
     else if (action === 'menu-item-edit') openMenuItemEditor(button.dataset.menuId);
-    else if (action === 'menu-item-save') await saveMenuItemFromModal(button.dataset.menuId);
+    else if (action === 'menu-item-save') await saveMenuItemFromModal(button.dataset.menuId, Boolean(button.dataset.again));
+    else if (action === 'menu-category-edit') openCategoryEditor(button.dataset.id);
+    else if (action === 'menu-category-save' || action === 'menu-category-remove') await saveCategoryFromModal(button.dataset.id, action === 'menu-category-remove');
     else if (action === 'menu-item-remove') { const it = findMenuItem(button.dataset.menuId); if (it && confirm(`¿Eliminar «${it.name}» de la carta?`)) { const r = await commit({ type:'menu.item.remove', id:it.id }); if (r?.error) toast('No se pudo eliminar.', true); else { closeModal(); render(); toast('Producto eliminado'); } } }
     else if (action === 'save-new-table') await createTable({ id:$('#newTableId')?.value, area:$('#newTableArea')?.value });
     else if (action === 'pickup-kiosk') showModal(`<div class="modal-head"><div><h2>Tótem de recogida</h2><p>El cliente introduce el código corto de su pedido al llegar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label for="pickupCodeInput">Código de recogida</label><input id="pickupCodeInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Ej. 4821" required></div><div class="modal-actions"><button type="button" class="btn" data-action="close-modal">Cancelar</button><button type="button" class="btn btn-primary" data-action="confirm-pickup">Confirmar llegada</button></div>`);
@@ -2408,7 +2620,10 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     else if (action === 'delete-table') {
       const id = button.dataset.table;
       if (getOrdersForTable(id).length) { toast('No puedes eliminar una mesa con comandas activas.', true); return; }
-      if (window.confirm(`¿Eliminar la mesa ${id}?`)) { await commit({ type:'table.delete', id }); closeModal(); toast(`Mesa ${id} eliminada`); }
+      if (!tappedTwice(button, '¿Seguro? Toca otra vez para eliminarla')) return;
+      const result = await commit({ type:'table.delete', id });
+      if (result.error) { toast(`No se pudo eliminar: ${result.serverError || 'error del servidor'}`, true); return; }
+      leaveTable(); toast(`Mesa ${id} eliminada`);
     }
     else if (action === 'pickup-arrived') { await commit({ type:'pickup.arrived', id:button.dataset.id }); closeModal(); toast('Llegada de recogida registrada'); }
     else if (action === 'confirm-pickup') {
@@ -2419,7 +2634,6 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     else if (action === 'copy-qr') { try { await navigator.clipboard.writeText(button.dataset.url); toast('Enlace copiado'); } catch (_) { toast(button.dataset.url, true); } }
     else if (action === 'print-qr') window.print();
-    else if (action === 'table-add-order') { staffTableMode=true; activeTable=button.dataset.table; cart=[]; selectedMods={}; activeCategory=state.menu[0]?.id || activeCategory; renderTableOrderModal(); }
     else if (action === 'send-kitchen') { const pending=getOrdersForTable(button.dataset.table||activeTable).filter(order=>order.status==='new'); for(const order of pending) await commit({type:'order.status',id:order.id}); toast(pending.length?'Comandas enviadas a cocina':'No hay comandas pendientes'); renderTableOrderModal(); }
     else if (action === 'open-customer') { const target = new URL(location.href); target.search = `?shop=${encodeURIComponent(shop)}&pedido=1&mesa=${encodeURIComponent(button.dataset.table)}`; window.open(target.toString(), '_blank', 'noopener'); }
     else if (action === 'table-item-more') {
@@ -2440,8 +2654,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
     else if (action === 'table-cancel') {
       const tableId = button.dataset.table;
-      if (cancelArmed !== tableId) { cancelArmed = tableId; renderTableOrderModal(); setTimeout(() => { if (cancelArmed === tableId) { cancelArmed = null; if (staffTableMode && activeTable === tableId && $('#modalRoot').innerHTML) renderTableOrderModal(); } }, 5000); return; }
-      cancelArmed = null;
+      if (!tappedTwice(button, '¿Seguro? Toca otra vez para borrar todo')) return;
       const result = await commit({ type:'table.cancel', tableId });
       if (result.error) { toast(`No se pudo cancelar: ${result.serverError || result.error.message}`, true); return; }
       toast(`Pedido de la mesa ${tableId} cancelado.`);
@@ -2464,11 +2677,12 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     else if (action === 'table-account-close') {
       const tableId = button.dataset.table;
       const orders = getOrdersForTable(tableId);
-      if (!orders.length) { toast('Esta mesa no tiene cuentas pendientes.', true); return; }
-      const gross = orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0);
-      const discount = Math.max(0,Math.min(100,Number($('#tableDiscount')?.value||0)));
-      const total = Math.round(gross*(1-discount/100)*100)/100;
-      const courtesy = button.dataset.kind === 'courtesy';
+      if (!orders.length) { leaveTable(); toast(`La mesa ${tableId} ya se ha cobrado o cancelado en otro aparato.`, true); return; }
+      const gross = tableTotal(tableId), courtesy = button.dataset.kind === 'courtesy';
+      // Otro aparato ha añadido o quitado algo con esta ventana abierta: que quien cobra lo vea antes.
+      if (Math.abs(gross - Number($('#accountLines').dataset.gross)) > 0.004) { fillAccount(tableId); toast(`La cuenta ha cambiado en otro aparato: ahora suma ${money(gross)}. Revísala antes de cobrar.`, true); return; }
+      const discount = courtesy ? 0 : readDiscount(), total = discounted(gross, discount);
+      if (courtesy && !tappedTwice(button, '¿Invitar a todo? Toca otra vez')) return;
       const method = courtesy ? 'Invitación / cortesía' : button.dataset.method;
       const invoiceRequested = Boolean($('#tableInvoice')?.checked) && !courtesy;
       const cust = courtesy ? { customer:null } : readCustomerInvoice();
@@ -2496,20 +2710,17 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       await commit({ type:'call.create', call });
       toast('Aviso enviado al equipo');
     }
-    else if (action === 'cancel-order') {
-      const order = state.orders.find(item => item.id === button.dataset.id);
-      if (order && order.status === 'new' && Date.now() < Number(order.cancelUntil || 0)) { await commit({ type:'order.cancel', id:order.id }); toast('Pedido cancelado'); renderCustomerOrder(); }
-      else toast('Ya no es posible cancelar desde aquí. Llama al equipo.', true);
-    }
-    else if (action === 'new-order') { cart = []; selectedMods = {}; activeCategory = state.menu[0]?.id || activeCategory; renderCustomerOrder(); }
+    else if (action === 'cancel-order') await cancelMyOrder(button.dataset.id);
+    else if (action === 'my-order') { shownOrder = readMine().find(o => o.id === button.dataset.id) || null; render(); window.scrollTo(0, 0); }
+    else if (action === 'new-order') { shownOrder = null; activeCategory = null; render(); window.scrollTo(0, 0); }
     else if (action === 'refresh') { await loadRemoteState(); toast('Vista actualizada'); }
     else if (action === 'save-inventory') {
       const inventory = state.inventory.map(item => { const field = $(`[data-inventory-date="${item.id}"]`); return { ...item, expiry:field ? field.value : item.expiry }; });
       await commit({ type:'inventory.update', inventory }); toast('Fechas guardadas');
     }
     else if (action === 'expense-create') {
-      const amount=Number($('#expenseAmount')?.value||0),concept=$('#expenseConcept')?.value.trim();
-      if(!concept||!Number.isFinite(amount)||amount<=0){toast('Indica un concepto y un importe válido.',true);return;}
+      const amount=readNumber($('#expenseAmount')),concept=$('#expenseConcept')?.value.trim();
+      if(!concept||amount<=0){toast('Indica un concepto y un importe válido.',true);return;}
       const receipt=$('#expenseReceipt').value,labels={invoice:'Factura',receipt:'Ticket / recibo',note:'Nota / comprobante simple',none:'Sin justificante'};
       const expense={id:crypto.randomUUID?crypto.randomUUID():`exp-${Date.now()}`,concept,amount:Math.round(amount*100)/100,date:$('#expenseDate').value||new Date().toISOString().slice(0,10),category:$('#expenseCategory').value,supplier:$('#expenseSupplier').value.trim(),method:$('#expenseMethod').value,receipt,receiptLabel:labels[receipt],note:$('#expenseNote').value.trim(),createdAt:Date.now()};
       const typed=['expenseConcept','expenseAmount','expenseSupplier','expenseNote'].map(id=>[id,document.getElementById(id).value]);
@@ -2522,18 +2733,18 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
       toast('Gasto registrado'+(expense.method==='cash'?' · sale de la caja':''));
     }
     else if (action === 'save-replenishment') {
-      const inventory=state.inventory.map(item=>({...item,avgWeeklyUse:Number($(`[data-stock-field="avgWeeklyUse"][data-id="${item.id}"]`)?.value||0),supplier:$(`[data-stock-field="supplier"][data-id="${item.id}"]`)?.value.trim()||'',deliveryDays:Number($(`[data-stock-field="deliveryDays"][data-id="${item.id}"]`)?.value??7),alertDays:Number($(`[data-stock-field="alertDays"][data-id="${item.id}"]`)?.value??2)}));
+      const inventory=state.inventory.map(item=>({...item,avgWeeklyUse:readNumber($(`[data-stock-field="avgWeeklyUse"][data-id="${item.id}"]`)),supplier:$(`[data-stock-field="supplier"][data-id="${item.id}"]`)?.value.trim()||'',deliveryDays:Number($(`[data-stock-field="deliveryDays"][data-id="${item.id}"]`)?.value??7),alertDays:Number($(`[data-stock-field="alertDays"][data-id="${item.id}"]`)?.value??2)}));
       await commit({type:'inventory.update',inventory});toast('Alertas y parámetros de reposición guardados');
     }
         else if (action === 'inventory-add') openInventoryEditor();
     else if (button.dataset.editInventory) openInventoryEditor(button.dataset.editInventory);
     else if (action === 'recipe-edit') openRecipeEditor(button.dataset.menuId);
-    else if (action === 'save-inventory-item') { const previous=state.inventory.find(i=>i.id===button.dataset.id)||{}; const item={...previous,id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:Number($('#invQty').value||0),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:Number($('#invCostPerUnit')?.value||0),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',supplier:$('#invSupplier')?.value.trim()??previous.supplier??'',minStock:Number($('#invMinStock')?.value||0),yieldPct:Number($('#invYield')?.value||100),opened:$('#invOpened').value,totalMl:Number($('#invTotalMl').value||0),servingMl:Number($('#invServingMl').value||50),remainingMl:Number($('#invRemainingMl').value||0),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:Number($('#invServingMl').value||50)}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
+    else if (action === 'save-inventory-item') { const previous=state.inventory.find(i=>i.id===button.dataset.id)||{}; const item={...previous,id:button.dataset.id,name:$('#invName').value.trim(),kind:$('#invKind').value,quantity:readNumber($('#invQty')),unit:$('#invUnit').value.trim()||'unidades',expiry:$('#invExpiry').value,lot:$('#invLot')?.value.trim()||'',barcode:$('#invBarcode')?.value.trim()||'',ingredients:$('#invIngredients')?.value.trim()||'',allergens:detectAllergens($('#invIngredients')?.value||''),allergenVerified:$('#invAllergenVerified')?.checked===true,costPerUnit:readNumber($('#invCostPerUnit')),costUnit:$('#invCostUnit')?.value||$('#invUnit').value.trim()||'g',supplier:$('#invSupplier')?.value.trim()??previous.supplier??'',minStock:readNumber($('#invMinStock')),yieldPct:Number($('#invYield')?.value||100),opened:$('#invOpened').value,totalMl:readNumber($('#invTotalMl')),servingMl:readNumber($('#invServingMl'))||50,remainingMl:readNumber($('#invRemainingMl')),postOpenDays:Number($('#invOpenDays').value||0),menuItemId:$('#invMenuItem')?.value||'',consumptionMlPerSale:readNumber($('#invServingMl'))||50}; if(!item.name){toast('Añade un nombre de producto.',true);return;} const inventory=[...state.inventory.filter(i=>i.id!==item.id),item]; await commit({type:'inventory.update',inventory});closeModal();toast('Inventario actualizado'); }
     else if (action === 'inventory-scan') { $('#inventoryImage')?.click(); }
     else if (action === 'barcode-add') { const code=$('#barcodeInput')?.value.trim(); if(!code){toast('Introduce un código de barras.',true);return;} openInventoryEditor(null,{id:'barcode-'+Date.now(),name:'',kind:'food',unit:'unidades',quantity:1,expiry:'',lot:'',barcode:code}); }
     else if (action === 'generate-insights') await generateInsights();
     else if (action === 'split-pay') {
-      const order = state.orders.find(o=>o.id===button.dataset.id); if (!order) return;
+      const order = orderToPay(button.dataset.id); if (!order) return;
       const count = Number($('#splitCount')?.value || 2); const pending = Number(order.remainingTotal ?? order.total);
       const already=Number(order.splitPaidCount||0); const amount = Math.round((pending/Math.max(1,count-already))*100)/100;
       const result=await commit({type:'order.pay.partial', id:order.id, amount, method:button.dataset.method, splitCount:count, part:already+1});
@@ -2543,31 +2754,35 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     }
   }
 
+  // Los 14 de declaración obligatoria: id, nombre legal, palabras que los delatan y nombre corto.
   const EU_ALLERGENS = [
-    ['gluten','Cereales con gluten',['trigo','cebada','centeno','avena','espelta','kamut','gluten']],
-    ['crustaceans','Crustáceos',['crustáceo','gamba','langostino','cangrejo','bogavante','camarón']],
-    ['eggs','Huevos',['huevo','clara de huevo','yema']],
-    ['fish','Pescado',['pescado','anchoa','atún','bacalao','salmón','merluza']],
-    ['peanuts','Cacahuetes',['cacahuete','maní']],
-    ['soy','Soja',['soja','soya','lecitina de soja']],
-    ['milk','Leche y derivados (incluida lactosa)',['leche','lactosa','suero lácteo','caseína','mantequilla','nata','queso','yogur']],
-    ['nuts','Frutos de cáscara',['almendra','avellana','nuez','anacardo','pistacho','nuez de macadamia','pacana','coquito']],
-    ['celery','Apio',['apio']],
-    ['mustard','Mostaza',['mostaza']],
-    ['sesame','Sésamo',['sésamo','ajonjolí']],
-    ['sulphites','Dióxido de azufre y sulfitos',['sulfito','dióxido de azufre','e220','e221','e222','e223','e224','e225','e226','e227','e228']],
-    ['lupin','Altramuces',['altramuz','altramuces']],
-    ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira']]
+    ['gluten','Cereales con gluten',['trigo','cebada','centeno','avena','espelta','kamut','gluten'],'Gluten'],
+    ['crustaceans','Crustáceos',['crustáceo','gamba','langostino','cangrejo','bogavante','camarón'],'Crustáceos'],
+    ['eggs','Huevos',['huevo','clara de huevo','yema'],'Huevos'],
+    ['fish','Pescado',['pescado','anchoa','atún','bacalao','salmón','merluza'],'Pescado'],
+    ['peanuts','Cacahuetes',['cacahuete','maní'],'Cacahuetes'],
+    ['soy','Soja',['soja','soya','lecitina de soja'],'Soja'],
+    ['milk','Leche y derivados (incluida lactosa)',['leche','lactosa','suero lácteo','caseína','mantequilla','nata','queso','yogur'],'Lácteos'],
+    ['nuts','Frutos de cáscara',['almendra','avellana','nuez','anacardo','pistacho','nuez de macadamia','pacana','coquito'],'Frutos secos'],
+    ['celery','Apio',['apio'],'Apio'],
+    ['mustard','Mostaza',['mostaza'],'Mostaza'],
+    ['sesame','Sésamo',['sésamo','ajonjolí'],'Sésamo'],
+    ['sulphites','Dióxido de azufre y sulfitos',['sulfito','dióxido de azufre','e220','e221','e222','e223','e224','e225','e226','e227','e228'],'Sulfitos'],
+    ['lupin','Altramuces',['altramuz','altramuces'],'Altramuces'],
+    ['molluscs','Moluscos',['molusco','mejillón','ostra','calamar','pulpo','berberecho','vieira'],'Moluscos']
   ];
   function detectAllergens(ingredients='') {
     const text=String(ingredients||'').toLocaleLowerCase('es').normalize('NFD').replace(/[̀-ͯ]/g,'');
     return EU_ALLERGENS.filter(([, ,terms])=>terms.some(term=>text.includes(term.normalize('NFD').replace(/[̀-ͯ]/g,'')))).map(([id,label])=>({id,label,source:'ingredients_text'}));
   }
-  function allergenLabels(items=[]) { return items.map(a=>typeof a==='string'?a:(a.label||a.id)).filter(Boolean); }
+  function allergenLabels(items=[]) {
+    const ids=new Set(items.map(a=>typeof a==='string'?a:(a.id||a.label)).filter(Boolean));
+    return [...EU_ALLERGENS.filter(([id,label])=>ids.delete(id)||ids.delete(label)).map(([id,label,,short])=>({id,label,short})),...[...ids].map(id=>({id,label:id,short:id}))];
+  }
 
   function openInventoryEditor(id=null, draft=null) {
     const item = draft || state.inventory.find(i=>i.id===id) || {id:`inv-${Date.now()}`,name:'',kind:'food',unit:'unidades',quantity:0,expiry:'',opened:'',postOpenDays:0,avgPerDay:0};
-    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" type="number" step="0.1" value="${item.quantity??''}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" type="number" value="${item.totalMl??''}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" type="number" value="${item.servingMl??''}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" type="number" value="${item.remainingMl??item.totalMl??''}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" type="number" min="0" step="0.0001" value="${item.costPerUnit??''}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-row"><div class="form-field"><label>Proveedor habitual</label><input id="invSupplier" list="invSupplierList" value="${esc(item.supplier||'')}"><datalist id="invSupplierList">${[...new Set([...(state.suppliers||[]).map(x=>x.name),...state.inventory.map(x=>x.supplier).filter(Boolean)])].map(n=>`<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Stock mínimo</label><input id="invMinStock" type="number" min="0" step="0.1" value="${item.minStock||''}"></div><div class="form-field"><label>Rendimiento (%) ⓘ</label><input id="invYield" type="number" min="1" max="100" value="${Number(item.yieldPct)||100}" title="Parte aprovechable tras limpiar, pelar o cocinar. Ej. patata pelada 80 %"></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(esc).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
+    showModal(`<div class="modal-head"><div><h2>Revisar producto</h2><p>Confirma o corrige los datos antes de guardar.</p></div><button class="icon-close" data-action="close-modal">×</button></div><div class="form-field"><label>Nombre</label><input id="invName" value="${esc(item.name)}"></div><div class="form-row"><div class="form-field"><label>Tipo</label><select id="invKind"><option value="food" ${item.kind!=='bottle'?'selected':''}>Alimento / bebida</option><option value="bottle" ${item.kind==='bottle'?'selected':''}>Botella</option></select></div><div class="form-field"><label>Cantidad</label><input id="invQty" inputmode="decimal" autocomplete="off" value="${numberText(item.quantity)}"></div></div><div class="form-row"><div class="form-field"><label>Unidad</label><input id="invUnit" value="${esc(item.unit??'')}"></div><div class="form-field"><label>Caducidad</label><input id="invExpiry" type="date" value="${esc(item.expiry||'')}"></div></div><div class="form-row"><div class="form-field"><label>Lote</label><input id="invLot" value="${esc(item.lot||'')}" placeholder="Número de lote"></div><div class="form-field"><label>Código de barras</label><input id="invBarcode" inputmode="numeric" value="${esc(item.barcode||'')}" placeholder="EAN / UPC"></div></div><div class="form-row"><div class="form-field"><label>Volumen total (ml) · botellas</label><input id="invTotalMl" inputmode="decimal" autocomplete="off" value="${numberText(item.totalMl)}"></div><div class="form-field"><label>Ración estándar (ml)</label><input id="invServingMl" inputmode="decimal" autocomplete="off" value="${numberText(item.servingMl)}"></div></div><div class="form-row"><div class="form-field"><label>Fecha de apertura</label><input id="invOpened" type="date" value="${esc(item.opened||'')}"></div><div class="form-field"><label>Volumen restante (ml)</label><input id="invRemainingMl" inputmode="decimal" autocomplete="off" value="${numberText(item.remainingMl??item.totalMl)}"></div><div class="form-field"><label>Frescura tras apertura (días)</label><input id="invOpenDays" type="number" value="${Number(item.postOpenDays||0)}"></div></div><div class="form-row"><div class="form-field"><label>Coste por unidad base (€)</label><input id="invCostPerUnit" inputmode="decimal" autocomplete="off" value="${numberText(item.costPerUnit)}" placeholder="€/kg, €/L o €/unidad"></div><div class="form-field"><label>Unidad del coste</label><select id="invCostUnit"><option value="g" ${(item.costUnit||'g')==='g'?'selected':''}>€/g</option><option value="kg" ${item.costUnit==='kg'?'selected':''}>€/kg</option><option value="ml" ${item.costUnit==='ml'?'selected':''}>€/ml</option><option value="l" ${item.costUnit==='l'?'selected':''}>€/L</option><option value="unidad" ${item.costUnit==='unidad'?'selected':''}>€/unidad</option></select></div></div><div class="form-row"><div class="form-field"><label>Proveedor habitual</label><input id="invSupplier" list="invSupplierList" value="${esc(item.supplier||'')}"><datalist id="invSupplierList">${[...new Set([...(state.suppliers||[]).map(x=>x.name),...state.inventory.map(x=>x.supplier).filter(Boolean)])].map(n=>`<option value="${esc(n)}">`).join('')}</datalist></div><div class="form-field"><label>Stock mínimo</label><input id="invMinStock" inputmode="decimal" autocomplete="off" value="${numberText(item.minStock||'')}"></div><div class="form-field"><label>Rendimiento (%) ⓘ</label><input id="invYield" type="number" min="1" max="100" value="${Number(item.yieldPct)||100}" title="Parte aprovechable tras limpiar, pelar o cocinar. Ej. patata pelada 80 %"></div></div><div class="form-field"><label>Ingredientes (texto de la etiqueta)</label><textarea id="invIngredients" rows="4" placeholder="Ingredientes declarados en el envase…">${esc(item.ingredients||'')}</textarea><small>La IA puede transcribirlos; revisa siempre la etiqueta original.</small></div><div class="form-field"><label>Alérgenos detectados · 14 alérgenos de declaración obligatoria UE</label><div id="invAllergens" class="inline-note">${allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).length?allergenLabels(item.allergens?.length?item.allergens:detectAllergens(item.ingredients)).map(x=>esc(x.label)).join(' · '):'No detectados en el texto. Esto no confirma ausencia de alérgenos.'}</div><label class="check-row"><input id="invAllergenVerified" type="checkbox" ${item.allergenVerified?'checked':''}> He contrastado ingredientes y advertencias de trazas con la etiqueta original.</label><small>Solo las fichas revisadas se mostrarán como información confirmada en la carta.</small></div><div class="form-field"><label>Producto de carta asociado (descuento automático al cobrar)</label><select id="invMenuItem"><option value="">Sin asociación</option>${state.menu.flatMap(c=>c.items).map(m=>`<option value="${esc(m.id)}" ${item.menuItemId===m.id?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>${item.rawText?`<div class="form-field"><label>Lectura original de la IA · revisar manualmente</label><div class="inline-note" style="white-space:pre-wrap;max-height:150px;overflow:auto">${esc(item.rawText)}</div></div>`:''}<div class="modal-actions"><button class="btn" data-action="close-modal">Cancelar</button><button class="btn btn-primary" data-action="save-inventory-item" data-id="${esc(item.id)}">Guardar producto</button></div>`);
   }
 
   async function readBarcodeFromImage(file) {
@@ -2601,12 +2816,24 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     try{const response=await fetch(`/api/ai/insights?shop=${encodeURIComponent(shop)}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({inventory:state.inventory,paid:state.paid,orders:state.orders,menu:state.menu})});const data=await response.json();if(!response.ok)throw new Error(data.error||'IA no disponible');const text=data.insights||data.result?.text||'No se han generado recomendaciones.';if(box)box.innerHTML=`<div class="insight-card">${esc(text).replace(/\n/g,'<br>')}</div>`;}catch(e){if(box)box.innerHTML=`<div class="inline-note">${esc(e.message)}. Configura Workers AI para habilitar Insights.</div>`;}
   }
 
+  // Un doble toque no repite la acción: mientras se hace, ese botón no responde (quince segundos
+  // como mucho). Los de añadir y quitar productos sí, que se tocan varias veces seguidas.
+  const doing = new Map();
   document.addEventListener('click', async event => {
     const target = event.target.closest('button');
     if (!target) {
-      if (event.target.classList.contains('modal-backdrop')) closeModal();
+      // Tocar fuera cierra la ventana, salvo que haya algo escrito o el toque empezara dentro (al seleccionar texto).
+      if (event.target.classList.contains('modal-backdrop') && pressedOn === event.target && !isEdited(event.target)) leaveTable();
       return;
     }
+    const key = target.dataset.addItem || /^table-item-/.test(target.dataset.action || '') ? null : JSON.stringify(target.dataset);
+    if (key && Date.now() - (doing.get(key) || 0) < 15000) return;
+    if (key) doing.set(key, Date.now());
+    try { await onButton(target); }
+    catch (error) { if (!(error instanceof BadNumber)) throw error; toast(error.message, true); error.field.focus(); }
+    finally { doing.delete(key); }
+  });
+  async function onButton(target) {
     if (target.dataset.action?.startsWith('recipe-') && recipeActions(target)) return;
     if (target.dataset.action?.startsWith('buy-') && await buyActions(target)) return;
     if (target.dataset.action?.startsWith('caja-') && await window.KouzinaVentas?.handle(target)) return;
@@ -2639,6 +2866,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if (target.dataset.cartRemove !== undefined) { cart.splice(Number(target.dataset.cartRemove),1); if(staffTableMode) renderTableOrderModal(); else { closeModal(); renderCustomerOrder(); if(cart.length) openCart(); } return; }
     // Cobro de una comanda suelta. La cuenta de mesa (table-account-close) y el pago dividido tienen su propio manejador.
     if (target.dataset.method && target.dataset.id && (!target.dataset.action || target.dataset.action === 'pay')) {
+      if (!orderToPay(target.dataset.id)) return;
       const result=await commit({ type:'order.pay', id:target.dataset.id, method:target.dataset.method });
       if (result.error) { toast(`No se pudo registrar el cobro: ${result.serverError||result.error.message||'error del servidor'}.`, true); return; }
       if (isCashMethod(target.dataset.method)) openCashDrawer({reason:'cobro'});
@@ -2647,7 +2875,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
     if(target.dataset.action==='package-add-course'){addPackageCourseField();return;}
     if(target.dataset.action==='package-save'){await savePackageEditor();return;}
     if (target.dataset.action) { await handleAction(target); return; }
-  });
+  }
 
   document.addEventListener('change', async event => {const sel=event.target.closest('[data-package-course]');if(sel){const itemId=sel.dataset.packageItem,courseId=sel.dataset.packageCourse;packageSelections[itemId]=packageSelections[itemId]||{};if(sel.value)packageSelections[itemId][courseId]=sel.value;else delete packageSelections[itemId][courseId];if(staffTableMode)renderTableOrderModal();else renderCustomerOrder();return;}
     const input = event.target;
@@ -2708,7 +2936,7 @@ ${item.connection==='browser'?'':`          <div class="form-field"><label for="
   });
 
   window.KouzinaLoyalty?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, base:() => (hub?.cloudUrl || location.origin).replace(/\/$/, '') });
-  if (!customerMode) window.KouzinaReservas?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, currentView:() => view, setView, openTable,
+  if (!customerMode) window.KouzinaReservas?.init({ shop, getState:() => state, toast, showModal, closeModal, esc, currentView:() => view, setView, subnav:renderSubnav, openTable,
     // tabs: han aparecido o desaparecido las pestañas. Nunca se repinta encima del acceso ni de un formulario.
     repaint:(tabs = false) => { if ($('#appFooter')?.hidden) return; if (tabs) updateHeader(); if (['salon', 'reservas'].includes(view)) render(); if (staffTableMode && $('#modalRoot .modal')) renderTableOrderModal(); } });
   if (!customerMode) window.KouzinaVentas?.init({ shop, getState:() => state, applyState:remote => { state = normalizeRemoteState(remote); saveLocalState(); render(); }, toast, showModal, closeModal, esc, money, currentView:() => view,

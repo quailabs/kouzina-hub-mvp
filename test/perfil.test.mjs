@@ -88,6 +88,22 @@ const sale = { paid:[{ id:'p1' }], orders:[], invoices:[] };
   assert.deepEqual(demo({ menu:[{ name:'Mía', items:[] }], tables:DEMO_TABLES.slice(1), inventory:[{ id:'pan' }] }), [true, 'Mía', 15, 1]);
 }
 
+// 6 bis) Llega la carta de verdad a un ordenador que trabajaba con la de muestra
+{
+  const dish = (id, name, price, extra = {}) => ({ id, name, description:'', price, modifiers:[], ...extra });
+  const sample = [{ id:'platos', name:'Platos', icon:'🍽️', items:[dish('merluza', 'Merluza', 15), dish('entrecot', 'Entrecot', 18)] }, { id:'cafes', name:'Cafés', icon:'☕', items:[dish('cafe-solo', 'Café solo', 1.3), dish('te', 'Té', 1.2)] }];
+  const real = [{ id:'tostas', name:'Tostas', icon:'🍞', items:[dish('parisina', 'Tostada Parisina', 1.8, { allergens:['gluten'] })] }, { id:'cafes', name:'Cafés', icon:'☕', items:[dish('cafe-solo', 'Café solo', 1.4), dish('te', 'Té', 1.2)] }];
+  const theirs = { ...perfil, carta:real, cartaMuestra:sample };
+  const run = (menu, extra = {}) => { const s = structuredClone({ settings:{}, fiscal:{}, orders:[], recipes:[], inventory:[], menu, ...extra }); fillState(s, theirs, isDemo, DEMO_MENU); const once = JSON.stringify(s.menu); assert.equal(fillState(s, theirs, isDemo, DEMO_MENU), false); assert.equal(JSON.stringify(s.menu), once, 'la segunda vez no cambia nada'); return s.menu; };
+  const names = menu => menu.map(c => `${c.name}: ${c.items.map(i => `${i.name} ${i.price}`).join(', ')}`);
+  assert.deepEqual(run(sample), real, 'sin tocar: la suya tal cual'); assert.deepEqual(run(DEMO_MENU), real, 'también desde El Rincón');
+  const used = structuredClone(sample); used[0].items[0].available = false; used[0].items[1].photo = '/media/x'; used[1].items[0].price = 1.25; used[1].items.push(dish('mosto', 'Mosto', 1.7)); used.push({ id:'mias', name:'Mías', icon:'⭐', items:[] });
+  assert.deepEqual(names(run(used)), ['Tostas: Tostada Parisina 1.8', 'Cafés: Café solo 1.25, Té 1.2, Mosto 1.7', 'Platos: Entrecot 18', 'Mías: '], 'lo añadido o cambiado se queda; agotado no es cambiado');
+  assert.deepEqual(names(run(sample, { recipes:[{ id:'r', menuItemId:'merluza' }] })), ['Tostas: Tostada Parisina 1.8', 'Cafés: Café solo 1.4, Té 1.2', 'Platos: Merluza 15'], 'un plato con receta tampoco se va');
+  const own = [{ id:'mias', name:'Mías', icon:'⭐', items:[dish('mosto', 'Mosto', 1.7)] }]; assert.deepEqual(run(own), own, 'una carta sin nada de muestra no se toca');
+  const without = structuredClone({ settings:{}, fiscal:{}, menu:sample }); fillState(without, { ...perfil, carta:real }, isDemo, DEMO_MENU); assert.deepEqual(without.menu, sample, 'ni la de un ejecutable sin carta propia');
+}
+
 // 7) Logo y pies del tique: del cliente hasta que el local ponga los suyos
 {
   const seen = withTicketDefaults([{ id:'kitchen' }], perfil); assert.deepEqual(seen, [{ id:'kitchen' }, { logo:perfil.tique.logo, footerSale:'Vuelvan pronto', id:'cash' }]);

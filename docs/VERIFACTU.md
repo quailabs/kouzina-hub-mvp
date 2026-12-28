@@ -68,6 +68,7 @@ La cadena de huellas y la numeración que ya genera Kouzina sirven para las dos 
 - Se respeta el control de flujo de la AEAT: espera `TiempoEsperaEnvio` (60 s al inicio) entre envíos, o envía antes si se acumulan 1.000 registros.
 - Errores de red o `env:Server`: reintenta con espera creciente, hasta un máximo de 15 min.
 - `env:Client` (mensaje mal formado): la cola se pone en pausa, sin bucles, hasta que alguien pulse "Enviar ahora".
+- Sin certificado o sin datos del emisor: las facturas esperan en la cola y se vuelve a mirar cada 10 minutos. Al completar los datos se envían.
 - Cada factura guarda su estado, el código de error y el CSV.
 
 ## Pasos formales

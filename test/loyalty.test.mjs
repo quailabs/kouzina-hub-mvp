@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import worker, { RestaurantRoom } from '../src/worker.js';
-import { applyStamps, crc32, zipStore, cmsSignDetached, sanitizeLoyaltyConfig, buildPassJson, hexToRgb, normalizeCode, signJwt } from '../src/loyalty.js';
+import { applyStamps, crc32, zipStore, cmsSignDetached, sanitizeLoyaltyConfig, buildPassJson, hexToRgb, normalizeCode, signJwt, isPublicLoyaltyPath } from '../src/loyalty.js';
 
 // Sellos: cada uno con su fecha y hora; al completar pasa a premio y sobra lo demás
 let card = { serial:'ABCD2345', stamps:0, stampLog:[], cycles:[], rewardsAvailable:0 };
@@ -193,6 +193,8 @@ assert.equal((await api(`/wallet/los-portales/v1/passes/pass.test.kouzina/${join
 for (const p of ['/api/loyalty/stamp?shop=los-portales', '/api/loyalty/broadcast?shop=los-portales']) assert.equal((await post(p, { code:joined.serial, body:'x' }, PIN)).status, 401, p);
 assert.equal((await api('/api/loyalty/members?shop=los-portales', { headers:PIN })).status, 401);
 assert.equal((await api('/api/state?shop=los-portales')).status, 401);
+const page = fs.readFileSync(new URL('../public/tarjeta.html', import.meta.url), 'utf8');
+for (const [, file] of page.matchAll(/(?:src|href)="(\/[^"]+)"/g)) assert.ok(isPublicLoyaltyPath(file), `la tarjeta usa ${file} y la web lo pide con contraseña`);
 delete env.STAGING_PROTECTED;
 
 fs.rmSync(tmp, { recursive:true, force:true });

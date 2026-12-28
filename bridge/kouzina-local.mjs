@@ -22,6 +22,7 @@ import http from 'node:http';
 import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
+import dgram from 'node:dgram';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -31,7 +32,7 @@ import { createXadesSigner } from './xades.mjs';
 import { loadPerfil, seedOf, fillState, forgetTicketBrand, withTicketDefaults, withoutTicketDefaults, resolveConfig, importShop, previousShop, hasActivity } from './perfil.mjs';
 import { createBridgeServer, loadOrCreateConfig, CONFIG_PATH, sendRaw, sendSystem, listSystemPrinters, scanNetwork, enqueue, isPrivateIPv4, VERSION as BRIDGE_VERSION } from './kouzina-print-bridge.mjs';
 
-export const VERSION = '2.2.0';
+export const VERSION = '2.3.0';
 const configPath = () => process.env.KOUZINA_BRIDGE_CONFIG || CONFIG_PATH;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const firstExisting = (...candidates) => candidates.find(p => fs.existsSync(p));
@@ -137,6 +138,9 @@ export function upgradeWebSocket(req, socket, sockets, onOpen) {
   onOpen(client);
 }
 
+// De dónde es una comanda o un cobro, para nombrarlo en un aviso.
+const placeOf = o => (o.tableId === 'Para recoger' ? `para recoger${o.pickupCode ? ` ${o.pickupCode}` : ''}` : `de ${o.tableId}`);
+
 // --- Primera conexión con la nube: qué se queda de cada lado -----------------
 // Manda quien ya factura; si no, quien ya tiene pedidos o cobros (la nube antes que el
 // local) y, si nadie ha empezado, la nube con carta propia. Los pedidos abiertos y los
@@ -161,7 +165,7 @@ export function joinStates(local, cloud, rank) {
 // --- Servidor del local -------------------------------------------------------
 export async function createLocalServer({ config, dataDir, cloudFetch = fetch, printNetwork = sendRaw, printSystem = sendSystem, listPrinters = listSystemPrinters, scan = scanNetwork, log = console.log, joinNetwork = joinPrinterNetwork, offSubnet = isOffSubnet, perfil = PERFIL }) {
   const { RestaurantRoom } = await import(pathToFileURL(path.join(SRC_DIR, 'worker.js')).href);
-  const { isDemo } = await loadDemo();
+  const { isDemo, DEMO_MENU } = await loadDemo(), fill = state => fillState(state, perfil, isDemo, DEMO_MENU);
   const storage = createDiskStorage(dataDir);
   // Días y cortes que la nube aún no tiene. Al arrancar no se sabe: se compara con ella.
   const ledger = { compare: true, pending: new Set(), waitUntil: 0, compareAt: 0, old: false, error: '' };
@@ -200,10 +204,10 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   const ctx = { id: { toString: () => config.shop }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [...sockets], acceptWebSocket() {} };
   const room = new RestaurantRoom(ctx, env);
   await room.ready;
-  if (fillState(room.state, perfil, isDemo)) await storage.put('state', room.state);
+  if (fill(room.state)) await storage.put('state', room.state);
   room.onBackgroundChange = () => { status.version++; }; // existencias nuevas de Lovable: subir copia a la nube
   storage.setAlarmHandler(() => room.alarm());
-  if (room.link.active) await room.scheduleSubmission();
+  await room.scheduleSubmission(); // lo pendiente de la AEAT y del enlace con Lovable
 
   const status = { startedAt: Date.now(), ledger: await storage.get('__nube'), cloud: { online: false, lastSyncAt: 0, lastError: config.cloudUrl ? '' : 'sin nube configurada', pulled: 0 }, version: 0, pushedVersion: -1, printer: { lastError: '' } };
   const hardwarePath = path.join(dataDir, '..', 'hardware.json');
@@ -213,31 +217,59 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   // Al arrancar no se reimprime lo que ya estaba en cocina.
   if (!(await storage.get('__printed'))) for (const o of room.state.orders || []) printed.add(o.id);
 
+  const down = new Set(); // impresoras que han fallado: hasta que vuelvan, un solo intento
   async function printToStation(stationId, payload) {
     // Con una sola impresora configurada, se usa para todo (comandas, cuentas, facturas).
     const all = loadHardware();
     const known = ['cash', 'kitchen', 'bar'].includes(stationId);
     const st = known ? [all.find(s => s.id === stationId), ...['cash', 'kitchen', 'bar'].map(id => all.find(s => s.id === id))].find(s => s?.enabled) : all.find(s => s.id === stationId);
-    if (!st?.enabled) return { ok: false, error: `la estación ${stationId} no está configurada en el servidor` };
+    if (!st?.enabled) return { ok: false, none: true, error: `la estación ${stationId} no está configurada en el servidor` };
     // Con el diálogo de imprimir, imprime la tablet u ordenador que hace la acción, no el servidor.
     if (st.connection === 'browser') return { ok: false, browser: true, error: 'esta estación imprime desde el diálogo de imprimir del dispositivo' };
     const logo = st.logo || all.find(s => s.logo)?.logo;
     const bytes = payload instanceof Uint8Array || Buffer.isBuffer(payload) ? Buffer.from(payload) : Buffer.from(Escpos.buildTicketBytes(payload, { codepage: st.codepage, width: st.width, logo }));
     try {
       if (st.connection === 'system') await enqueue(`sistema:${st.address}`, 0, bytes, { send: (_h, _p, d) => printSystem(st.address, d), retries: 1 });
-      else if (st.connection === 'network') { if (!isPrivateIPv4(st.address)) throw new Error('IP de impresora no válida'); await enqueue(st.address, Number(st.port) || 9100, bytes, { send: printNetwork }); }
+      else if (st.connection === 'network') { if (!isPrivateIPv4(st.address)) throw new Error('IP de impresora no válida'); await enqueue(st.address, Number(st.port) || 9100, bytes, { send: printNetwork, retries: down.has(st.address) ? 0 : 3 }); }
       else throw new Error('conexión no soportada en el servidor (usa red o USB con driver)');
       status.printer.lastError = '';
+      down.delete(st.address);
       return { ok: true };
     } catch (error) {
       status.printer.lastError = `${stationId}: ${error.message}`;
+      down.add(st.address);
       log(`Impresión fallida (${stationId}): ${error.message}`);
       if (st.connection === 'network' && offSubnet(st.address)) {
         const net = String(st.address).split('.').slice(0, 3).join('.');
         return { ok: false, offSubnet: true, error: `la impresora (${st.address}) está en otra red (${net}.x) y este ordenador no está conectado a ella` };
       }
-      return { ok: false, error: error.message };
+      return { ok: false, error: error.message, sent: Boolean(error.sent) };
     }
+  }
+  // Lo que no llegó a salir por la impresora (apagada, sin cable o sin red). Se enseña en las
+  // pantallas del equipo hasta que alguien lo vuelve a imprimir o lo descarta. Nunca se repite
+  // solo: un envío cortado a medias puede haber salido en papel.
+  const unprinted = [];
+  const printerInfo = () => ({ ...status.printer, pendientes: unprinted.map(({ what, at }) => ({ what, at })) });
+  const tellPrinter = aviso => { for (const client of sockets) client.send(JSON.stringify({ type: 'impresora', printer: printerInfo(), aviso })); };
+  async function printOut(stationId, payload, what) {
+    const r = await printToStation(stationId, payload);
+    if (r.ok || r.none || r.browser) return;
+    if (what) unprinted.push({ stationId, payload, what: r.sent ? `${what} (quizá a medias)` : what, at: Date.now() });
+    if (unprinted.length > 30) unprinted.shift();
+    tellPrinter(what ? `La impresora no responde. Sin imprimir: ${what}.` : 'No se pudo abrir el cajón: la impresora no responde.');
+  }
+  async function printAgain() {
+    const list = unprinted.splice(0);
+    for (const [i, job] of list.entries()) {
+      const r = await printToStation(job.stationId, job.payload);
+      if (r.ok) continue;
+      unprinted.unshift(...list.slice(i));
+      tellPrinter();
+      return { ok: false, error: r.error, printed: i };
+    }
+    tellPrinter();
+    return { ok: true, printed: list.length };
   }
   async function afterChange({ action, invoices = [], corte = null } = {}) {
     status.version++;
@@ -245,28 +277,29 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     for (const order of [...(room.state.orders || [])].reverse()) {
       if (!Escpos.orderNeedsKitchenTicket(order) || printed.has(order.id)) continue;
       printed.add(order.id);
-      await printToStation('kitchen', Escpos.kitchenTicketBytes(order, { tables: room.state.tables }));
+      await printOut('kitchen', Escpos.kitchenTicketBytes(order, { tables: room.state.tables }), `comanda ${placeOf(order)}`);
     }
+    for (const gone of Escpos.takeCancelled(room.state.voids, printed)) await printOut('kitchen', Escpos.cancelTicketBytes(gone, { tables: room.state.tables }), `anulación ${placeOf(gone)}`);
     await storage.put('__printed', [...printed].slice(-500));
     // 2) Cajón tras un cobro en efectivo, una entrada o salida de dinero, o para contar la caja.
     const paying = action && ['order.pay', 'order.pay.partial', 'table.account.close'].includes(action.type);
     if ((paying && /efectivo/i.test(String(action.method || '')) && !action.courtesy) || ['cash.move', 'cash.drawer'].includes(action?.type)) {
       const cash = loadHardware().find(s => s.id === 'cash');
-      if (cash?.enabled && cash.drawer) await printToStation('cash', Escpos.drawerKickBytes());
+      if (cash?.enabled && cash.drawer) await printOut('cash', Escpos.drawerKickBytes());
     }
     // 3) Tique de caja al cobrar (con la factura simplificada si se emitió).
     const st = room.state;
     const cash = loadHardware().find(s => s.id === 'cash');
     const ctx = { fiscal: st.fiscal || {}, menu: st.menu, tables: st.tables, footerText: cash?.footerSale };
     if (!loadHardware().some(s => s.enabled)) return;
-    if (corte) await printToStation('cash', Escpos.cashTicket(corte, { fiscal: st.fiscal, venue: st.settings?.venueName }));
+    if (corte) await printOut('cash', Escpos.cashTicket(corte, { fiscal: st.fiscal, venue: st.settings?.venueName }), 'corte de caja');
     for (const numSerie of invoices) {
       const invoice = (st.invoices || []).find(i => i.numSerie === numSerie);
-      if (invoice) await printToStation('cash', Escpos.saleReceipt({ ...ctx, invoice }));
+      if (invoice) await printOut('cash', Escpos.saleReceipt({ ...ctx, invoice }), `factura ${numSerie}`);
     }
     const closing = action && ['order.pay', 'table.account.close'].includes(action.type);
     if (closing && !invoices.length && cash?.receiptOnPay !== false && st.paid?.[0] && !st.paid[0].partial) {
-      await printToStation('cash', Escpos.saleReceipt({ ...ctx, sale: st.paid[0] }));
+      await printOut('cash', Escpos.saleReceipt({ ...ctx, sale: st.paid[0] }), `tique ${placeOf(st.paid[0])}`);
     }
   }
   async function applyAction(action) {
@@ -308,7 +341,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
       await storage.put('__alta', { at: Date.now(), local, nube: cloudState });
       const seed = seedOf(perfil) || {};
       const rank = (key, value) => (isDemo(key, value) ? 0 : value === undefined || JSON.stringify(value) === '[]' || JSON.stringify(value) === JSON.stringify(seed[key]) ? 1 : 2);
-      const merged = await room.caja.adopt(sales, cloudState, (mine, cloud) => { const state = joinStates(mine, cloud, rank); fillState(state, perfil, isDemo); return state; });
+      const merged = await room.caja.adopt(sales, cloudState, (mine, cloud) => { const state = joinStates(mine, cloud, rank); fill(state); return state; });
       const entries = { state: merged };
       for (const inv of invoices) entries[`inv:${inv.numSerie}`] = inv;
       await storage.put(entries);
@@ -411,7 +444,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
   async function importPrevious() {
     importShop(shopsDir, config.anterior, path.basename(dataDir));
     room.state = await storage.get('state');
-    fillState(room.state, perfil, isDemo);
+    fill(room.state);
     await storage.put('state', room.state);
     await room.link?.load?.();
     await room.caja.load();
@@ -433,7 +466,7 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
     const url = new URL(req.url, 'http://local');
     try {
       if (['/status', '/print', '/printers', '/scan'].includes(url.pathname) || (req.method === 'OPTIONS' && !url.pathname.startsWith('/api/'))) return bridge.emit('request', req, res);
-      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cliente: perfil?.id || '', nombre: perfil?.nombre || '', anterior: canImport() ? previousShop(shopsDir, config.anterior, isDemo) : null, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: status.printer, aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: lanAddresses(), port: config.port });
+      if (url.pathname === '/api/hub/info') return jsonReply(res, 200, { hub: true, version: VERSION, build: process.env.KOUZINA_BUILD || '', bridgeVersion: BRIDGE_VERSION, shop: config.shop, cliente: perfil?.id || '', nombre: perfil?.nombre || '', anterior: canImport() ? previousShop(shopsDir, config.anterior, isDemo) : null, cloudUrl: publicCloudUrl(), cloud: status.cloud, printer: printerInfo(), aeat: { queue: room.state.vfQueue?.length || 0, certificate: Boolean(env.AEAT_CERT), lastError: room.state.vfFlow?.lastError || '' }, lan: await lanForPhones(), port: config.port });
       if (url.pathname === '/api/hub/hardware') {
         if (req.method === 'PUT') { const list = JSON.parse(await readBody(req)); if (!Array.isArray(list)) return jsonReply(res, 400, { error: 'formato no válido' }); saveHardware(list.slice(0, 10)); joinOffSubnetPrinters(); return jsonReply(res, 200, { ok: true, hardware: loadHardware() }); }
         
@@ -482,6 +515,11 @@ export async function createLocalServer({ config, dataDir, cloudFetch = fetch, p
         if (!payload) return jsonReply(res, 400, { error: 'nada que imprimir' });
         const r = await printToStation(String(job.station || ''), payload);
         return jsonReply(res, r.ok ? 200 : 502, r);
+      }
+      if (url.pathname === '/api/hub/print-again' && req.method === 'POST') {
+        if (JSON.parse(await readBody(req) || '{}').descartar) { unprinted.length = 0; tellPrinter(); return jsonReply(res, 200, { ok: true, printer: printerInfo() }); }
+        const r = await printAgain();
+        return jsonReply(res, r.ok ? 200 : 502, { ...r, printer: printerInfo() });
       }
       if (url.pathname === '/api/action' && req.method === 'POST') {
         let action; try { action = JSON.parse(await readBody(req)); } catch (_) { return jsonReply(res, 400, { error: 'Invalid JSON' }); }
@@ -547,6 +585,21 @@ function publicCloudUrlOf(raw) { try { const u = new URL(normalizeCloudUrl(raw))
 export function lanAddresses() {
   return Object.values(os.networkInterfaces()).flat().filter(i => i && (i.family === 'IPv4' || i.family === 4) && !i.internal && isPrivateIPv4(i.address)).map(i => i.address);
 }
+// La dirección con la que este ordenador sale hacia el router ('' si no hay router). No envía nada:
+// solo pregunta al sistema qué camino usaría.
+export function routeAddress() {
+  const socket = dgram.createSocket('udp4');
+  return new Promise(resolve => {
+    socket.once('error', () => resolve(''));
+    socket.connect(53, '1.1.1.1', error => resolve(error ? '' : socket.address().address));
+  }).finally(() => { try { socket.close(); } catch (_) {} });
+}
+// Con la red de la impresora, una VPN o Docker hay varias direcciones, y a los móviles solo les
+// sirve la del router: va la primera.
+export async function lanForPhones(all = lanAddresses(), main = null) {
+  main ??= await routeAddress();
+  return all.includes(main) ? [main, ...all.filter(ip => ip !== main)] : all;
+}
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 // Punto de entrada. Exportado para el .exe de Windows, que carga este módulo
@@ -555,7 +608,7 @@ export async function main(argv = process.argv) {
   if (argv.includes('--show-token')) { console.log(loadOrCreateConfig().token); return null; }
   if (argv.includes('--show-urls')) {
     const c = loadOrCreateConfig(), port = Number(process.env.KOUZINA_BRIDGE_PORT || c.local?.port || c.port || 9101);
-    const ips = lanAddresses();
+    const ips = await lanForPhones();
     for (const ip of ips) console.log(`   http://${ip}:${port}`);
     if (!ips.length) console.log('   (no se detecta red local: conecta este ordenador al router o al wifi del local)');
     return null;
@@ -580,7 +633,7 @@ export async function main(argv = process.argv) {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, host, resolve); });
   console.log(`${PERFIL ? `${PERFIL.nombre} · ` : ''}Kouzina Local ${VERSION}${process.env.KOUZINA_BUILD ? ` (compilación ${process.env.KOUZINA_BUILD})` : ''} · local "${config.shop}"`);
   console.log(`  En este ordenador:  http://127.0.0.1:${port}`);
-  for (const ip of lanAddresses()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
+  for (const ip of await lanForPhones()) console.log(`  Tablets y móviles:  http://${ip}:${port}`);
   console.log(`  Código de vinculación (Print Bridge): ${config.token}`);
   console.log(config.cloudUrl ? `  Sincroniza con: ${publicCloudUrlOf(config.cloudUrl)}` : '  Sin nube configurada: funciona solo en local.');
   joinOffSubnetPrinters();

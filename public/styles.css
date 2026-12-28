@@ -191,7 +191,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 @media(max-width:760px){.topbar{height:auto;min-height:68px;flex-wrap:wrap;gap:10px;padding:11px 15px}.brand-lockup{min-width:0;flex:1}.top-actions{gap:8px}.connection-pill{display:none}.top-nav{order:3;flex-basis:100%;overflow:auto;border-top:1px solid var(--line);padding-top:7px}.nav-btn{white-space:nowrap}.main-content{padding:22px 15px 34px}.page-head{align-items:flex-start;flex-direction:column}.head-actions{width:100%}.summary-strip{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.summary-card{padding:11px}.summary-card strong{font-size:19px}.table-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.window-card-body{padding:10px;min-height:91px}.table-number{font-size:16px}.kitchen-columns{grid-template-columns:1fr}.kitchen-column{min-height:0}.owner-layout{grid-template-columns:1fr}.category-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.category-tile{min-height:92px;padding:12px}.menu-grid{grid-template-columns:1fr}.app-footer{padding:14px 15px 20px}.customer-header{padding:18px;align-items:flex-start;flex-direction:column}.customer-header .page-title{font-size:31px}.cart-dock-inner{align-items:center}.cart-open{min-width:150px}.qr-layout{grid-template-columns:1fr;justify-items:center}.qr-layout>div:last-child{text-align:center}.form-row{grid-template-columns:1fr}.toast-region{left:14px;right:14px;bottom:16px}}
 @media(max-width:390px){.table-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.brand-copy span{font-size:8px}.edition-btn{padding:7px 9px}.cart-open{min-width:135px}.cart-summary strong{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
-@media print{.topbar,.app-footer,.modal-actions,.icon-close{display:none!important}.modal-backdrop{position:static;background:#fff;padding:0}.modal{box-shadow:none;width:100%;max-height:none}.qr-image-wrap{border:0}}
+@media print{.topbar,.app-footer,.modal-actions,.icon-close,.toast-region,.qr-layout .panel-intro,.qr-layout .inline-note,body:has(.qr-layout) #app{display:none!important}.modal-backdrop{position:static;background:#fff;padding:0}.modal{box-shadow:none;width:100%;max-height:none}.modal:has(.qr-layout){text-align:center}.modal:has(.qr-layout) .modal-head{justify-content:center}.qr-layout{display:block}.qr-image-wrap{border:0}.qr-image-wrap img{width:80mm;height:80mm}}
 
 /* Inventory, OCR/VLM and split-account extensions */
 .upload-card{display:flex;flex-direction:column;gap:7px;align-items:flex-start;justify-content:center;min-height:112px;padding:18px;border:1px dashed #b7c8bc;border-radius:13px;background:#f7faf7;color:var(--ink);cursor:pointer;font-size:13px}
@@ -459,3 +459,40 @@ details.caja-more>summary,.caja-coins>summary{cursor:pointer;color:var(--brand-d
 .hbar i{height:8px;border-radius:0 4px 4px 0;background:var(--bg)}
 .hbar i b{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--brand)}
 @media(max-width:760px){.caja-cols,.caja-choice{grid-template-columns:1fr}.caja-table .is-wide{display:none}.caja-table{min-width:0}.viz-x .is-wide{visibility:hidden}.viz-plot{height:170px}.viz-filters .subnav{flex-wrap:nowrap;overflow-x:auto}.viz-filters .subnav-btn{white-space:nowrap;padding:8px 11px}.viz-dates input{font-size:16px}}
+/* Elegir tocando: alérgenos de un plato, icono de una categoría */
+.pick{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0;padding:0;border:0;min-width:0}
+.pick legend{padding:0;margin-bottom:7px;font-size:10px;font-weight:800;color:var(--muted)}
+.pick label{position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.pick input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.pick span{display:block;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;font-size:12.5px;font-weight:600}
+.pick input:checked+span{border-color:var(--brand);background:var(--brand-soft);color:var(--brand-dark);box-shadow:inset 0 0 0 1px var(--brand)}
+.pick input:focus-visible+span{outline:3px solid rgba(33,102,79,.25);outline-offset:2px}
+.pick.is-icons span{min-width:44px;padding:7px 6px;font-size:20px;line-height:1.35;text-align:center}
+.pick small{flex-basis:100%;color:var(--muted);font-size:11.5px}
+.btn.is-armed{background:#b42318;border-color:#b42318;color:#fff}
+.cart-total.is-due{align-items:flex-end;border-top:1px solid var(--line);margin-top:6px}
+.cart-total.is-due small{display:block;color:var(--muted);font-size:12px;font-weight:600}
+.cart-total.is-due strong{font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}
+.qty-stepper{align-items:center}
+.admin-menu-row .row-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+.admin-menu-main .allergen-status{display:table}
+#modalRoot .ticket-line{justify-content:space-between}
+#modalRoot .detail-row{align-items:center}
+#modalRoot .detail-row h3,.menu-section-head h3{margin:0;font-size:16px}
+.inline-note .btn{flex:none;white-space:nowrap}
+.form-field .checkbox-line{display:flex;align-items:center;gap:9px;min-height:40px;color:var(--ink);font-size:12.5px;cursor:pointer}
+.form-field .checkbox-line input{width:18px;height:18px;accent-color:var(--brand)}
+@media(max-width:760px){
+  .admin-menu-row{flex-direction:column;align-items:stretch}.admin-menu-row .row-actions{justify-content:flex-start}
+  .menu-section-head{flex-wrap:wrap}
+  .customer-mode .toast-region{bottom:calc(88px + env(safe-area-inset-bottom))}
+  .toast:not(:last-child):not(.is-warn){display:none}
+}
+/* Avisos fijos de la cabecera: sin conexión y lo que la impresora no ha sacado */
+.top-notices{order:9;flex-basis:100%;display:grid;gap:6px;padding-bottom:6px}
+.top-notices:empty{display:none}
+.topbar.has-notices{flex-wrap:wrap}
+.top-notice{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:9px 12px;border-radius:10px;background:#fbefd9;color:#694413;font-size:12px;line-height:1.45}
+.top-notice span{flex:1 1 220px}
+.top-notice.is-phone{display:none}
+@media(max-width:760px){.top-notice.is-phone{display:flex}}

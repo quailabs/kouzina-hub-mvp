@@ -97,5 +97,32 @@ assert.equal(again.state.voids[0].tableId, 'B1');
   assert.deepEqual(line.modifiers, ['con 3 bogavantes (+18,00 €)']); assert.equal(line.lineTotal, 20.2);
 }
 
+// El cliente se arrepiente: con un local recién estrenado, sin ningún cobro todavía.
+{
+  const storage = createDiskStorage(path.join(tmp, 'nuevo'));
+  const fresh = new RestaurantRoom({ id: { toString: () => 'nuevo' }, storage, blockConcurrencyWhile: fn => fn(), getWebSockets: () => [], acceptWebSocket() {} }, {});
+  await fresh.ready;
+  const send = async action => { const res = await fresh.fetch(new Request('https://x/api/action?shop=test', { method: 'POST', body: JSON.stringify(action) })); return { status: res.status, body: await res.json() }; };
+  const order = (id, extra = {}) => ({ type: 'order.create', order: { id, tableId: 'T3', source: 'qr', total: 5.5, items: [{ itemId: 'americano', name: 'Americano', qty: 1, lineTotal: 3.5 }, { itemId: 'flan', name: 'Flan', qty: 1, lineTotal: 2 }], ...extra } });
+  await send({ type: 'settings.update', patch: { instantPaymentAll: false } });
+  await send(order('c-1')); let x = await send({ type: 'order.cancel', id: 'c-1' });
+  assert.equal(x.status, 200, JSON.stringify(x.body)); assert.equal(x.body.state.orders.length, 0);
+  assert.deepEqual([x.body.state.calls[0].tableId, x.body.state.calls[0].text], ['T3', 'ha cancelado su pedido'], 'el equipo se entera');
+  const gone = x.body.state.voids[0]; assert.deepEqual([gone.total, gone.por, gone.comandas[0].id, gone.comandas[0].items.length], [5.5, 'cliente', 'c-1', 2], 'con sus platos, para avisar a cocina');
+  const days = [...(await storage.list({ prefix: 'ventas:' })).values()]; assert.deepEqual(days.flatMap(d => d.anulados).map(v => v.por), ['cliente'], 'y queda en el libro');
+  // No si ya se está preparando, si se pasó el tiempo o si lo apuntó el equipo
+  await send(order('c-2')); await send({ type: 'order.item', id: 'c-2', index: 0, done: true }); assert.equal((await send({ type: 'order.cancel', id: 'c-2' })).status, 400);
+  await send(order('c-3')); fresh.state.orders.find(o => o.id === 'c-3').cancelUntil = Date.now() - 60000; assert.equal((await send({ type: 'order.cancel', id: 'c-3' })).status, 400);
+  await send(order('c-4', { source: 'staff' })); assert.equal((await send({ type: 'order.cancel', id: 'c-4' })).status, 400);
+  assert.equal(fresh.state.orders.length, 3);
+
+  // Si no se puede guardar (disco lleno), todo queda como estaba: pantalla, libro y siguiente cobro
+  const put = storage.put, was = JSON.stringify(fresh.state), book = JSON.stringify(fresh.caja.totals());
+  storage.put = async () => { throw new Error('disco lleno'); };
+  for (const action of [{ type: 'table.cancel', tableId: 'T3' }, { type: 'order.pay', id: 'c-4', method: 'Efectivo' }, { type: 'table.item.add', tableId: 'M1', item: tostada }]) assert.equal((await send(action).catch(() => ({ status: 500 }))).status, 500);
+  assert.equal(JSON.stringify(fresh.state), was); assert.equal(JSON.stringify(fresh.caja.totals()), book);
+  storage.put = put; x = await send({ type: 'table.cancel', tableId: 'T3' }); assert.equal(x.status, 200); assert.equal(x.body.state.orders.length, 0);
+}
+
 console.log('mesa: guardado al momento, quitar, cancelar y cobro con historial OK');
 process.exit(0);

@@ -19,7 +19,7 @@ El corte sale por la impresora de Caja y ya no cambia. Los anteriores están en 
 - Todo lo cobrado desde el corte anterior, sea la hora que sea. Cerrar a las 2 de la madrugada no parte la noche.
 - Las cuentas abiertas no entran: se cobran en la caja siguiente. La pantalla dice cuántas quedan.
 - Una cuenta dividida entra parte a parte, cada una en la caja en la que se cobró.
-- Las invitaciones y los pedidos cancelados se cuentan aparte y no suman.
+- Las invitaciones y los pedidos cancelados se cuentan aparte y no suman. Los que cancela el propio cliente desde su móvil llevan «por el cliente».
 - Si se cobra algo mientras se cuenta, la pantalla avisa, y el servidor no acepta un corte hecho con la cifra antigua.
 - Dos aparatos no pueden hacer el mismo corte: el segundo ve el que ya está hecho.
 

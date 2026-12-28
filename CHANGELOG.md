@@ -1,3 +1,15 @@
+# Repaso con la carta real de Los Portales
+- **La Carta se abre con sus productos a la vista.** Antes salía vacía la primera vez en cada aparato, hasta tocar una categoría.
+- **La pantalla ya no se repinta sin parar** cuando hay facturas VERI*FACTU en cola y falta el certificado. Pasaba desde la 2.1 y los botones dejaban de responder.
+- **Carta de Los Portales**: sus 28 productos, con extras y alérgenos, en lugar de la carta de muestra. Al instalar encima se cambian los platos de muestra que nadie tocó, y se conserva lo añadido, los cobros y las mesas.
+- **Carta más cómoda**: precios con coma o con punto, alérgenos del producto, y categorías que se renombran, cambian de icono y se borran. Lo que se está escribiendo ya no se pierde si llega un pedido.
+- **Aviso de impresora**: si una comanda, un tique, una factura o un corte no salen, lo dice en todos los aparatos del equipo, con «Volver a imprimir».
+- **El cliente puede cancelar su pedido** desde el móvil en los primeros 45 segundos. Cocina recibe un tique de anulado.
+- **Códigos QR sin servicios de fuera**: salen sin internet, y los datos de las facturas y de las tarjetas no pasan por terceros. Sin la web enlazada, el QR de mesa lleva la dirección del ordenador en el wifi del local (antes llevaba 127.0.0.1, que ningún móvil puede abrir). «Imprimir QR» saca solo la ficha.
+- Sin conexión, los móviles también lo avisan. Los toques repetidos ya no duplican, y la pantalla de cobro se actualiza si otro aparato cobra.
+- Si una operación falla a medias, el servidor la deshace entera.
+- Kouzina Local pasa a la 2.3.0.
+
 # Corte de caja diario e informes de ventas
 - **Corte de caja** en Cocina y caja: fondo inicial, entradas y salidas, efectivo contado (también por billetes y monedas), descuadre, total del datáfono y tique impreso. Va de un corte al siguiente, así que cerrar de madrugada no parte la noche. Los cortes van numerados y ya no cambian.
 - **Informes › Ventas**: por día, hora, forma de pago, origen (sala, carta QR o recogida), producto, categoría e IVA, comparado con el periodo equivalente. **Informes › Cortes de caja** guarda el historial. Las dos se descargan para Excel.

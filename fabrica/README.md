@@ -90,6 +90,24 @@ Menú del día | 13,50 | Bebida incluida
 
 Para añadir un módulo nuevo, apúntalo en `modulos.json` y relaciona su pestaña en `MODULE_OF` (`public/app.js`). Un módulo apagado no se ve en la app, pero su código sigue dentro: ordena la pantalla, no es una licencia.
 
+## Carta
+
+La carta es un texto (`carta.txt`) que se escribe en el panel, en **Ver y cambiar la carta**, o con cualquier editor:
+
+```text
+# ☀️ Desayunos
+Americano | 3,50 | Café, tostada de mantequilla y mermelada y zumo de naranja
+! gluten, lácteos
++ Café con leche | 0,00
++ Pan sin gluten | 1,00
+```
+
+- `#` abre una categoría, con su icono si se quiere. Debajo, un producto por línea: nombre, precio con IVA y descripción.
+- `!` dice los alérgenos del producto de arriba: gluten, crustáceos, huevo, pescado, cacahuetes, soja, lácteos, frutos secos, apio, mostaza, sésamo, sulfitos, altramuces y moluscos. `! ninguno` dice que se ha comprobado y no lleva. Sin esa línea, la app pone «por verificar».
+- `+` añade un extra, y `*` un plato del menú con sus opciones separadas por `;`.
+
+Los alérgenos tienen que salir del restaurante: la fábrica solo comprueba que estén bien escritos.
+
 ## Datos privados
 
 El repositorio es público, así que la razón social, el NIF, la dirección y las claves no se admiten en `clientes/`. El panel los guarda solo en `privado/`, que git ignora. **Haz copia de esa carpeta**, porque no está en GitHub. Con la variable `KOUZINA_FABRICA_PRIVADO` se puede tener en otro sitio, por ejemplo en una carpeta sincronizada.
@@ -112,6 +130,7 @@ En la primera conexión manda quien ya haya trabajado, el local o la nube, y los
 
 - **Ordenador nuevo**: arranca con el nombre, la carta, las mesas y los datos fiscales del perfil. La facturación viene rellenada, pero sin activar.
 - **Actualización**: se abre el archivo nuevo encima. Se conservan la carta, las mesas, los cobros y las facturas. Lo que el local haya cambiado gana al perfil, que solo pone el nombre, rellena lo que esté vacío y cambia por lo del cliente la carta, las mesas y el inventario de El Rincón si nadie los ha tocado.
+- **Tenía la carta de muestra de su tipo y ahora sale con la suya**: los platos de muestra que nadie haya cambiado dejan su sitio a la carta del cliente. Se quedan los que el local añadió o cambió, y también los de las cuentas abiertas.
 - **Venía del instalador genérico (`el-rincon`)**: si los datos son del mismo restaurante, por NIF o por nombre, los trae solos. Si no está claro, no mezcla nada y lo pregunta en la app. Los QR de las mesas y la tarjeta de fidelidad llevan el identificador en el enlace: los que se hicieron con `el-rincon` hay que volver a sacarlos.
 - **Tenía el ejecutable de otro cliente**: cada uno conserva sus datos y su configuración, y el certificado no pasa de uno a otro.
 

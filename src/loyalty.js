@@ -353,7 +353,7 @@ export function publicCard(card, cfg) {
 // /tarjeta, el alta, su propia tarjeta (con su token), el pase, el servicio web de Apple Wallet y
 // las imágenes. Sellar, canjear, la lista y los avisos siguen detrás de la protección y del PIN.
 export const PUBLIC_LOYALTY_API = new Set(['/api/loyalty/public', '/api/loyalty/join', '/api/loyalty/card', '/api/loyalty/pkpass', '/api/loyalty/google']);
-const PUBLIC_LOYALTY_PAGE = new Set(['/tarjeta', '/tarjeta.html', '/loyalty.js', '/styles.css', '/assets/favicon.svg', '/assets/icon-192.png', '/assets/icon-512.png', '/brand/los-portales/emblema.png', '/brand/los-portales/logo.jpg']);
+const PUBLIC_LOYALTY_PAGE = new Set(['/tarjeta', '/tarjeta.html', '/qr.js', '/loyalty.js', '/styles.css', '/assets/favicon.svg', '/assets/icon-192.png', '/assets/icon-512.png', '/brand/los-portales/emblema.png', '/brand/los-portales/logo.jpg']);
 export function isPublicLoyaltyPath(pathname) {
   return PUBLIC_LOYALTY_API.has(pathname) || PUBLIC_LOYALTY_PAGE.has(pathname) || pathname.startsWith('/wallet/') || pathname.startsWith('/media/');
 }

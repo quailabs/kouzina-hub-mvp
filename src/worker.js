@@ -29,6 +29,10 @@ function allItemsInstant(state, items) {
   return Array.isArray(items) && items.length > 0 && items.every(item => isInstantMenuItem(state, item.itemId));
 }
 const HUB_LOCAL_ONLY = new Set(['order.pay','order.pay.partial','table.account.close','fiscal.update','invoice.fromPaid','cash.float','cash.move','cash.move.void','cash.drawer','cash.close']);
+// El cliente puede cancelar su pedido durante 45 s. El margen cubre lo que tarda el
+// ordenador del local en recoger de la web el pedido y la cancelación (cada 5 s).
+const CANCEL_MS = 45000, CANCEL_MARGIN_MS = 15000;
+const CONFIG_RETRY_MS = 10 * 60000;
 const SALES_DAYS = 32; // lo que miran Zina, los márgenes y el asistente: 30 días o el mes en curso
 const shopOf = url => (url.searchParams.get('shop') || 'el-rincon').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,60) || 'el-rincon';
 const round2 = n => Math.round(Number(n) * 100) / 100;
@@ -40,18 +44,23 @@ function sanitizeOrderItem(item) {
     lineTotal:Math.max(0, Math.min(100000, round2(Number(item.lineTotal) || 0))), done:false };
 }
 function lineKey(line) { return JSON.stringify([line.itemId, line.modifiers || [], (line.courses || []).map(c => c.optionId)]); }
+// Los 14 alérgenos de declaración obligatoria (Reglamento UE 1169/2011), en su orden.
+const ALLERGENS = ['gluten','crustaceans','eggs','fish','peanuts','soy','milk','nuts','celery','mustard','sesame','sulphites','lupin','molluscs'];
+// «Vinos», «vinos » y «VINOS» son la misma categoría.
+const plainName = value => String(value || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
 // Alta, edición y baja de productos de la carta (también sin internet).
 function saveMenuItem(menu, action) {
   const name = String(action.name || '').trim().slice(0, 80);
   if (!name) return 'Invalid name';
-  const price = Math.round(Math.max(0, Math.min(100000, Number(action.price) || 0)) * 100) / 100;
+  if (action.price === '' || action.price == null || !Number.isFinite(Number(action.price))) return 'Invalid price';
+  const price = Math.round(Math.max(0, Math.min(100000, Number(action.price))) * 100) / 100;
   const description = String(action.description || '').trim().slice(0, 300);
-  let cat = menu.find(c => c.id === action.categoryId);
+  const catName = String(action.categoryName || '').trim().slice(0, 40);
+  let cat = menu.find(c => c.id === action.categoryId) || (catName ? menu.find(c => plainName(c.name) === plainName(catName)) : null);
   if (!cat) {
-    const catName = String(action.categoryName || '').trim().slice(0, 40);
     if (!catName) return 'Invalid category';
     if (menu.length >= 40) return 'Too many categories';
-    let cid = catName.toLowerCase().normalize('NFD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
+    let cid = plainName(catName).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'categoria';
     for (let n = 2; menu.some(c => c.id === cid); n++) cid = `${cid.replace(/-\d+$/, '')}-${n}`;
     cat = { id:cid, name:catName, icon:'🍴', items:[] };
     menu.push(cat);
@@ -67,11 +76,29 @@ function saveMenuItem(menu, action) {
   } else if (from !== cat) { from.items = from.items.filter(i => i !== item); cat.items.push(item); }
   item.name = name; item.price = price; item.description = description;
   if ([0, 4, 5, 10, 21].includes(Number(action.vatRate)) && action.vatRate !== '' && action.vatRate != null) item.vatRate = Number(action.vatRate); else delete item.vatRate;
+  // Lista: lo que lleva ([] = ninguno). null: sin revisar. Si no viene, se queda como estaba.
+  if (Array.isArray(action.allergens)) item.allergens = ALLERGENS.filter(id => action.allergens.includes(id));
+  else if (action.allergens === null) delete item.allergens;
+  return null;
+}
+function saveCategory(menu, action) {
+  const cat = menu.find(c => c.id === action.id), name = String(action.name || '').trim().slice(0, 40), icon = String(action.icon || '').trim().slice(0, 12);
+  if (!cat) return 'esa categoría ya no existe';
+  if (!name) return 'Invalid name';
+  if (menu.some(c => c !== cat && plainName(c.name) === plainName(name))) return 'Ya hay otra categoría con ese nombre';
+  cat.name = name; if (icon) cat.icon = icon;
+  return null;
+}
+function removeCategory(menu, id) {
+  const at = menu.findIndex(c => c.id === id);
+  if (at < 0) return null;
+  if (menu[at].items?.length) return 'La categoría todavía tiene productos';
+  menu.splice(at, 1);
   return null;
 }
 function removeMenuItem(menu, id) {
   for (const c of menu) { const before = c.items.length; c.items = c.items.filter(i => i.id !== id); if (c.items.length !== before) return null; }
-  return 'Menu item not found';
+  return 'ese plato ya no está en la carta';
 }
 function paidItemsSummary(orders) {
   return orders.flatMap(o => (o.items || []).map(i => ({ itemId:i.itemId, name:String(i.name || '').slice(0,120), qty:Number(i.qty) || 1, lineTotal:round2(i.lineTotal || 0) }))).slice(0, 80);
@@ -312,36 +339,46 @@ export class RestaurantRoom {
     if (action?.op && this.state.paid.some(p => p.op === action.op)) return json({ state:this.state, invoices:[], repetido:true });
     const now = Date.now();
     await this.caja.prepare(action, now);
-    this.newInvoices = []; this.newEvents = [];
-    this.link.begin(); this.caja.begin();
     const snapshot = structuredClone(this.state);
-    this.state.paid.push(...this.caja.recalled);
-    const error = this.apply(action, now);
-    if (error) { this.link.begin(); this.caja.begin(); this.state = snapshot; this.newInvoices = []; this.newEvents = []; return json({error},400); }
-    // Estado, facturas y libro de ventas se guardan en una sola escritura atómica: nunca
-    // queda un cobro sin su registro de facturación ni al revés.
-    let entries = { state:this.state };
-    if (this.link.active) {
-      this.link.afterAction(action, snapshot);
-      if (this.link.cacheDirty) { entries['link:cache'] = this.link.cache; this.link.cacheDirty = false; this.link.notify(); }
-    }
-    const linkPending = this.link.commit(entries);
-    for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
-    for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
-    this.newEvents = [];
-    entries = this.caja.commit(entries);
-    if (hubManaged) {
-      const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
-      inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
-      entries['hub:inbox'] = inbox.slice(-2000);
-    }
-    try { await this.ctx.storage.put(entries); }
-    catch (e) { this.state = snapshot; this.caja.rollback(); throw e; }
+    const begin = () => { this.newInvoices = []; this.newEvents = []; this.link.begin(); this.caja.begin(); };
+    begin();
+    let linkPending;
+    // Si algo falla a medias, no queda nada a medias: ni en pantalla ni en el libro.
+    try {
+      this.state.paid.push(...this.caja.recalled);
+      const error = this.apply(action, now);
+      if (error) { begin(); this.state = snapshot; return json({error},400); }
+      // Estado, facturas y libro de ventas se guardan en una sola escritura atómica: nunca
+      // queda un cobro sin su registro de facturación ni al revés.
+      let entries = { state:this.state };
+      if (this.link.active) {
+        this.link.afterAction(action, snapshot);
+        if (this.link.cacheDirty) { entries['link:cache'] = this.link.cache; this.link.cacheDirty = false; this.link.notify(); }
+      }
+      linkPending = this.link.commit(entries);
+      for (const invoice of this.newInvoices) entries[`inv:${invoice.numSerie}`] = invoice;
+      for (const ev of this.newEvents || []) entries[`evt:${ev.id}`] = ev;
+      this.newEvents = [];
+      entries = this.caja.commit(entries);
+      if (hubManaged) {
+        const inbox = (await this.ctx.storage.get('hub:inbox')) || [];
+        inbox.push({ id:crypto.randomUUID(), action, at:Date.now() });
+        entries['hub:inbox'] = inbox.slice(-2000);
+      }
+      await this.ctx.storage.put(entries);
+    } catch (e) { this.caja.rollback(); begin(); this.state = snapshot; throw e; }
     this.broadcast();
     if (this.newInvoices.length || linkPending) await this.scheduleSubmission();
     if (this.state.sif?.queue?.length) await this.signPending();
     const { closing } = this.caja;
     return json({ state:this.state, invoices:this.newInvoices.map(inv => inv.numSerie), ...(closing ? { corte:closing.value } : {}) });
+  }
+
+  // Rastro de lo anulado (no es una venta): queda en el historial. Las comandas que pasan
+  // por cocina se apuntan aparte, para imprimir allí el aviso de que ya no se preparen.
+  voidOrders(orders, now, more = {}) {
+    const comandas = orders.filter(o => !o.instant).map(o => ({ id:o.id, items:(o.items || []).map(i => ({ name:i.name, qty:i.qty })) }));
+    this.caja.void({ id:crypto.randomUUID(), tableId:orders[0].tableId, at:now, total:round2(orders.reduce((sum, o) => sum + Number(o.total || 0), 0)), items:paidItemsSummary(orders), ...(comandas.length ? { comandas } : {}), ...more });
   }
 
   addDeliveryNote(note, now) {
@@ -370,8 +407,9 @@ export class RestaurantRoom {
         if (!order || !Array.isArray(order.items) || !order.items.length || !Number.isFinite(Number(order.total))) return 'Invalid order';
         if (this.state.orders.some(item => item.id === order.id) || this.state.paid.some(item => item.id === order.id)) return null;
         order.status = ['preparing','ready'].includes(order.status) ? order.status : 'new';
-        order.createdAt = Number(order.createdAt || now);
-        order.cancelUntil = Number(order.cancelUntil || now + 45000);
+        // El reloj manda el del servidor: el del móvil del cliente puede ir mal.
+        order.createdAt = Math.min(Number(order.createdAt) || now, now);
+        order.cancelUntil = order.source === 'staff' ? now : now + CANCEL_MS;
         order.items = order.items.map(item => ({itemId:String(item.itemId||'').slice(0,80),name:String(item.name || '').slice(0,120),qty:Math.max(1,Math.min(50,Number(item.qty)||1)),modifiers:Array.isArray(item.modifiers)?item.modifiers.map(x=>String(x).slice(0,160)):[],courses:Array.isArray(item.courses)?item.courses.slice(0,12).map(c=>({courseId:String(c.courseId||'').slice(0,80),courseName:String(c.courseName||'').slice(0,80),optionId:String(c.optionId||'').slice(0,80),optionName:String(c.optionName||'').slice(0,120),supplement:Math.max(0,Number(c.supplement)||0)})):[],lineTotal:Number(item.lineTotal)||0,done:false}));
         order.total = Math.max(0,Math.min(100000,Number(order.total)));
         order.tableId = String(order.tableId || 'Para recoger').slice(0,24);
@@ -396,7 +434,7 @@ export class RestaurantRoom {
         const tableId = String(action.tableId || '').slice(0,24);
         const raw = action.item;
         if (!tableId || !raw || !raw.itemId || !Number.isFinite(Number(raw.lineTotal))) return 'Invalid item';
-        if (!this.state.tables.some(t => t.id === tableId)) return 'Table not found';
+        if (!this.state.tables.some(t => t.id === tableId)) return 'esa mesa ya no existe';
         const item = sanitizeOrderItem(raw);
         const instant = isInstantMenuItem(this.state, item.itemId);
         let order = this.state.orders.find(o => o.tableId === tableId && o.source === 'staff' && !o.splitPaidCount && (instant ? (o.instant && o.status === 'ready') : (!o.instant && o.status === 'new')));
@@ -416,14 +454,14 @@ export class RestaurantRoom {
       }
       case 'table.item.remove': {
         const order = this.state.orders.find(o => o.id === action.orderId);
-        if (!order) return 'Order not found';
+        if (!order) return 'esa comanda ya no está abierta';
         if (order.splitPaidCount) return 'Esta comanda ya tiene pagos parciales';
         // Con varios dispositivos a la vez la posición puede haber cambiado: manda la línea.
         let index = Number(action.index);
         if (typeof action.key === 'string' && (!order.items[index] || lineKey(order.items[index]) !== action.key)) index = order.items.findIndex(l => lineKey(l) === action.key);
         action = { ...action, index };
         const line = order.items[Number(action.index)];
-        if (!line) return 'Order item not found';
+        if (!line) return 'ese producto ya no está en la comanda';
         const unit = Number(line.lineTotal || 0) / Math.max(1, Number(line.qty) || 1);
         if (Number(line.qty) > 1) { line.qty -= 1; line.lineTotal = round2(Number(line.lineTotal) - unit); }
         else order.items.splice(Number(action.index), 1);
@@ -439,32 +477,33 @@ export class RestaurantRoom {
         if (!orders.length) return null;
         if (orders.some(o => o.splitPaidCount)) return 'La mesa tiene pagos parciales: termina de cobrarla';
         this.state.orders = this.state.orders.filter(o => o.tableId !== tableId);
-        // Rastro de lo anulado (no es una venta): queda en el historial.
-        this.caja.void({ id:crypto.randomUUID(), tableId, at:now, total:round2(orders.reduce((sum, o) => sum + Number(o.total || 0), 0)), items:paidItemsSummary(orders) });
+        this.voidOrders(orders, now);
         break;
       }
       case 'order.cancel': {
         const order = this.state.orders.find(item => item.id === action.id);
-        if (order && order.status === 'new' && now < Number(order.cancelUntil || 0)) this.state.orders = this.state.orders.filter(item => item.id !== order.id);
-        else return 'Order can no longer be cancelled';
+        if (!order || order.source !== 'qr' || now >= Number(order.cancelUntil || 0) + CANCEL_MARGIN_MS || order.splitPaidCount || (!order.instant && order.items.some(i => i.done))) return 'Este pedido ya no se puede cancelar';
+        this.state.orders = this.state.orders.filter(item => item !== order);
+        this.voidOrders([order], now, { por:'cliente' });
+        this.state.calls.unshift({ id:crypto.randomUUID(), tableId:order.pickupCode ? `Recogida ${order.pickupCode}` : order.tableId, text:'ha cancelado su pedido', createdAt:now });
         break;
       }
       case 'order.status': {
         const order = this.state.orders.find(item => item.id === action.id);
-        if (!order || order.status !== 'new') return 'Order not found or already started';
+        if (!order || order.status !== 'new') return 'esa comanda ya no está pendiente';
         order.status = 'preparing';
         break;
       }
       case 'order.item': {
         const order = this.state.orders.find(item => item.id === action.id);
-        if (!order || !['new','preparing'].includes(order.status) || !order.items[action.index]) return 'Order item not found';
+        if (!order || !['new','preparing'].includes(order.status) || !order.items[action.index]) return 'ese producto ya no está en la comanda';
         order.items[action.index].done = Boolean(action.done);
         if (order.items.every(item => item.done)) order.status = 'ready';
         else order.status = 'preparing';
         break;
       }
       case 'order.pay.partial': {
-        const order=this.state.orders.find(item=>item.id===action.id); if(!order) return 'Order not found';
+        const order=this.state.orders.find(item=>item.id===action.id); if(!order) return 'esa comanda ya no está abierta';
         const pending=Number(order.remainingTotal ?? order.total); const paidCount=Number(order.splitPaidCount||0); const count=Math.max(2,Math.min(12,Number(action.splitCount)||2));
         // Dos dispositivos a la vez, o el reintento de uno que perdió la conexión: cada parte se cobra una vez.
         if(Number(action.part) && Number(action.part)!==paidCount+1) return 'Esa parte ya está cobrada';
@@ -487,7 +526,7 @@ export class RestaurantRoom {
         const ids=Array.isArray(action.orderIds)?action.orderIds.map(String):[];
         if(!tableId || !ids.length || new Set(ids).size!==ids.length) return 'Invalid table account';
         const orders=this.state.orders.filter(o=>o.tableId===tableId && ids.includes(o.id));
-        if(!orders.length || orders.length!==ids.length) return 'Table account not found';
+        if(!orders.length || orders.length!==ids.length) return 'la cuenta ha cambiado en otro aparato';
         const gross=Math.round(orders.reduce((sum,o)=>sum+Number(o.remainingTotal ?? o.total ?? 0),0)*100)/100;
         const discount=Math.max(0,Math.min(100,Number(action.discountPercent)||0));
         const courtesy=Boolean(action.courtesy);
@@ -505,7 +544,7 @@ export class RestaurantRoom {
       }
       case 'order.pay': {
         const index = this.state.orders.findIndex(item => item.id === action.id);
-        if (index < 0) return 'Order not found';
+        if (index < 0) return 'esa comanda ya no está abierta';
         const pendingOrder = this.state.orders[index];
         let customer = null;
         if (action.customer) { const c = normalizeCustomer(action.customer); if (c.error) return c.error; customer = c.customer; }
@@ -544,31 +583,32 @@ export class RestaurantRoom {
       case 'call.create': {
         if (!action.call) return 'Invalid call';
         this.state.calls.unshift({id:String(action.call.id || crypto.randomUUID()),tableId:String(action.call.tableId || 'Recogida').slice(0,24),createdAt:now});
+        this.state.calls = this.state.calls.slice(0, 100);
         break;
       }
       case 'call.dismiss': this.state.calls = this.state.calls.filter(call => call.id !== action.id); break;
       case 'table.create': {
         const table = action.table;
         if (!table || !/^[A-Z0-9-]{1,8}$/.test(String(table.id || '').toUpperCase())) return 'Invalid table';
-        if (this.state.tables.some(item => item.id === table.id)) return 'Table already exists';
+        if (this.state.tables.some(item => item.id === table.id)) return 'esa mesa ya existe';
         this.state.tables.push({id:String(table.id).toUpperCase(),area:String(table.area || 'Sala').slice(0,30),sort:Number(table.sort)||0});
         break;
       }
       case 'table.delete': {
         const hasOpenOrder = this.state.orders.some(order => order.tableId === action.id && order.status !== 'paid');
-        if (hasOpenOrder) return 'Cannot delete a table with active orders';
+        if (hasOpenOrder) return 'esa mesa tiene una comanda abierta';
         this.state.tables = this.state.tables.filter(table => table.id !== action.id);
         break;
       }
       case 'pickup.arrived': {
         const order = this.state.orders.find(item => item.id === action.id && item.tableId === 'Para recoger');
-        if (!order) return 'Pickup order not found';
+        if (!order) return 'ese pedido ya no está pendiente de recoger';
         order.pickupArrived = true;
         break;
       }
       case 'menu.package.update': {
         let selected=null;for(const cat of this.state.menu) selected ||= cat.items.find(item=>item.id===action.itemId);
-        if(!selected) return 'Menu item not found';
+        if(!selected) return 'ese plato ya no está en la carta';
         if(!Array.isArray(action.courses)||action.courses.length<1||action.courses.length>12) return 'Invalid package courses';
         selected.kind='package';selected.price=Math.max(0,Math.min(100000,Number(action.price)||0));
         selected.courses=action.courses.slice(0,12).map((course,index)=>({id:String(course.id||'course-'+index).slice(0,80),name:String(course.name||'').slice(0,80),required:course.required!==false,options:Array.isArray(course.options)?course.options.slice(0,50).map((option,j)=>({id:String(option.id||'option-'+j).slice(0,80),name:String(option.name||'').slice(0,120),supplement:Math.max(0,Math.min(10000,Number(option.supplement)||0)),available:option.available!==false})).filter(option=>option.name):[] })).filter(course=>course.name);
@@ -579,7 +619,7 @@ export class RestaurantRoom {
       case 'menu.modifiers.set': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
-        if (!selected) return 'Menu item not found';
+        if (!selected) return 'ese plato ya no está en la carta';
         if (!Array.isArray(action.modifiers)) return 'Invalid modifiers';
         const seen = new Set(), names = new Set();
         selected.modifiers = action.modifiers.slice(0, 30).map(m => {
@@ -593,25 +633,27 @@ export class RestaurantRoom {
         break;
       }
       case 'menu.item.save': { const error = saveMenuItem(this.state.menu, action); if (error) return error; break; }
+      case 'menu.category.save': { const error = saveCategory(this.state.menu, action); if (error) return error; break; }
+      case 'menu.category.remove': { const error = removeCategory(this.state.menu, String(action.id || '')); if (error) return error; break; }
       case 'menu.item.remove': { const error = removeMenuItem(this.state.menu, String(action.id || '')); if (error) return error; this.state.recipes = (this.state.recipes || []).filter(r => r.menuItemId !== String(action.id)); break; }
       case 'menu.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
-        if (!selected) return 'Menu item not found';
+        if (!selected) return 'ese plato ya no está en la carta';
         selected.available = selected.available === false;
         break;
       }
       case 'menu.instant.toggle': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.id);
-        if (!selected) return 'Menu item not found';
+        if (!selected) return 'ese plato ya no está en la carta';
         selected.instantPayment = selected.instantPayment !== true;
         break;
       }
       case 'menu.media.update': {
         let selected = null;
         for (const cat of this.state.menu) selected ||= cat.items.find(item => item.id === action.itemId);
-        if (!selected) return 'Menu item not found';
+        if (!selected) return 'ese plato ya no está en la carta';
         const patch = sanitizeMediaPatch(action.patch);
         if (!patch) return 'Invalid media';
         for (const [key, value] of Object.entries(patch)) { if (value === null) delete selected[key]; else selected[key] = value; }
@@ -838,20 +880,25 @@ export class RestaurantRoom {
     if (!this.env.KOUZINA_PRODUCER_NAME) return 'Falta la razón social del productor (KOUZINA_PRODUCER_NAME)';
     return '';
   }
+  // Cuándo toca enviar a la AEAT: al cumplirse el tiempo de espera que ella fija o al acumular
+  // 1000 registros, lo que ocurra antes. Tras un fallo se espera siempre. Y si falta el certificado
+  // o los datos del fabricante, se vuelve a mirar cada diez minutos: sin esa pausa se intentaba
+  // cientos de veces por segundo y las pantallas no dejaban de repintarse.
+  submissionAt(now = Date.now()) {
+    const flow = this.state.vfFlow, queued = this.state.vfQueue?.length || 0;
+    if (!queued || flow?.paused) return Infinity;
+    if (this.aeatConfigProblem()) return Math.max(now, Number(flow.checkedAt || 0) + CONFIG_RETRY_MS);
+    return queued >= MAX_RECORDS_PER_SUBMISSION && !flow.attempts ? now : Math.max(now, Number(flow.nextAt || 0));
+  }
   async scheduleSubmission() {
-    const flow = this.state.vfFlow;
     // En la nube de un local con servidor propio, la remisión la hace el local.
     if (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL) return;
-    const times = [];
-    // Control de flujo de la AEAT: enviar al cumplirse el tiempo de espera o al
-    // acumular 1000 registros, lo que ocurra antes.
-    if (this.state.vfQueue?.length && !flow?.paused) times.push(this.state.vfQueue.length >= MAX_RECORDS_PER_SUBMISSION ? Date.now() : Math.max(Date.now(), Number(flow.nextAt || 0)));
+    const times = [this.submissionAt()];
     // Sin remisión: resumen de eventos cada 6 horas de funcionamiento.
     if (this.sifActive()) times.push(Math.max(Date.now(), Number(this.state.sif.lastSummaryAt || 0) + SUMMARY_EVERY_MS));
-    const linkAt = this.link.nextAt();
-    if (Number.isFinite(linkAt)) times.push(Math.max(Date.now(), linkAt));
-    if (!times.length) return;
+    times.push(Math.max(Date.now(), this.link.nextAt()));
     const at = Math.min(...times);
+    if (!Number.isFinite(at)) return;
     const current = await this.ctx.storage.getAlarm();
     if (current == null || current > at) await this.ctx.storage.setAlarm(at);
   }
@@ -859,7 +906,7 @@ export class RestaurantRoom {
     await this.ready;
     await this.sifMaintenance();
     // La alarma también la usa el enlace con Lovable: la AEAT solo cuando toca (control de flujo).
-    if (Date.now() + 50 >= Number(this.state.vfFlow?.nextAt || 0) || this.state.vfQueue?.length >= MAX_RECORDS_PER_SUBMISSION) await this.submitPending();
+    if (this.submissionAt() <= Date.now() + 50) await this.submitPending();
     if (!this.link.active || this.link.nextAt() > Date.now() + 50) return this.scheduleSubmission();
     // La sincronización puede tardar: mientras tanto, lo de la AEAT sigue programado.
     const syncing = this.link.sync();
@@ -938,7 +985,13 @@ export class RestaurantRoom {
   async submitPending() {
     if (this.submitting || !this.state.vfQueue?.length || this.state.vfFlow.paused || (this.state.hub?.managed && !this.env?.KOUZINA_LOCAL)) return { ok:true, sent:0 };
     const problem = this.aeatConfigProblem();
-    if (problem) { this.state.vfFlow.lastError = problem; await this.ctx.storage.put('state', this.state); this.broadcast(); return { ok:false, error:problem }; }
+    if (problem) {
+      const flow = this.state.vfFlow, known = flow.lastError === problem;
+      Object.assign(flow, { lastError:problem, checkedAt:Date.now() });
+      await this.ctx.storage.put('state', this.state);
+      if (!known) this.broadcast();
+      return { ok:false, error:problem };
+    }
     this.submitting = true;
     const batchIds = this.state.vfQueue.slice(0, MAX_RECORDS_PER_SUBMISSION);
     const stored = await this.ctx.storage.get(batchIds.map(id => `inv:${id}`));
