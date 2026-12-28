@@ -56,7 +56,7 @@ En la primera conexión, el local **se trae de la nube** la carta, las mesas, lo
 - Las ventas y los cortes de caja se copian a la nube, que dice si le falta algo por llegar ([docs/CAJA.md](../docs/CAJA.md)). Hace falta que la nube publicada sea la 2.2 o posterior.
 - Las facturas se remiten a la AEAT **desde el local**, con el certificado instalado en ese ordenador. Si no hay internet, quedan en cola y se envían al volver.
 
-Los códigos QR que se generan desde el servidor del local apuntan a la nube, porque los clientes piden desde su móvil por internet.
+Los códigos QR que se generan desde el servidor del local apuntan a la nube, porque los clientes piden desde su móvil por internet. Sin nube, apuntan a este ordenador: solo los abre quien esté conectado al wifi del local, y hay que volver a imprimirlos si el ordenador cambia de dirección. La ventana del QR lo avisa.
 
 ### Si algo no funciona
 
@@ -64,6 +64,8 @@ Los códigos QR que se generan desde el servidor del local apuntan a la nube, po
 |---|---|
 | Las tablets no abren la dirección | Deben estar en el **mismo wifi** que el ordenador (no en el wifi de invitados). Revisa que el ordenador esté encendido y que Windows dejó abrir el puerto 9101 (Firewall de Windows → regla "Kouzina Local"). |
 | "La cola no acepta trabajos RAW" | Reinstala la impresora con el driver del fabricante o con "Generic / Text Only" (Panel de control → Impresoras → Agregar → Puerto USB001). |
+| «No salió por la impresora: comanda de M6…» | Mira que la impresora esté encendida, con papel y conectada, y pulsa **Volver a imprimir** en cualquier aparato: sale todo lo pendiente, una vez. **Descartar** quita el aviso sin imprimir. «Quizá a medias» quiere decir que se cortó cuando ya había empezado: mira el papel antes de repetirlo. La lista se vacía si se reinicia el servidor. No se detecta la falta de papel, ni un fallo de una impresora USB en Windows, que se queda en su cola. |
+| Un móvil dice «Sin conexión con el ordenador del local» | Se puede seguir apuntando: se guarda en ese móvil y se envía al volver. Revisa que esté en el wifi del local y que el ordenador esté encendido. |
 | Sale el tique pero no abre el cajón | El cajón debe ir enchufado a la impresora de **Caja**, en el conector DK. Revisa que el cable sea el del cajón y no un cable de teléfono. |
 | No encuentra impresoras de red | La impresora debe estar en el mismo router. Imprime su hoja de configuración (normalmente se mantiene pulsado FEED al encenderla) para ver su IP y escríbela a mano. |
 | "Nube: sin conexión" | Sin internet el local sigue funcionando. Si hay internet, revisa la dirección y la clave en **Conexión con la nube y AEAT**. |

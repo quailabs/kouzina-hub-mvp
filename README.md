@@ -26,7 +26,7 @@ MVP PWA para un restaurante pequeño, basado en los archivos de alcance QR Order
 - Impresión automática de comandas de cocina desde un dispositivo designado.
 - Apertura del cajón portamonedas (puerto DK de la impresora de Caja) al confirmar un cobro en efectivo.
 - Worker API con Durable Object SQLite para estado persistente y difusión en tiempo real por WebSocket entre dispositivos.
-- Los QR se generan mediante un servicio externo de imágenes QR; sustituirlo por generación local o un proveedor propio antes de una operación con requisitos estrictos de privacidad/disponibilidad.
+- Los códigos QR (mesas, tarjeta y factura) se dibujan en el propio aparato (`public/qr.js`), también sin internet.
 
 - Compras y márgenes: margen y escandallo por plato (con rendimiento), PVP sugerido, ingeniería de menú, alertas de subida de precio, proveedores, pedidos por WhatsApp o correo (los envía el usuario), albaranes por foto (con o sin pedido), mermas y recuentos.
 - IA con la clave del propio restaurante (Claude, OpenAI o Gemini) en Configuración › IA. Ver [docs/BACKOFFICE.md](docs/BACKOFFICE.md).
