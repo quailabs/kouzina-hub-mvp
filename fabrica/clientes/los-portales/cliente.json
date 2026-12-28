@@ -2,6 +2,7 @@
   "hereda": "restaurante",
   "descripcion": "Arroyo de la Luz (Cáceres).",
   "nombre": "Los Portales",
+  "carta": "carta.txt",
   "marca": {
     "color": "#a3362a",
     "icono": "marca/icono.png",

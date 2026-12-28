@@ -2,6 +2,7 @@
 //
 //   # ☕ Cafés
 //   Café con leche | 1,50 | En taza o en vaso
+//   ! Lácteos
 //   + Leche de avena | 0,40
 //
 //   # 🍽️ Comidas
@@ -11,7 +12,8 @@
 //
 // «#» abre una categoría (con icono opcional), cada línea es «nombre | precio |
 // descripción», «+» añade un extra al producto de arriba y «*» un plato del menú
-// (opciones separadas por «;», con su suplemento). «//» es un comentario.
+// (opciones separadas por «;», con su suplemento). «!» dice los alérgenos del producto
+// («! ninguno» si no lleva); sin esa línea, la app los da por revisar. «//» es un comentario.
 export const slug = (text, max = 60) => String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, max).replace(/-+$/, '');
 
 const ICONS = [
@@ -20,6 +22,16 @@ const ICONS = [
   [/carne|brasa|parrill/, '🥩'], [/ensalad/, '🥗'], [/arroz|paella/, '🥘'], [/tapa|raci[oó]n|entrant|picar/, '🍢'], [/ni[nñ]o|infantil/, '🧒'],
 ];
 const iconFor = name => (ICONS.find(([re]) => re.test(name.toLowerCase())) || [null, '🍽️'])[1];
+
+// Los 14 de declaración obligatoria, con el identificador que guarda la app. Se escribe el primer
+// nombre; los demás también se entienden, en singular o en plural.
+export const ALLERGENS = {
+  gluten:['gluten', 'trigo', 'cereal', 'cereales'], crustaceans:['crustáceos'], eggs:['huevo'], fish:['pescado'], peanuts:['cacahuetes'], soy:['soja'],
+  milk:['lácteos', 'leche', 'lactosa'], nuts:['frutos secos', 'frutos de cáscara'], celery:['apio'], mustard:['mostaza'], sesame:['sésamo'],
+  sulphites:['sulfitos'], lupin:['altramuces', 'altramuz'], molluscs:['moluscos'],
+};
+const bare = text => slug(text).replace(/s(?=-|$)/g, '');
+const ALLERGEN_OF = new Map(Object.entries(ALLERGENS).flatMap(([id, names]) => names.map(name => [bare(name), id])));
 
 // «1,50», «1.50 €» o «12» → número. Devuelve null si no es un precio.
 export function parsePrice(text) {
@@ -53,6 +65,16 @@ export function parseMenu(text) {
       if (!name) return fail('falta el nombre del extra');
       if (value == null) return fail(`«${price}» no es un precio`);
       item.modifiers.push({ id:unique(slug(name, 40) || 'extra', new Set(item.modifiers.map(x => x.id))), name:name.slice(0, 80), price:value });
+      return;
+    }
+    if (line.startsWith('!')) {
+      if (!item) return fail('hay unos alérgenos («!») sin un producto encima');
+      const names = line.slice(1).split(/[,;]|\sy\s/).map(s => s.trim()).filter(Boolean);
+      if (!names.length) return fail('escribe los alérgenos así: «! Gluten, lácteos», o «! ninguno»');
+      if (names.length === 1 && bare(names[0]) === 'ninguno') { item.allergens = []; return; }
+      const odd = names.find(name => !ALLERGEN_OF.has(bare(name)));
+      if (odd) return fail(`no conozco el alérgeno «${odd}» (hay: ${Object.values(ALLERGENS).map(([name]) => name).join(', ')})`);
+      item.allergens = Object.keys(ALLERGENS).filter(id => names.some(name => ALLERGEN_OF.get(bare(name)) === id));
       return;
     }
     if (line.startsWith('*')) {
@@ -89,6 +111,7 @@ export function parseMenu(text) {
 export function menuToText(menu) {
   return (menu || []).map(cat => [`# ${cat.icon ? `${cat.icon} ` : ''}${cat.name}`, ...(cat.items || []).flatMap(item => [
     [item.name, priceText(item.price), item.description].filter((v, i) => i < 2 || v).join(' | '),
+    ...(Array.isArray(item.allergens) ? [`! ${item.allergens.map(id => ALLERGENS[id]?.[0]).filter(Boolean).join(', ') || 'ninguno'}`] : []),
     ...(item.courses || []).map(c => `* ${c.name}: ${(c.options || []).map(o => `${o.name}${o.supplement ? ` +${priceText(o.supplement)}` : ''}`).join('; ')}`),
     ...(item.modifiers || []).map(m => `+ ${m.name} | ${priceText(m.price)}`),
   ])].join('\n')).join('\n\n') + '\n';

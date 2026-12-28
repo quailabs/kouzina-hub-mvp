@@ -181,6 +181,8 @@ export function openFactory({ dir = FACTORY_DIR, privateDir = process.env.KOUZIN
     if (errors.length) throw Object.assign(new Error(`El perfil de «${id}» tiene fallos:\n  - ${errors.join('\n  - ')}`), { errors });
     const v = r.value, pick = (obj, ...keys) => Object.fromEntries(keys.filter(k => obj?.[k] !== undefined).map(k => [k, obj[k]]));
     const nube = pick(v.nube, 'url', 'clave');
+    // Con carta propia viaja también la de muestra de su tipo: donde siga puesta, se cambia por la buena.
+    const sample = r.type && /^(cliente|privado):/.test(r.origin.carta || '') ? resolve('tipo', r.type).menu : null;
     if (nube.url && !nube.clave && v.nube.claveMaestra) nube.clave = await hubKeyFor(v.nube.claveMaestra, v.local);
     return {
       formato:1, id, nombre:v.nombre, nombreCorto:v.nombreCorto || shortName(v.nombre), local:v.local, tipo:r.type,
@@ -188,7 +190,7 @@ export function openFactory({ dir = FACTORY_DIR, privateDir = process.env.KOUZIN
       modulos:Object.fromEntries(modules.map(m => { const own = v.modulos?.[m.id] || {}; return [m.id, { activo:own.activo !== false, ...(own.opciones && Object.keys(own.opciones).length ? { opciones:own.opciones } : {}) }]; })),
       fiscal:{ nombreComercial:v.nombre, ...pick(v.fiscal, 'nombreComercial', 'razonSocial', 'nif', 'direccion', 'serie', 'iva', 'modalidad', 'entorno') },
       ...(v.mesas ? { mesas:v.mesas.flatMap(z => tableIds(z).map((mesa, i) => ({ id:mesa, area:z.zona.trim(), sort:i }))) } : {}),
-      ...(r.menu ? { carta:r.menu } : {}),
+      ...(r.menu ? { carta:r.menu } : {}), ...(r.menu && sample ? { cartaMuestra:sample } : {}),
       ajustes:pick(v.ajustes, 'pagoInmediato', 'costeObjetivo'),
       tique:pick(v.tique, 'pieCobro', 'pieCuenta'),
       nube, fabricante:pick(v.fabricante, 'marca', 'web', 'nif', 'nombre'),

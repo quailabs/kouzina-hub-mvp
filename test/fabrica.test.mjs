@@ -95,6 +95,11 @@ const factory = openFactory({ dir, privateDir:path.join(dir, 'privado') });
   assert.deepEqual([day.kind, day.price, day.courses.length, day.courses[0].options[1].supplement, day.modifiers[0].price], ['package', 13.5, 2, 1.5, 0]);
   assert.deepEqual(parseMenu(menuToText(menu)).menu, menu);
   assert.deepEqual(parseMenu('Suelto | 3\n# A\nSin precio\nMalo | gratis\n+ Extra').errors.map(e => e.split(':')[0]), ['línea 1', 'línea 3', 'línea 4', 'línea 5']);
+  // «!» son los alérgenos: por su nombre, en singular o plural, y «ninguno» no es lo mismo que no decirlo
+  const marked = parseMenu('# Dulces\nCrepa | 4\n! Lácteos, huevo y GLUTEN; frutos secos\n+ Nata | 0,50\nZumo | 2\n! ninguno\nFlan | 2\n');
+  assert.deepEqual([marked.errors, marked.menu[0].items.map(i => i.allergens)], [[], [['gluten', 'eggs', 'milk', 'nuts'], [], undefined]]);
+  assert.deepEqual(parseMenu(menuToText(marked.menu)).menu, marked.menu); assert.match(menuToText(marked.menu), /! gluten, huevo, lácteos, frutos secos\n\+ Nata/); assert.match(menuToText(marked.menu), /Zumo \| 2,00\n! ninguno\nFlan/);
+  assert.deepEqual(parseMenu('# A\n! gluten\nB | 1\n! glten\n!').errors.map(e => e.replace(/ \(hay.*/, '')), ['línea 2: hay unos alérgenos («!») sin un producto encima', 'línea 4: no conozco el alérgeno «glten»', 'línea 5: escribe los alérgenos así: «! Gluten, lácteos», o «! ninguno»']);
   assert.deepEqual([shortName('Los Portales'), shortName('Restaurante El Mirador'), fileBase('Café & Té «Ñandú»')], ['Los Portales', 'Restaurante El', 'CafeTeNandu']);
 }
 
@@ -122,6 +127,8 @@ const factory = openFactory({ dir, privateDir:path.join(dir, 'privado') });
   put('clientes/bar-nunez/cliente.json', { ...read('clientes/bar-nunez/cliente.json'), nombre:'Bar «Ñ» & Hijos </title>', nombreCorto:'Bar Ñ' });
   const { files, about, perfil } = await contentFor(factory, 'bar-nunez'), text = name => files.get(name).toString('utf8');
   assert.deepEqual([perfil.nombre, perfil.local, perfil.fiscal.nif, perfil.fiscal.nombreComercial, perfil.modulos.marketing.activo, perfil.modulos.ia.activo, perfil.carta[0].items[0].name, perfil.mesas.length], ['Bar «Ñ» & Hijos </title>', 'bar-nunez', 'B12345674', 'Bar «Ñ» & Hijos </title>', false, false, 'Bravas', 3]);
+  // Con carta propia lleva también la de muestra de su tipo, para quitarla donde siga puesta. Con la heredada, no.
+  assert.equal(perfil.cartaMuestra[0].items[0].name, 'Café'); assert.equal((await contentFor(factory, 'la-plaza')).perfil.cartaMuestra, undefined);
   assert.match(text('app/index.html'), /<title>Bar «Ñ» &amp; Hijos &lt;\/title&gt; · Kouzina Hub<\/title>/); assert.match(text('app/index.html'), /BAR «Ñ» &amp; HIJOS/);
   const manifest = JSON.parse(text('app/manifest.webmanifest')); assert.deepEqual([manifest.short_name, manifest.start_url], ['Bar Ñ', '/?shop=bar-nunez']);
   const page = {}; new Function('window', text('app/perfil.js'))(page); assert.equal(page.KOUZINA_PERFIL.nombre, 'Bar «Ñ» & Hijos </title>'); assert.ok(!text('app/perfil.js').includes('</title>'));
